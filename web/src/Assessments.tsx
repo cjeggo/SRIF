@@ -1,0 +1,110 @@
+import { useEffect, useState } from "react";
+import ProductApp from "./ProductApp";
+import { api, Application, Assessment, AssessmentKind, Me } from "./api";
+
+type Profile = { budget_usd: number; max_minutes: number; description: string };
+
+export default function Assessments({ me }: { me: Me }) {
+  const [apps, setApps] = useState<Application[]>([]);
+  const [profiles, setProfiles] = useState<Record<string, Profile>>({});
+  const [rows, setRows] = useState<Assessment[]>([]);
+  const [open, setOpen] = useState<Assessment | null>(null);
+  const [f, setF] = useState({ kind: "strix", app: "", target: "", profile: "standard", justification: "" });
+  const [kinds, setKinds] = useState<Record<string, AssessmentKind>>({});
+  const [repos, setRepos] = useState<string[]>([]);
+  const [err, setErr] = useState("");
+  const [prod, setProd] = useState("");
+
+  const load = () => api<Assessment[]>("/assessments").then(setRows);
+  useEffect(() => { api<Application[]>("/applications").then(setApps); api<Record<string, Profile>>("/assessment-profiles").then(setProfiles); api<Record<string, AssessmentKind>>("/assessment-kinds").then(setKinds); load(); }, []);
+  useEffect(() => { if (f.app) api<string[]>(`/applications/${f.app}/scan-repositories`).then(setRepos); else setRepos([]); }, [f.app]);
+
+  const active = rows.some((r) => r.status === "queued" || r.status === "running");
+  useEffect(() => {
+    if (!active && !open) return;
+    const t = setInterval(() => { load(); if (open) api<Assessment>(`/assessments/${open.id}`).then(setOpen); }, 3000);
+    return () => clearInterval(t);
+  }, [active, open?.id]);
+
+  const app = apps.find((a) => String(a.id) === f.app);
+  const kind = kinds[f.kind];
+  const isRepo = kind?.target === "repository";
+  const env = isRepo ? undefined : app?.environments.find((e) => e.target === f.target);
+
+  const launch = async (e: React.FormEvent) => {
+    e.preventDefault(); setErr("");
+    if (!f.app) { setErr("Select an application first."); return; }
+    try {
+      const a = await api<Assessment>(`/applications/${f.app}/assessments`, "POST", { kind: f.kind, target: f.target, profile: f.profile, justification: f.justification });
+      setF({ ...f, justification: "" }); await load(); setOpen(await api<Assessment>(`/assessments/${a.id}`));
+    } catch (x) { setErr((x as Error).message); }
+  };
+  const cancel = async (id: number) => { try { await api(`/assessments/${id}/cancel`, "POST"); load(); } catch (x) { setErr((x as Error).message); } };
+
+  return (
+    <>
+      <h2>Assessments</h2>
+      <p className="muted small">Jobs are queued by the API and run by a separate worker. Code and repository scans are real and read-only. The AI penetration test runner is still a <b>stub</b>: it exercises launch, monitor and cancel but tests nothing.</p>
+      {me.can_cve && (
+        <form className="card grid" onSubmit={launch}>
+          <label className="wide">Assessment type
+            <select value={f.kind} onChange={(e) => setF({ ...f, kind: e.target.value, target: "" })}>
+              {Object.entries(kinds).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}
+            </select>
+            {kind && <span className="small">{kind.description}{kind.active && " Production targets need CISO/CTO authorisation."}</span>}
+          </label>
+          <label>Product, then application
+            <span className="row"><ProductApp apps={apps} product={prod} appId={f.app} onChange={(p, a) => { setProd(p); setF({ ...f, app: a, target: "" }); }} /></span>
+          </label>
+          <label>{isRepo ? "Repository" : "Approved target"}
+            <select value={f.target} onChange={(e) => setF({ ...f, target: e.target.value })} required>
+              <option value="">Select…</option>
+              {isRepo
+                ? repos.map((r) => <option key={r} value={r}>{r}</option>)
+                : app?.environments.filter((e) => e.target).map((e) => <option key={e.target} value={e.target}>{e.type}: {e.target}</option>)}
+            </select>
+          </label>
+          {!isRepo && (
+            <label>Profile
+              <select value={f.profile} onChange={(e) => setF({ ...f, profile: e.target.value })}>
+                {Object.entries(profiles).map(([k, p]) => <option key={k} value={k}>{k} (budget ${p.budget_usd}, {p.max_minutes} min)</option>)}
+              </select>
+            </label>
+          )}
+          {env?.type === "prod" && (
+            <label className="wide">Justification for production testing (CISO/CTO authorisation required)
+              <input value={f.justification} onChange={(e) => setF({ ...f, justification: e.target.value })} required />
+            </label>
+          )}
+          {!isRepo && app && app.environments.every((e) => !e.target) && <p className="muted small wide">This application has no environment targets. Add a URL to an environment on the Applications page; only listed targets can be tested.</p>}
+          <div className="wide"><button className="primary">Launch assessment</button></div>
+        </form>
+      )}
+      {err && <p className="error">{err}</p>}
+      <table>
+        <thead><tr><th>#</th><th>Application / target</th><th>Type</th><th>Status</th><th>Started by</th><th>When</th><th /></tr></thead>
+        <tbody>
+          {rows.map((a) => (
+            <tr key={a.id} className="click" onClick={() => api<Assessment>(`/assessments/${a.id}`).then(setOpen)}>
+              <td>{a.id}</td>
+              <td><b>{a.application}</b><br /><span className="muted small">{a.environment}: {a.target}</span></td>
+              <td>{kinds[a.kind]?.label ?? a.kind}{a.kind === "strix" && <><br /><span className="muted small">{a.profile}</span></>}</td>
+              <td><span className={`pill st-${a.status}`}>{a.status}{a.cancel_requested && a.status === "running" ? " (cancelling)" : ""}</span>{a.runner === "stub" && <span className="pill stale"> stub</span>}</td>
+              <td>{a.initiator}</td><td className="small">{new Date(a.created_at).toLocaleString()}</td>
+              <td>{me.can_cve && (a.status === "queued" || a.status === "running") && <button onClick={(e) => { e.stopPropagation(); cancel(a.id); }}>Cancel</button>}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {rows.length === 0 && <p className="muted">No assessments yet.</p>}
+      {open && (
+        <div className="card">
+          <div className="row"><h3>Assessment #{open.id}</h3><button onClick={() => setOpen(null)}>Close</button></div>
+          {open.justification && <p className="small">Justification: {open.justification}</p>}
+          <pre className="log">{open.log || "No output yet."}</pre>
+          <details><summary className="small muted">Authorised configuration (immutable snapshot)</summary><pre className="log">{JSON.stringify(open.config, null, 2)}</pre></details>
+        </div>
+      )}
+    </>
+  );
+}

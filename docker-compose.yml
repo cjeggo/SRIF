@@ -1,0 +1,42 @@
+services:
+  db:
+    restart: unless-stopped
+    image: postgres:17
+    environment:
+      POSTGRES_USER: srif
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: srif
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U srif"]
+      interval: 3s
+      retries: 20
+
+  api:
+    restart: unless-stopped
+    build: ./api
+    environment:
+      DATABASE_URL: postgresql+psycopg://srif:${POSTGRES_PASSWORD}@db/srif
+      SECRET_KEY: ${SECRET_KEY}
+      DEMO_PASSWORD: ${DEMO_PASSWORD}
+    depends_on:
+      db: {condition: service_healthy}
+
+  worker:
+    restart: unless-stopped
+    build: {context: ./api, dockerfile: Dockerfile.worker}
+    environment:
+      DATABASE_URL: postgresql+psycopg://srif:${POSTGRES_PASSWORD}@db/srif
+      SECRET_KEY: ${SECRET_KEY}
+      DEMO_PASSWORD: ${DEMO_PASSWORD}
+    depends_on:
+      db: {condition: service_healthy}
+
+  web:
+    restart: unless-stopped
+    build: ./web
+    ports: ["8080:80"]
+    depends_on: [api]
+
+volumes:
+  pgdata:

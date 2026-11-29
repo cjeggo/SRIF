@@ -1,0 +1,171 @@
+import { useEffect, useState } from "react";
+import FindingCard from "./FindingCard";
+import ProductApp from "./ProductApp";
+import { ClockPill } from "./Clock";
+import { api, Application, Finding, Me, RefreshSummary } from "./api";
+
+const riskCell = (f: Finding, open: (id: number) => void) => {
+  const rs = f.in_risks ?? [];
+  if (rs.length === 0) return <span className="muted">—</span>;
+  const link = (id: number, text: string, cls: string, title: string) =>
+    <a href="#" title={title} onClick={(e) => { e.preventDefault(); e.stopPropagation(); open(id); }}><span className={`pill ${cls}`}>{text}</span></a>;
+  if (rs.length > 1) return link(rs[0].id, `${rs.length} risks`, "rs-multi", rs.map((r) => `${r.title} (${r.status})`).join("; "));
+  const r = rs[0];
+  if (r.expired) return link(r.id, "Acceptance expired", "lvl-Critical", r.title);
+  if (r.status === "accepted") return link(r.id, `Accepted${r.expires_on ? ` until ${new Date(r.expires_on).toLocaleDateString()}` : ""}`, "rs-accepted", r.title);
+  return link(r.id, r.status.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase()), `rs-${r.status}`, r.title);
+};
+
+export default function Findings({ me, onOpenRisk }: { me: Me; onOpenRisk: (id: number) => void }) {
+  const [apps, setApps] = useState<Application[]>([]);
+  const [appId, setAppId] = useState("");
+  const [product, setProduct] = useState("");
+  const [state, setState] = useState("open");
+  const [kind, setKind] = useState("");
+  const [source, setSource] = useState("");
+  const [kevOnly, setKevOnly] = useState(false);
+  const [hideDupes, setHideDupes] = useState(false);
+  const [riskState, setRiskState] = useState("");
+  const [due, setDue] = useState("");
+  const [sevs, setSevs] = useState<Set<string>>(new Set());
+  const [q, setQ] = useState("");
+  const [rows, setRows] = useState<Finding[]>([]);
+  const [msg, setMsg] = useState("");
+  const [openId, setOpenId] = useState<number | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const load = () => {
+    const p = new URLSearchParams({ state, q });
+    if (appId) p.set("application_id", appId);
+    if (product) p.set("product", product);
+    if (kind) p.set("kind", kind);
+    if (source) p.set("source", source);
+    if (kevOnly) p.set("kev", "true");
+    if (riskState) p.set("risk_state", riskState);
+    if (due) p.set("due", due);
+    if (sevs.size) p.set("severity", [...sevs].join(","));
+    api<Finding[]>(`/findings?${p}`).then(setRows);
+  };
+  useEffect(() => { api<Application[]>("/applications").then(setApps); }, []);
+  useEffect(load, [appId, product, kind, source, state, kevOnly, q, sevs, riskState, due]);
+
+  const refresh = async () => {
+    setBusy(true); setMsg("Matching components against OSV and the CISA KEV list…");
+    try {
+      const s = await api<RefreshSummary>(`/applications/${appId}/findings/refresh`, "POST");
+      setMsg(`${s.components_checked} components checked · ${s.created} new · ${s.updated} updated · ${s.no_longer_detected} no longer detected · ${s.kev_hits} known exploited · KEV feed ${s.kev_feed}`);
+      load();
+    } catch (x) { setMsg((x as Error).message); }
+    setBusy(false);
+  };
+
+  const hidden = rows.filter((r) => r.duplicate).length;
+  const shown = hideDupes ? rows.filter((r) => !r.duplicate) : rows;
+
+  const importGitlab = async () => {
+    setBusy(true); setMsg("Reading GitLab's vulnerability report (open and confirmed records only)…");
+    try {
+      const s = await api<{ created: number; updated: number; no_longer_detected: number; fetched: number; repositories: number }>(`/applications/${appId}/findings/import-gitlab`, "POST");
+      setMsg(`GitLab: ${s.fetched} open records in ${s.repositories} repositories · ${s.created} new · ${s.updated} updated · ${s.no_longer_detected} no longer detected`);
+      load();
+    } catch (x) { setMsg((x as Error).message); }
+    setBusy(false);
+  };
+
+  return (
+    <>
+      <div className="row wrap">
+        <h2>Findings</h2>
+        <ProductApp apps={apps} product={product} appId={appId} onChange={(p, a) => { setProduct(p); setAppId(a); }} />
+        <select value={kind} onChange={(e) => setKind(e.target.value)}>
+          <option value="">All types</option>{Object.entries(TYPE).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+        </select>
+        <select value={source} onChange={(e) => setSource(e.target.value)}>
+          <option value="">All sources</option>{Object.entries(SOURCE).map(([k, v]) => <option key={k} value={k}>{v[0]}</option>)}
+        </select>
+        <select value={state} onChange={(e) => setState(e.target.value)}>
+          <option value="open">Open</option><option value="no_longer_detected">No longer detected</option><option value="">Any state</option>
+        </select>
+        <select value={riskState} onChange={(e) => setRiskState(e.target.value)} title="Where the finding stands in the risk register">
+          <option value="">Any risk status</option><option value="none">Not yet in a risk</option><option value="any">In a risk</option><option value="accepted">Risk accepted</option>
+        </select>
+        <select value={due} onChange={(e) => setDue(e.target.value)} title="Remediation deadline: counted from the vendor's fix release date">
+          <option value="">Any deadline</option><option value="running">Clock running</option><option value="soon">Due within 14 days or overdue</option><option value="overdue">Overdue</option>
+        </select>
+        <span className="row sevs" role="group" aria-label="Severity">
+          <button className={sevs.size === 0 ? "active" : ""} onClick={() => setSevs(new Set())}>All severities</button>
+          {SEVS.map(([k, l]) => (
+            <button key={k} className={sevs.has(k) ? "active" : ""} aria-pressed={sevs.has(k)}
+              onClick={() => setSevs((s) => { const t = new Set(s); t.has(k) ? t.delete(k) : t.add(k); return t; })}>{l}</button>
+          ))}
+        </span>
+        <label className="inline" title="Where two sources report the same issue, show one copy. Dependencies keep SRIF (OSV + KEV); code, secrets and misconfiguration keep GitLab, then Semgrep, then Trivy. The other copy stays visible on the card as 'also reported by'."><input type="checkbox" checked={hideDupes} onChange={(e) => setHideDupes(e.target.checked)} /> Hide duplicates{hideDupes && hidden > 0 ? ` (${hidden} hidden)` : ""}</label>
+        <label className="inline"><input type="checkbox" checked={kevOnly} onChange={(e) => setKevOnly(e.target.checked)} /> Exploited in the wild only</label>
+        <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="CVE, component or text" />
+        {me.can_cve && <button disabled={!appId || busy} title={appId ? "" : "Pick an application first"} onClick={refresh}>Refresh findings</button>}
+        {me.can_cve && <button disabled={!appId || busy} title={appId ? "Pull the open vulnerabilities GitLab has recorded (Ultimate vulnerability report)" : "Pick an application first"} onClick={importGitlab}>Import from GitLab</button>}
+      </div>
+      {msg && <p className="muted small">{msg}</p>}
+      <details open className="card small">
+        <summary><b>Where do findings come from?</b></summary>
+        <table className="kv"><tbody>
+          {Object.entries(SOURCE).map(([k, v]) => <tr key={k}><td className="nw"><b>{v[0]}</b></td><td>{v[2]}</td></tr>)}
+          <tr><td className="nw"><b>Risk column</b></td><td>Where the finding stands in the risk register. Blank means it is not in a risk yet (still to triage). Otherwise it shows the risk's status: open, treating, accepted (until the acceptance expires) or avoided. A finding in several risks shows the count. Accepting a risk never hides its findings; they stay visible here.</td></tr>
+          <tr><td className="nw"><b>Due column</b></td><td>The remediation deadline for Critical and High dependency and container findings, counted from the day the vendor released the fix (not the day it was found). Amber means due within 14 days, red means overdue. Mitigated means a validated control stops the clock. The finding card explains each one.</td></tr>
+          <tr><td className="nw"><b>"also …" tag</b></td><td>The same CVE in the same repository, or the same file and line, was also reported by another source. It is probably the same issue seen twice. Nothing is merged or hidden.</td></tr>
+        </tbody></table>
+        <p className="muted">A finding that disappears is "no longer detected", never "resolved". Only verification resolves a risk.</p>
+      </details>
+
+      <table>
+        <thead><tr><th>Finding</th><th>Type</th><th>Where</th><th>Source</th><th title="CVSS score where there is one, otherwise the scanner's own severity">Severity</th><th title="Listed by CISA as exploited in the wild">Exploited</th><th title="Where this finding stands in the risk register">Risk</th><th title="Remediation deadline, counted from when the vendor released the fix. Open a finding for the detail.">Due</th><th>Fixed in</th><th>Application / repo</th><th>Seen</th></tr></thead>
+        <tbody>
+          {shown.map((f) => (
+            <tr key={f.id} className={`click ${f.state !== "open" ? "dim" : ""}`} onClick={() => setOpenId(f.id)}>
+              <td className="brk"><b title={f.source_id}>{PKG(f.kind) ? f.source_id : f.source_id.split(".").slice(-1)[0]}</b><br /><span className="muted small clamp" title="Click the row for the full details">{f.title}</span></td>
+              <td className="nw">{TYPE[f.kind] ?? f.kind}</td>
+              <td className="brk">{PKG(f.kind)
+                ? <>{f.component}<br /><b>{f.version}</b> <span className="muted small">{f.kind === "container" ? f.location : f.ecosystem}</span></>
+                : <><span className="small">{f.location}</span></>}</td>
+              <td className="nw">{SOURCE[f.source]?.[0] ?? f.source}<br /><span className="muted small">{SOURCE[f.source]?.[1] ?? ""}</span>
+                {!!f.also_found_by?.length && <><br /><span className="pill stale" title={`Possibly the same issue as one reported by ${f.also_found_by.map((s) => SOURCE[s]?.[0] ?? s).join(", ")}`}>also {f.also_found_by.map((s) => SOURCE[s]?.[0] ?? s).join(", ")}</span></>}</td>
+              <td className="nw">{f.cvss_score !== null
+                ? <span className={`pill ${sev(f.cvss_score)}`} title="CVSS v3 base score">{f.cvss_score.toFixed(1)}</span>
+                : <span className={`pill ${LABEL[f.severity_label.toUpperCase()] ?? "lvl-Informational"}`} title="Severity reported by the scanner (no CVSS score)">{LABEL[f.severity_label.toUpperCase()] ? f.severity_label.charAt(0) + f.severity_label.slice(1).toLowerCase() : "n/a"}</span>}</td>
+              <td className="nw">
+                {f.kev
+                  ? <span className="pill lvl-Critical" title={`CISA KEV: added ${day(f.kev_detail.added)}, fix due ${day(f.kev_detail.due)}${f.kev_detail.ransomware === "Known" ? ", used in ransomware campaigns" : ""}. ${f.kev_detail.action ?? ""}`}>Yes</span>
+                  : <span className="muted" title="Not on the CISA KEV list. This does not mean it cannot be exploited.">—</span>}
+              </td>
+              <td className="nw small">{riskCell(f, onOpenRisk)}</td>
+              <td className="nw small"><ClockPill c={f.clock} /></td>
+              <td className="nw">{PKG(f.kind) ? (f.fixed_version || <span className="muted small">unknown</span>) : <span className="muted small">n/a</span>}</td>
+              <td className="brk">{f.application}<br /><span className="muted small">{f.repository.split("/").slice(-1)[0]} · {f.manifest_paths.join(", ")}{f.commit_sha ? ` @${f.commit_sha.slice(0, 8)}` : ""}</span></td>
+              <td className="nw small">{new Date(f.first_seen).toLocaleDateString()}<br />{f.state === "open" ? "" : <span className="pill stale">{f.state.replace(/_/g, " ")}</span>}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {shown.length === 0 && <p className="muted">No findings. Pick an application and choose Refresh findings.</p>}
+      {openId && <FindingCard canWrite={me.can_write} onChanged={load} id={openId} onClose={() => setOpenId(null)} onOpenRisk={(id) => { setOpenId(null); onOpenRisk(id); }}
+        typeLabel={TYPE[rows.find((r) => r.id === openId)?.kind ?? ""] ?? ""} sourceLabel={SOURCE[rows.find((r) => r.id === openId)?.source ?? ""]?.[0] ?? ""} />}
+    </>
+  );
+}
+
+// Where a finding came from. Dependency findings are SRIF's own matching of the GitLab inventory against advisories.
+const SEVS: [string, string][] = [["critical", "Critical"], ["high", "High"], ["medium", "Medium"], ["low", "Low"], ["unrated", "Unrated"]];
+const LABEL: Record<string, string> = { CRITICAL: "lvl-Critical", HIGH: "lvl-High", MEDIUM: "lvl-Medium", MODERATE: "lvl-Medium", LOW: "lvl-Low" };
+const PKG = (k: string) => k === "dependency" || k === "container";
+const TYPE: Record<string, string> = { dependency: "Vulnerable dependency", container: "Container image vulnerability", code: "Code issue", secret: "Committed secret", misconfig: "Misconfiguration" };
+// [name, short line for the table, what it is and where it comes from (shown in the legend)]
+const SOURCE: Record<string, [string, string, string]> = {
+  "srif-osv": ["SRIF (OSV + KEV)", "dependency match", "SRIF's own check. It reads the packages and versions declared in each repository's build files (pom.xml, package-lock.json, requirements.txt) and matches them against the OSV advisory database, then flags anything on the CISA known-exploited list. It means: a declared component has a known vulnerability."],
+  gitlab: ["GitLab", "vulnerability report", "Imported from GitLab's own vulnerability report, which comes from the scanners in your GitLab pipelines (dependency, container image, code and secret scanning). SRIF brings in only what GitLab still has open. It means: GitLab's scanners found this, and GitLab decides when it is resolved."],
+  semgrep: ["Semgrep", "code scan", "SRIF's on-demand code scan (Assessments). It reads a repository's source for insecure patterns. It means: the code contains a risky pattern at this file and line."],
+  trivy: ["Trivy", "secrets / config scan", "SRIF's on-demand scan for committed secrets and Dockerfile or infrastructure misconfiguration (Assessments). It means: a credential or an insecure setting is in the repository."],
+  strix: ["Strix", "AI penetration test", "AI-driven penetration test of a running application. Not live yet: it is a stub until it is approved."],
+};
+
+const day = (d?: string) => (d ? new Date(d).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }) : "n/a");
+const sev = (s: number) => (s >= 9 ? "lvl-Critical" : s >= 7 ? "lvl-High" : s >= 4 ? "lvl-Medium" : "lvl-Low");

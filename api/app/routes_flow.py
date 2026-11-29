@@ -1,0 +1,302 @@
+"""Remediation (Jira) with verification, and assessment jobs.
+
+Rules from the design: Jira closure moves work to 'awaiting_verification', never straight to resolved (FR-JIRA-07);
+repeat requests must not create duplicate tickets (FR-JIRA-05); the API queues assessments but never runs scanners.
+"""
+from datetime import date
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from . import config, jira, scans
+from .auth import ACCEPTERS, SECURITY, WRITERS, audit, current_user, require
+from .db import get_db
+from .models import Application, Assessment, Decision, Finding, Observation, Remediation, Risk, RiskFinding, User, Verification, now
+from .routes_risk import reassess
+
+router = APIRouter()
+OUTCOMES = ("passed", "partially_passed", "failed", "unable_to_verify")
+OPEN_STATES = ("open", "in_progress", "awaiting_verification")
+
+
+# ---- remediation ----
+def rem_out(m: Remediation, db: Session) -> dict:
+    v = db.query(Verification).filter_by(remediation_id=m.id).order_by(Verification.id.desc()).all()
+    return {
+        "id": m.id, "risk_id": m.risk_id, "objective": m.objective, "acceptance_criteria": m.acceptance_criteria,
+        "complexity": m.complexity, "jira_key": m.jira_key, "jira_url": m.jira_url, "jira_status": m.jira_status,
+        "jira_mode": m.jira_mode, "status": m.status, "created_by": m.created_by, "created_at": m.created_at, "updated_at": m.updated_at,
+        "verifications": [{"at": x.at, "outcome": x.outcome, "method": x.method, "note": x.note, "by": x.by} for x in v],
+    }
+
+
+def apply_jira_status(m: Remediation, status: str, category: str):
+    m.jira_status, m.updated_at = status, now()
+    if m.status not in ("verified", "failed"):
+        m.status = {"done": "awaiting_verification", "indeterminate": "in_progress"}.get(category, "open")
+
+
+class RemediationIn(BaseModel):
+    objective: str
+    acceptance_criteria: str = ""
+    complexity: str = ""
+
+
+@router.get("/risks/{risk_id}/remediations")
+def list_remediations(risk_id: int, db: Session = Depends(get_db), _: User = Depends(current_user)):
+    return {"jira_mode": "jira" if jira.configured() else "stub",
+            "items": [rem_out(m, db) for m in db.query(Remediation).filter_by(risk_id=risk_id).order_by(Remediation.id.desc())]}
+
+
+@router.post("/risks/{risk_id}/remediations", status_code=201)
+def create_remediation(risk_id: int, b: RemediationIn, db: Session = Depends(get_db), user: User = Depends(require(*WRITERS))):
+    risk = db.get(Risk, risk_id)
+    if not risk:
+        raise HTTPException(404)
+    objective = b.objective.strip()
+    if not objective:
+        raise HTTPException(422, "an objective is required")
+    if b.complexity not in ("", "R1", "R2", "R3", "R4"):
+        raise HTTPException(422, "complexity must be R1-R4 or blank")
+    dup = [m for m in db.query(Remediation).filter_by(risk_id=risk_id) if m.status in OPEN_STATES and m.objective.strip().lower() == objective.lower()]
+    if dup:
+        raise HTTPException(409, f"an outstanding remediation with this objective already exists ({dup[0].jira_key})")
+
+    app = db.get(Application, risk.application_id)
+    project = app.jira_project or config.get("jira.default_project") or "SRIF"
+    findings = db.query(Finding).join(RiskFinding, RiskFinding.finding_id == Finding.id).filter(RiskFinding.risk_id == risk.id).all()
+    m = Remediation(risk_id=risk.id, objective=objective, acceptance_criteria=b.acceptance_criteria, complexity=b.complexity, created_by=user.username)
+    db.add(m)
+    db.flush()
+    lines = [f"SRIF risk #{risk.id}: {risk.title}", f"Application: {app.name}", f"Residual risk: {risk.residual} (inherent {risk.inherent}, confidence {risk.confidence})", "",
+             f"Objective: {objective}", f"Acceptance criteria: {b.acceptance_criteria or 'not specified'}", "", "Linked findings:"]
+    lines += [f"- {f.source_id} {f.component} {f.version}" + (f" (fixed in {f.fixed_version})" if f.fixed_version else "") for f in findings[:50]]
+    lines += ["", "Closing this ticket triggers security verification in SRIF; it does not by itself resolve the risk."]
+    try:
+        issue = jira.create_issue(project, f"[SRIF-{risk.id}] {objective}", "\n".join(lines), m.id)
+    except jira.JiraError as e:
+        db.rollback()
+        raise HTTPException(502, str(e))
+    m.jira_mode, m.jira_key, m.jira_url, m.jira_status = issue["mode"], issue["key"], issue["url"], issue["status"]
+    if risk.status == "open":
+        risk.status = "treating"
+    audit(db, user, "remediation.create", f"risk:{risk.id}", {"jira_key": m.jira_key, "mode": m.jira_mode})
+    db.commit()
+    return rem_out(m, db)
+
+
+@router.post("/risks/{risk_id}/register", status_code=201)
+def add_to_register(risk_id: int, db: Session = Depends(get_db), user: User = Depends(require(*SECURITY))):
+    """Log the risk in the company risk register (a Jira project). One risk, one register issue; a repeat is refused."""
+    risk = db.get(Risk, risk_id)
+    if not risk:
+        raise HTTPException(404)
+    if risk.register_key:
+        raise HTTPException(409, f"already in the company risk register as {risk.register_key}")
+    d = db.query(Decision).filter_by(risk_id=risk.id).order_by(Decision.id.desc()).first()
+    if not d:
+        raise HTTPException(409, "Record a treatment decision first; only decided risks go to the company risk register")
+    live = jira.configured()
+    project = config.get("jira.risk_register_project")
+    if live and not project:
+        raise HTTPException(409, "Set the Company Risk Register Project in Admin > Settings first")
+    project = project or "RISKREG"  # ponytail: stub-mode placeholder key only; real Jira always needs the setting
+    app = db.get(Application, risk.application_id)
+    lines = [f"SRIF risk #{risk.id}: {risk.title}", f"Application: {app.name}" + (f" (product {app.product})" if app.product else ""),
+             f"Status in SRIF: {risk.status}", f"Residual risk: {risk.residual} (inherent {risk.inherent}, confidence {risk.confidence})"]
+    lines += ["", f"Decision: {d.option} by {d.authority}, owner {d.owner or 'not set'}", f"Rationale: {d.rationale or 'not given'}"]
+    if d.expires_on:
+        lines.append(f"Review/expiry date: {d.expires_on}")
+    lines += ["", "Evidence, findings and rating steps stay in SRIF."]
+    try:
+        issue = jira.create_issue(project, f"[SRIF-{risk.id}] {risk.title}", "\n".join(lines), risk.id)
+    except jira.JiraError as e:
+        raise HTTPException(502, str(e))
+    risk.register_key, risk.register_url, risk.register_mode = issue["key"], issue["url"], issue["mode"]
+    risk.registered_by, risk.registered_at = user.username, now()
+    audit(db, user, "risk.register", f"risk:{risk.id}", {"key": risk.register_key, "mode": risk.register_mode})
+    db.commit()
+    return {"key": risk.register_key, "url": risk.register_url, "mode": risk.register_mode}
+
+
+@router.post("/remediations/{rem_id}/sync")
+def sync_remediation(rem_id: int, db: Session = Depends(get_db), user: User = Depends(require(*WRITERS))):
+    m = db.get(Remediation, rem_id)
+    if not m:
+        raise HTTPException(404)
+    if m.jira_mode == "jira":
+        try:
+            s = jira.get_status(m.jira_key)
+        except jira.JiraError as e:
+            raise HTTPException(502, str(e))
+        apply_jira_status(m, s["status"], s["category"])
+        audit(db, user, "remediation.sync", f"remediation:{m.id}", {"jira_status": m.jira_status})
+        db.commit()
+    return rem_out(m, db)
+
+
+class StubStatus(BaseModel):
+    status: str
+
+
+@router.post("/remediations/{rem_id}/jira-status")
+def stub_status(rem_id: int, b: StubStatus, db: Session = Depends(get_db), user: User = Depends(require(*WRITERS))):
+    """Stub mode only: stands in for the Jira webhook so the flow can be exercised without Jira."""
+    m = db.get(Remediation, rem_id)
+    if not m:
+        raise HTTPException(404)
+    if m.jira_mode != "stub":
+        raise HTTPException(409, "this issue lives in real Jira; change its status there and use Sync")
+    if b.status not in jira.CATEGORY:
+        raise HTTPException(422, f"status must be one of {', '.join(jira.CATEGORY)}")
+    apply_jira_status(m, b.status, jira.CATEGORY[b.status])
+    audit(db, user, "remediation.stub_status", f"remediation:{m.id}", {"status": b.status})
+    db.commit()
+    return rem_out(m, db)
+
+
+class VerifyIn(BaseModel):
+    outcome: str
+    method: str = "manual"
+    note: str
+
+
+@router.post("/remediations/{rem_id}/verify")
+def verify(rem_id: int, b: VerifyIn, db: Session = Depends(get_db), user: User = Depends(require(*SECURITY))):
+    m = db.get(Remediation, rem_id)
+    if not m:
+        raise HTTPException(404)
+    if b.outcome not in OUTCOMES or b.method not in ("manual", "gitlab", "strix"):
+        raise HTTPException(422, f"outcome must be one of {', '.join(OUTCOMES)}; method manual, gitlab or strix")
+    if not b.note.strip():
+        raise HTTPException(422, "verification needs a note describing the evidence")
+    if m.status != "awaiting_verification":
+        raise HTTPException(409, "verification starts once the Jira work is Done (status is awaiting_verification)")
+    db.add(Verification(remediation_id=m.id, outcome=b.outcome, method=b.method, note=b.note.strip(), by=user.username))
+    warning = ""
+    if b.outcome == "passed":
+        m.status = "verified"
+    elif b.outcome == "failed":
+        m.status = "failed"  # needs a follow-up remediation; the old one stays on record
+    m.updated_at = now()
+
+    risk = db.get(Risk, m.risk_id)
+    if b.outcome == "passed":
+        reassess(db, risk, user)
+        still_open = db.query(Finding).join(RiskFinding, RiskFinding.finding_id == Finding.id).filter(RiskFinding.risk_id == risk.id, Finding.state == "open").count()
+        pending = [r for r in db.query(Remediation).filter_by(risk_id=risk.id) if r.status in OPEN_STATES]
+        if still_open == 0 and not pending:
+            risk.status = "closed"
+        else:
+            warning = f"{still_open} linked finding(s) are still open. Re-sync from GitLab and refresh findings to confirm the fix; the risk stays open until the evidence shows it."
+    audit(db, user, "remediation.verify", f"remediation:{m.id}", {"outcome": b.outcome, "method": b.method})
+    db.commit()
+    return {**rem_out(m, db), "warning": warning, "risk_status": risk.status}
+
+
+# ---- assessments ----
+ACTIVE = ("queued", "running")
+
+
+def asm_out(a: Assessment, app_name: str = "", with_log: bool = False) -> dict:
+    out = {"id": a.id, "application_id": a.application_id, "application": app_name, "target": a.target, "environment": a.environment,
+           "profile": a.profile, "kind": a.kind, "status": a.status, "cancel_requested": a.cancel_requested, "runner": a.runner, "initiator": a.initiator,
+           "created_at": a.created_at, "started_at": a.started_at, "finished_at": a.finished_at, "config": a.config}
+    if with_log:
+        out["log"], out["justification"] = a.log, a.justification
+    return out
+
+
+class AssessmentIn(BaseModel):
+    target: str
+    profile: str = ""
+    kind: str = "strix"
+    justification: str = ""
+
+
+@router.get("/assessment-kinds")
+def kinds(_: User = Depends(current_user)):
+    return scans.KINDS
+
+
+@router.get("/applications/{app_id}/scan-repositories")
+def scan_repositories(app_id: int, db: Session = Depends(get_db), _: User = Depends(current_user)):
+    """Projects SRIF has seen for this application (from the GitLab sync): the only repositories a scan may target."""
+    return sorted(db.scalars(select(Observation.repository).where(Observation.application_id == app_id).distinct()))
+
+
+@router.get("/assessment-profiles")
+def profiles(_: User = Depends(current_user)):
+    return config.profiles()
+
+
+@router.get("/assessments")
+def list_assessments(application_id: int | None = None, db: Session = Depends(get_db), _: User = Depends(current_user)):
+    st = db.query(Assessment, Application.name).join(Application)
+    if application_id:
+        st = st.filter(Assessment.application_id == application_id)
+    return [asm_out(a, n) for a, n in st.order_by(Assessment.id.desc()).limit(200)]
+
+
+@router.get("/assessments/{asm_id}")
+def get_assessment(asm_id: int, db: Session = Depends(get_db), _: User = Depends(current_user)):
+    a = db.get(Assessment, asm_id)
+    if not a:
+        raise HTTPException(404)
+    return asm_out(a, db.get(Application, a.application_id).name, with_log=True)
+
+
+@router.post("/applications/{app_id}/assessments", status_code=201)
+def launch(app_id: int, b: AssessmentIn, db: Session = Depends(get_db), user: User = Depends(require(*SECURITY))):
+    app = db.get(Application, app_id)
+    if not app:
+        raise HTTPException(404)
+    if b.kind not in scans.KINDS:
+        raise HTTPException(422, f"kind must be one of {', '.join(scans.KINDS)}")
+    if db.query(Assessment).filter(Assessment.target == b.target, Assessment.kind == b.kind, Assessment.status.in_(ACTIVE)).first():
+        raise HTTPException(409, "an assessment of this target is already queued or running")
+    base = {"kind": b.kind, "target": b.target, "application": app.name, "testing_policy": app.testing_policy,
+            "authorised_by": user.username, "authorised_on": str(date.today())}
+    if scans.KINDS[b.kind]["target"] == "repository":
+        # Read-only: the repository is cloned, scanned and deleted, so no production gate. Only repositories SRIF has seen for this application.
+        if b.target not in scan_repositories(app.id, db):
+            raise HTTPException(422, "target is not a repository synced for this application (run Sync from GitLab first)")
+        env_type, profile, cfg = "repository", "scan", {**base, "max_minutes": 20}
+    else:
+        profs = config.profiles()
+        if b.profile not in profs:
+            raise HTTPException(422, f"profile must be one of {', '.join(profs)}")
+        env = next((e for e in app.environments if e.target and e.target == b.target), None)
+        if not env:
+            raise HTTPException(422, "target is not an approved environment target for this application")
+        if env.type == "prod":
+            if user.role not in ACCEPTERS:
+                raise HTTPException(403, "testing a production target needs CISO/CTO authorisation")
+            if not b.justification.strip():
+                raise HTTPException(422, "a justification is required for production testing")
+        env_type, profile, cfg = env.type, b.profile, {**base, "profile": b.profile, **profs[b.profile], "environment": env.type}
+    a = Assessment(application_id=app.id, target=b.target, environment=env_type, profile=profile, kind=b.kind, initiator=user.username,
+                   justification=b.justification.strip(), config=cfg)
+    db.add(a)
+    db.flush()
+    audit(db, user, "assessment.launch", f"assessment:{a.id}", {"kind": a.kind, "target": a.target, "profile": a.profile, "environment": a.environment})
+    db.commit()
+    return asm_out(a, app.name)
+
+
+@router.post("/assessments/{asm_id}/cancel")
+def cancel(asm_id: int, db: Session = Depends(get_db), user: User = Depends(require(*SECURITY))):
+    a = db.get(Assessment, asm_id)
+    if not a:
+        raise HTTPException(404)
+    if a.status not in ACTIVE:
+        raise HTTPException(409, f"assessment is already {a.status}")
+    if a.status == "queued":
+        a.status, a.finished_at = "cancelled", now()
+        a.log += "Cancelled before start.\n"
+    a.cancel_requested = True  # a running job is stopped by the worker at its next check
+    audit(db, user, "assessment.cancel", f"assessment:{a.id}")
+    db.commit()
+    return asm_out(a)

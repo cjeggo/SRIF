@@ -1,0 +1,251 @@
+from datetime import date, datetime, timezone
+
+from sqlalchemy import Boolean, Date, DateTime, Float, ForeignKey, JSON, String, Text, UniqueConstraint
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from .db import Base
+
+
+def now():
+    return datetime.now(timezone.utc)
+
+
+class User(Base):
+    __tablename__ = "users"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    username: Mapped[str] = mapped_column(String(64), unique=True)
+    password_hash: Mapped[str] = mapped_column(String(256))
+    role: Mapped[str] = mapped_column(String(32))
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+
+
+class Setting(Base):
+    """Runtime configuration. Secret values are stored encrypted (see config.py)."""
+
+    __tablename__ = "settings"
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    value: Mapped[str] = mapped_column(Text, default="")
+    secret: Mapped[bool] = mapped_column(Boolean, default=False)
+    updated_by: Mapped[str] = mapped_column(String(64), default="")
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class Application(Base):
+    __tablename__ = "applications"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(128), unique=True)
+    description: Mapped[str] = mapped_column(Text, default="")
+    business_owner: Mapped[str] = mapped_column(String(128), default="")
+    engineering_owner: Mapped[str] = mapped_column(String(128), default="")
+    cost_centre: Mapped[str] = mapped_column(String(64), default="")
+    criticality: Mapped[str] = mapped_column(String(16), default="medium")
+    testing_policy: Mapped[str] = mapped_column(Text, default="")
+    jira_project: Mapped[str] = mapped_column(String(32), default="")
+    product: Mapped[str] = mapped_column(String(64), default="")  # overarching product, e.g. product-a; groups applications in the Relationships view
+    exposure: Mapped[str] = mapped_column(String(16), default="unknown")  # internet | internal | unknown
+    data_sensitivity: Mapped[str] = mapped_column(String(16), default="unknown")  # high | medium | low | unknown
+    pci_scope: Mapped[bool] = mapped_column(Boolean, default=False)  # in PCI scope: selects the PCI remediation timeframes
+    environments: Mapped[list["Environment"]] = relationship(cascade="all, delete-orphan", lazy="selectin")
+    repositories: Mapped[list["Repository"]] = relationship(cascade="all, delete-orphan", lazy="selectin")
+
+
+class Environment(Base):
+    __tablename__ = "environments"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    application_id: Mapped[int] = mapped_column(ForeignKey("applications.id"))
+    type: Mapped[str] = mapped_column(String(16))  # dev | test | prod
+    target: Mapped[str] = mapped_column(String(256), default="")
+
+
+class Repository(Base):
+    __tablename__ = "repositories"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    application_id: Mapped[int] = mapped_column(ForeignKey("applications.id"))
+    gitlab_path: Mapped[str] = mapped_column(String(256))
+
+
+class Observation(Base):
+    """Evidence that a component at a version was seen in a repository manifest."""
+
+    __tablename__ = "observations"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    application_id: Mapped[int] = mapped_column(ForeignKey("applications.id"))
+    repository: Mapped[str] = mapped_column(String(256))
+    ecosystem: Mapped[str] = mapped_column(String(32))
+    name: Mapped[str] = mapped_column(String(256), index=True)
+    version: Mapped[str] = mapped_column(String(64))
+    manifest_path: Mapped[str] = mapped_column(String(256))
+    source: Mapped[str] = mapped_column(String(32))  # fixture | gitlab
+    commit_sha: Mapped[str] = mapped_column(String(64), default="")
+    collected_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class Finding(Base):
+    """Technical observation, separate from the business Risk it may contribute to (FR-RISK-01)."""
+
+    __tablename__ = "findings"
+    __table_args__ = (UniqueConstraint("application_id", "source", "source_id", "ecosystem", "component", "version", "repository"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    application_id: Mapped[int] = mapped_column(ForeignKey("applications.id"), index=True)
+    source: Mapped[str] = mapped_column(String(32))  # srif-osv, semgrep, trivy; gitlab later
+    kind: Mapped[str] = mapped_column(String(16), default="dependency")  # dependency | code | secret | misconfig
+    location: Mapped[str] = mapped_column(String(300), default="")  # file:line for non-dependency findings
+    detail: Mapped[dict] = mapped_column(JSON, default=dict)  # scanner explanation, fix guidance, references (shown on the finding card)
+    source_id: Mapped[str] = mapped_column(String(200))  # CVE id when known, else the advisory id
+    cve_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    vuln_ids: Mapped[list] = mapped_column(JSON, default=list)
+    title: Mapped[str] = mapped_column(Text, default="")
+    ecosystem: Mapped[str] = mapped_column(String(32))
+    component: Mapped[str] = mapped_column(String(256))
+    version: Mapped[str] = mapped_column(String(64))
+    repository: Mapped[str] = mapped_column(String(256))
+    manifest_paths: Mapped[list] = mapped_column(JSON, default=list)
+    commit_sha: Mapped[str] = mapped_column(String(64), default="")
+    cvss_score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    cvss_vector: Mapped[str] = mapped_column(String(128), default="")
+    severity_label: Mapped[str] = mapped_column(String(16), default="")
+    kev: Mapped[bool] = mapped_column(Boolean, default=False)
+    kev_date_added: Mapped[str] = mapped_column(String(16), default="")
+    kev_detail: Mapped[dict] = mapped_column(JSON, default=dict)  # added, due, ransomware, action, name from the CISA feed
+    fixed_version: Mapped[str] = mapped_column(String(64), default="")
+    fix_released: Mapped[date | None] = mapped_column(Date, nullable=True)  # when the vendor released the fix (starts the remediation clock)
+    fix_basis: Mapped[str] = mapped_column(String(80), default="")  # where that date came from; "unknown" = looked up, not found; "" = not looked up yet
+    state: Mapped[str] = mapped_column(String(24), default="open")  # open | no_longer_detected
+    first_seen: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    last_seen: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    observed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)  # when the inventory evidence was collected
+
+
+class Risk(Base):
+    __tablename__ = "risks"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    application_id: Mapped[int] = mapped_column(ForeignKey("applications.id"), index=True)
+    title: Mapped[str] = mapped_column(String(256))
+    scenario: Mapped[str] = mapped_column(Text, default="")
+    inherent: Mapped[str] = mapped_column(String(16), default="")
+    residual: Mapped[str] = mapped_column(String(16), default="")
+    confidence: Mapped[str] = mapped_column(String(16), default="")
+    review_required: Mapped[bool] = mapped_column(Boolean, default=False)
+    status: Mapped[str] = mapped_column(String(24), default="open")  # open | treating | accepted | avoided
+    complexity: Mapped[str] = mapped_column(String(4), default="")  # R1..R4, provisional
+    methodology: Mapped[str] = mapped_column(String(16), default="")
+    rationale: Mapped[list] = mapped_column(JSON, default=list)
+    created_by: Mapped[str] = mapped_column(String(64), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    # Company risk register (a Jira project). One SRIF risk maps to at most one register issue.
+    register_key: Mapped[str] = mapped_column(String(64), default="")
+    register_url: Mapped[str] = mapped_column(String(300), default="")
+    register_mode: Mapped[str] = mapped_column(String(8), default="")  # jira | stub
+    registered_by: Mapped[str] = mapped_column(String(64), default="")
+    registered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class RiskFinding(Base):
+    __tablename__ = "risk_findings"
+    risk_id: Mapped[int] = mapped_column(ForeignKey("risks.id"), primary_key=True)
+    finding_id: Mapped[int] = mapped_column(ForeignKey("findings.id"), primary_key=True)
+
+
+class RiskAssessment(Base):
+    """Append-only history of every rating, with the methodology version used (FR-RISK-09)."""
+
+    __tablename__ = "risk_assessments"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    risk_id: Mapped[int] = mapped_column(ForeignKey("risks.id"), index=True)
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    methodology: Mapped[str] = mapped_column(String(16))
+    inherent: Mapped[str] = mapped_column(String(16))
+    residual: Mapped[str] = mapped_column(String(16))
+    confidence: Mapped[str] = mapped_column(String(16))
+    rationale: Mapped[list] = mapped_column(JSON, default=list)
+    actor: Mapped[str] = mapped_column(String(64))
+
+
+class Decision(Base):
+    __tablename__ = "decisions"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    risk_id: Mapped[int] = mapped_column(ForeignKey("risks.id"), index=True)
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    option: Mapped[str] = mapped_column(String(16))  # remediate | mitigate | accept | avoid
+    owner: Mapped[str] = mapped_column(String(128), default="")
+    authority: Mapped[str] = mapped_column(String(64))  # SRIF user who recorded it
+    rationale: Mapped[str] = mapped_column(Text, default="")
+    compensating_controls: Mapped[str] = mapped_column(Text, default="")
+    expires_on: Mapped[date | None] = mapped_column(Date, nullable=True)
+    basis: Mapped[dict] = mapped_column(JSON, default=dict)  # assessment/evidence state the decision was based on (FR-DEC-05)
+
+
+class Control(Base):
+    __tablename__ = "controls"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    application_id: Mapped[int] = mapped_column(ForeignKey("applications.id"), index=True)
+    type: Mapped[str] = mapped_column(String(64))
+    description: Mapped[str] = mapped_column(Text, default="")
+    owner: Mapped[str] = mapped_column(String(128), default="")
+    evidence: Mapped[str] = mapped_column(Text, default="")
+    last_validated: Mapped[date | None] = mapped_column(Date, nullable=True)
+    status: Mapped[str] = mapped_column(String(16), default="asserted")  # asserted | validated
+    applies_to: Mapped[str] = mapped_column(String(16), default="")  # "" = all finding kinds, else dependency | code | secret | misconfig
+
+
+class Remediation(Base):
+    """Work to address a risk. Jira closure moves it to awaiting_verification, never straight to resolved (FR-JIRA-07)."""
+
+    __tablename__ = "remediations"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    risk_id: Mapped[int] = mapped_column(ForeignKey("risks.id"), index=True)
+    objective: Mapped[str] = mapped_column(Text)
+    acceptance_criteria: Mapped[str] = mapped_column(Text, default="")
+    complexity: Mapped[str] = mapped_column(String(4), default="")  # R1..R4, provisional planning aid only
+    jira_key: Mapped[str] = mapped_column(String(32), default="")
+    jira_url: Mapped[str] = mapped_column(String(256), default="")
+    jira_status: Mapped[str] = mapped_column(String(64), default="")
+    jira_mode: Mapped[str] = mapped_column(String(8), default="stub")  # stub | jira
+    status: Mapped[str] = mapped_column(String(24), default="open")  # open | in_progress | awaiting_verification | verified | failed
+    created_by: Mapped[str] = mapped_column(String(64), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class Verification(Base):
+    __tablename__ = "verifications"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    remediation_id: Mapped[int] = mapped_column(ForeignKey("remediations.id"), index=True)
+    outcome: Mapped[str] = mapped_column(String(24))  # passed | partially_passed | failed | unable_to_verify
+    method: Mapped[str] = mapped_column(String(16))  # manual | gitlab | strix
+    note: Mapped[str] = mapped_column(Text, default="")
+    by: Mapped[str] = mapped_column(String(64))
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class Assessment(Base):
+    """A Strix assessment job. Claimed and executed by the separate worker process, never by the API."""
+
+    __tablename__ = "assessments"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    application_id: Mapped[int] = mapped_column(ForeignKey("applications.id"), index=True)
+    target: Mapped[str] = mapped_column(String(256))
+    environment: Mapped[str] = mapped_column(String(16), default="")
+    profile: Mapped[str] = mapped_column(String(32))
+    kind: Mapped[str] = mapped_column(String(16), default="strix")  # strix | sast | repo-scan | web-scan
+    status: Mapped[str] = mapped_column(String(24), default="queued")  # queued | running | completed | failed | cancelled
+    cancel_requested: Mapped[bool] = mapped_column(Boolean, default=False)
+    runner: Mapped[str] = mapped_column(String(16), default="")  # stub | strix
+    initiator: Mapped[str] = mapped_column(String(64), default="")
+    justification: Mapped[str] = mapped_column(Text, default="")
+    config: Mapped[dict] = mapped_column(JSON, default=dict)  # immutable snapshot of what was authorised
+    log: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class AuditEvent(Base):
+    __tablename__ = "audit_events"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    actor: Mapped[str] = mapped_column(String(64))
+    action: Mapped[str] = mapped_column(String(64))
+    entity: Mapped[str] = mapped_column(String(128))
+    detail: Mapped[dict] = mapped_column(JSON, default=dict)

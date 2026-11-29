@@ -1,0 +1,47 @@
+import os
+
+from sqlalchemy import create_engine, text
+from sqlalchemy.orm import DeclarativeBase, sessionmaker
+
+engine = create_engine(os.environ["DATABASE_URL"], pool_pre_ping=True)
+SessionLocal = sessionmaker(engine, expire_on_commit=False)
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+# ponytail: idempotent ALTERs run on boot instead of Alembic; switch to Alembic when migrations need ordering/rollback
+MIGRATIONS = [
+    "ALTER TABLE observations ADD COLUMN IF NOT EXISTS commit_sha varchar(64) NOT NULL DEFAULT ''",
+    "ALTER TABLE users ADD COLUMN IF NOT EXISTS active boolean NOT NULL DEFAULT true",
+    "ALTER TABLE findings ADD COLUMN IF NOT EXISTS kev_detail json NOT NULL DEFAULT '{}'::json",
+    "ALTER TABLE applications ADD COLUMN IF NOT EXISTS exposure varchar(16) NOT NULL DEFAULT 'unknown'",
+    "ALTER TABLE applications ADD COLUMN IF NOT EXISTS data_sensitivity varchar(16) NOT NULL DEFAULT 'unknown'",
+    "ALTER TABLE findings ALTER COLUMN source_id TYPE varchar(200)",
+    "ALTER TABLE findings ADD COLUMN IF NOT EXISTS detail json NOT NULL DEFAULT '{}'::json",
+    "ALTER TABLE assessments ADD COLUMN IF NOT EXISTS kind varchar(16) NOT NULL DEFAULT 'strix'",
+    "ALTER TABLE findings ADD COLUMN IF NOT EXISTS kind varchar(16) NOT NULL DEFAULT 'dependency'",
+    "ALTER TABLE findings ADD COLUMN IF NOT EXISTS location varchar(300) NOT NULL DEFAULT ''",
+    "ALTER TABLE applications ADD COLUMN IF NOT EXISTS product varchar(64) NOT NULL DEFAULT ''",
+    "ALTER TABLE findings ADD COLUMN IF NOT EXISTS fix_released date",
+    "ALTER TABLE findings ADD COLUMN IF NOT EXISTS fix_basis varchar(80) NOT NULL DEFAULT ''",
+    "ALTER TABLE applications ADD COLUMN IF NOT EXISTS pci_scope boolean NOT NULL DEFAULT false",
+    "ALTER TABLE controls ADD COLUMN IF NOT EXISTS applies_to varchar(16) NOT NULL DEFAULT ''",
+    "ALTER TABLE risks ADD COLUMN IF NOT EXISTS register_key varchar(64) NOT NULL DEFAULT ''",
+    "ALTER TABLE risks ADD COLUMN IF NOT EXISTS register_url varchar(300) NOT NULL DEFAULT ''",
+    "ALTER TABLE risks ADD COLUMN IF NOT EXISTS register_mode varchar(8) NOT NULL DEFAULT ''",
+    "ALTER TABLE risks ADD COLUMN IF NOT EXISTS registered_by varchar(64) NOT NULL DEFAULT ''",
+    "ALTER TABLE risks ADD COLUMN IF NOT EXISTS registered_at timestamptz",
+]
+
+
+def migrate():
+    with engine.begin() as c:
+        for m in MIGRATIONS:
+            c.execute(text(m))
+
+
+def get_db():
+    with SessionLocal() as s:
+        yield s

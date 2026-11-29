@@ -1,0 +1,186 @@
+"""Assessment worker: a separate process that claims queued jobs from the database and runs them.
+
+The runner here is a STUB. It executes nothing and produces no findings, and says so in the log.
+To enable real assessments, replace run_stub with a Strix CLI adapter (and install Strix on this host).
+No Redis: a database-polled queue is enough for one worker (design allows a lightweight queue).
+"""
+import json
+import os
+import re
+import shutil
+import subprocess
+import tarfile
+import tempfile
+import time
+import traceback
+from urllib.parse import quote
+
+import httpx
+
+from . import config
+from .db import SessionLocal
+from . import scans
+from .models import Assessment, now
+
+POLL_SECONDS = 2
+STEP_SECONDS = 2
+STUB_NOTE = "STUB RUNNER: no scan was executed and no findings were produced. Install Strix and replace the runner to run real assessments."
+
+
+def log(db, a: Assessment, line: str):
+    a.log += f"[{now():%H:%M:%S}] {line}\n"
+    db.commit()
+
+
+def claim(db) -> Assessment | None:
+    limit = int(config.get("strix.max_concurrent") or 1)
+    if db.query(Assessment).filter_by(status="running").count() >= limit:
+        return None
+    a = db.query(Assessment).filter_by(status="queued").order_by(Assessment.id).with_for_update(skip_locked=True).first()
+    if a:
+        a.status, a.started_at, a.runner = "running", now(), "stub" if a.kind == "strix" else scans.KINDS[a.kind]["source"]
+        log(db, a, f"Claimed by worker. Profile {a.profile}, target {a.target} ({a.environment}).")
+    return a
+
+
+def run_stub(db, a: Assessment):
+    log(db, a, STUB_NOTE)
+    for step in ("Preparing isolated workspace", "Validating target against the approved allow-list", "Simulating assessment", "Collecting evidence"):
+        time.sleep(STEP_SECONDS)
+        db.refresh(a)
+        if a.cancel_requested:
+            a.status, a.finished_at = "cancelled", now()
+            log(db, a, "Cancelled on request. Workspace cleaned up.")
+            return
+        log(db, a, step)
+    a.status, a.finished_at = "completed", now()
+    log(db, a, "Finished (stub). Nothing was tested.")
+
+
+class Stop(Exception):
+    pass
+
+
+def run(db, a: Assessment, cmd: list[str], timeout: int, secret: str = "", **kw) -> int:
+    """Run a command, polling for cancellation and the time limit. Output goes to the job log with any secret scrubbed."""
+    with tempfile.TemporaryFile("w+") as out:
+        p = subprocess.Popen(cmd, stdout=out, stderr=subprocess.STDOUT, text=True, **kw)
+        end = time.time() + timeout
+        while p.poll() is None:
+            time.sleep(1)
+            db.refresh(a)
+            if a.cancel_requested or time.time() > end:
+                p.kill()
+                p.wait()
+                raise Stop("Cancelled on request." if a.cancel_requested else f"Stopped: exceeded the {timeout // 60} minute limit.")
+        out.seek(0)
+        text = out.read()[-2000:]
+    if text.strip():
+        log(db, a, (text.replace(secret, "***") if secret else text).strip())
+    return p.returncode
+
+
+MAX_ARCHIVE_MB = 500
+
+
+def fetch_repo(db, a: Assessment, work: str, base: str, token: str) -> tuple[str, str]:
+    """Download the default branch as an archive over the same API the connector uses (read-only, no git, no token in any command line)."""
+    pid = quote(a.target, safe="")
+    with httpx.Client(base_url=f"{base}/api/v4", headers={"PRIVATE-TOKEN": token}, timeout=60, follow_redirects=True) as c:
+        proj = c.get(f"/projects/{pid}")
+        if proj.status_code != 200:
+            raise Stop(f"GitLab returned {proj.status_code} for the project. Check the token has read access to repository contents.")
+        archive = os.path.join(work, "src.tar.gz")
+        size = 0
+        with c.stream("GET", f"/projects/{pid}/repository/archive.tar.gz", params={"sha": proj.json()["default_branch"]}) as r, open(archive, "wb") as fh:
+            if r.status_code != 200:
+                r.read()
+                raise Stop(f"GitLab returned {r.status_code} for the repository archive: {r.text[:200]}")
+            for chunk in r.iter_bytes(1 << 20):
+                size += len(chunk)
+                if size > MAX_ARCHIVE_MB << 20:
+                    raise Stop(f"Repository archive is larger than {MAX_ARCHIVE_MB} MB; not scanned.")
+                fh.write(chunk)
+    src = os.path.join(work, "src")
+    os.mkdir(src)
+    with tarfile.open(archive) as t:
+        t.extractall(src, filter="data")  # "data" refuses absolute paths, traversal and special files
+    os.remove(archive)
+    top = os.listdir(src)[0]  # "<project>-<branch>-<commit sha>"
+    sha = top.rsplit("-", 1)[-1] if re.fullmatch(r"[0-9a-f]{40}", top.rsplit("-", 1)[-1]) else ""
+    return os.path.join(src, top), sha
+
+
+def run_repo_scan(db, a: Assessment):
+    """Fetch the repository read-only, scan it, ingest findings, delete the copy."""
+    token, base = config.get("gitlab.token"), config.get("gitlab.url").rstrip("/")
+    if not token:
+        raise Stop("GitLab token is not configured (Admin > Settings).")
+    minutes = int(a.config.get("max_minutes", 20))
+    work = tempfile.mkdtemp(prefix="srif-scan-")
+    env = {**os.environ, "HOME": work}
+    try:
+        log(db, a, f"Downloading {a.target} (default branch, read-only)")
+        src, sha = fetch_repo(db, a, work, base, token)
+        log(db, a, f"Scanning commit {sha[:12] or 'unknown'}")
+        cache = os.path.join(work, "cache")
+        if a.kind == "sast":
+            runs = [(["semgrep", "scan", "--config", "p/default", "--json", "--output", "{out}", "--metrics", "off", "--quiet", "--timeout", "30", "."], scans.parse_semgrep)]
+        else:  # separate runs so Trivy never tries to resolve dependencies (it hangs on private Maven parents)
+            base_args = ["--format", "json", "--output", "{out}", "--quiet", "--cache-dir", cache]
+            runs = [(["trivy", "config", *base_args, "."], scans.parse_trivy),
+                    (["trivy", "fs", "--scanners", "secret", "--offline-scan", *base_args, "."], scans.parse_trivy)]
+        items = []
+        for n, (cmd, parse) in enumerate(runs):
+            out = os.path.join(work, f"result{n}.json")
+            rc = run(db, a, [c.replace("{out}", out) for c in cmd], minutes * 60, cwd=src, env=env)
+            if rc not in (0, 1) or not os.path.exists(out):
+                raise Stop(f"{cmd[0]} exited with code {rc}; no results were ingested.")
+            with open(out) as fh:
+                items += parse(json.load(fh))
+        r = scans.ingest(db, a.application_id, scans.KINDS[a.kind]["source"], a.target, sha, items)
+        db.refresh(a)
+        log(db, a, f"{r['total']} findings: {r['created']} new, {r['updated']} still present, {r['no_longer_detected']} no longer detected. Copy deleted.")
+        a.status, a.finished_at = "completed", now()
+        db.commit()
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def main():
+    print("srif worker started", flush=True)
+    while True:
+        try:
+            with SessionLocal() as db:
+                for a in db.query(Assessment).filter_by(status="running"):  # left behind by a previous worker
+                    a.status, a.finished_at = "failed", now()
+                    a.log += "Worker restarted while this job was running.\n"
+                db.commit()
+                break
+        except Exception:
+            time.sleep(POLL_SECONDS)  # tables are created by the API on boot
+    while True:
+        try:
+            with SessionLocal() as db:
+                a = claim(db)
+                if a:
+                    try:
+                        run_stub(db, a) if a.kind == "strix" else run_repo_scan(db, a)
+                    except Stop as s:
+                        db.rollback()
+                        a = db.get(Assessment, a.id)
+                        a.status, a.finished_at = ("cancelled" if a.cancel_requested else "failed"), now()
+                        log(db, a, str(s))
+                    except Exception:
+                        db.rollback()
+                        a = db.get(Assessment, a.id)
+                        a.status, a.finished_at = "failed", now()
+                        log(db, a, "Runner error:\n" + traceback.format_exc(limit=3))
+                    continue
+        except Exception:
+            traceback.print_exc()
+        time.sleep(POLL_SECONDS)
+
+
+if __name__ == "__main__":
+    main()

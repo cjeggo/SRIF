@@ -1,0 +1,116 @@
+"""Runtime settings: DB first (set by an admin in the UI), then environment, then default.
+
+Secrets are encrypted at rest with a key derived from SECRET_KEY. Rotating SECRET_KEY makes stored
+secrets unreadable (they read as unset and must be re-entered). Secret values are never returned by the API.
+"""
+import base64
+import hashlib
+import os
+
+from cryptography.fernet import Fernet, InvalidToken
+
+from .db import SessionLocal
+from .models import Setting, now
+
+REGISTRY = {
+    "gitlab.url": dict(group="GitLab", label="GitLab URL", secret=False, default="https://gitlab.com", env="GITLAB_URL"),
+    "gitlab.token": dict(group="GitLab", label="GitLab token (read-only)", secret=True, env="GITLAB_TOKEN", required=True),
+    "jira.url": dict(group="Jira", label="Jira base URL", secret=False, hint="https://yourorg.atlassian.net", required=True),
+    "jira.email": dict(group="Jira", label="Jira account email", secret=False, hint="Jira Cloud only. Leave blank to use a Server/Data Center bearer token."),
+    "jira.token": dict(group="Jira", label="Jira API token", secret=True, required=True),
+    "jira.default_project": dict(group="Jira", label="Default Jira project key", secret=False, hint="Used when an application has no Jira project of its own."),
+    "jira.issue_type": dict(group="Jira", label="Issue type", secret=False, default="Task"),
+    "jira.risk_register_project": dict(group="Jira", label="Company Risk Register Project", secret=False,
+                                       hint="Jira project key of the company risk register. SRIF's 'Add to company risk register' button creates the risk issue here. Blank in stub mode uses RISKREG."),
+    "policy.pci_critical_days": dict(group="Remediation policy", label="PCI scope: Critical, days from fix release", secret=False, default="30",
+                                     hint="PCI SSC FAQ 1597: critical vulnerabilities are resolved within one month of the fix being released."),
+    "policy.pci_high_days": dict(group="Remediation policy", label="PCI scope: High, days from fix release", secret=False, default="60",
+                                 hint="Company timeframe for High, aligned to the risk ranking. Set to 30 if High must also meet one month."),
+    "policy.other_critical_days": dict(group="Remediation policy", label="Not PCI: Critical, days from fix release", secret=False, default="30"),
+    "policy.other_high_days": dict(group="Remediation policy", label="Not PCI: High, days from fix release", secret=False, default="60"),
+    "strix.llm_api_key": dict(group="Strix", label="LLM API key", secret=True, required=True, hint="Not used yet: the assessment runner is a stub."),
+    "strix.llm_model": dict(group="Strix", label="LLM model", secret=False),
+    "strix.max_concurrent": dict(group="Strix", label="Max concurrent assessments", secret=False, default="1", number=True),
+    "strix.cap_budget_usd": dict(group="Strix budgets", label="Hard cap: budget per assessment (USD)", secret=False, default="50", number=True,
+                                 hint="No profile can exceed this. Lowering it also clamps existing profiles."),
+    "strix.cap_minutes": dict(group="Strix budgets", label="Hard cap: run time per assessment (minutes)", secret=False, default="120", number=True),
+}
+# Assessment profiles: budget and time limit are editable here; the launch form and the worker read them from these settings.
+PROFILE_DEFAULTS = {"quick": (2, 10, "Fast, shallow pass"), "standard": (10, 45, "Broad assessment"), "targeted": (5, 20, "Retest of a specific issue")}
+for _p, (_b, _m, _d) in PROFILE_DEFAULTS.items():
+    REGISTRY[f"strix.profile.{_p}.budget_usd"] = dict(group="Strix budgets", label=f"{_p.title()} profile: budget (USD)", secret=False, default=str(_b), number=True, hint=_d)
+    REGISTRY[f"strix.profile.{_p}.max_minutes"] = dict(group="Strix budgets", label=f"{_p.title()} profile: max run time (minutes)", secret=False, default=str(_m), number=True)
+
+
+def profiles() -> dict:
+    cap_b, cap_m = float(get("strix.cap_budget_usd")), float(get("strix.cap_minutes"))
+    return {p: {"budget_usd": min(float(get(f"strix.profile.{p}.budget_usd")), cap_b),
+                "max_minutes": int(min(float(get(f"strix.profile.{p}.max_minutes")), cap_m)), "description": d}
+            for p, (_, _, d) in PROFILE_DEFAULTS.items()}
+
+
+def validate(key: str, value: str) -> str | None:
+    """Error text if the value is not acceptable for this setting, else None."""
+    if not REGISTRY[key].get("number"):
+        return None
+    try:
+        n = float(value)
+    except ValueError:
+        return "must be a number"
+    if n <= 0:
+        return "must be greater than zero"
+    if key.startswith("strix.profile.") and n > float(get("strix.cap_budget_usd" if key.endswith("budget_usd") else "strix.cap_minutes")):
+        return "exceeds the hard cap above; raise the cap first"
+    return None
+
+
+def _fernet() -> Fernet:
+    return Fernet(base64.urlsafe_b64encode(hashlib.sha256(os.environ["SECRET_KEY"].encode()).digest()))
+
+
+def _db_value(key: str) -> str | None:
+    with SessionLocal() as db:
+        row = db.get(Setting, key)
+    if not row or not row.value:
+        return None
+    if not row.secret:
+        return row.value
+    try:
+        return _fernet().decrypt(row.value.encode()).decode()
+    except InvalidToken:
+        return None
+
+
+def get(key: str) -> str:
+    meta = REGISTRY[key]
+    return _db_value(key) or (os.environ.get(meta["env"], "") if meta.get("env") else "") or meta.get("default", "")
+
+
+def put(db, key: str, value: str, user: str):
+    meta = REGISTRY[key]
+    row = db.get(Setting, key) or Setting(key=key)
+    row.value = _fernet().encrypt(value.encode()).decode() if meta["secret"] else value
+    row.secret, row.updated_by, row.updated_at = meta["secret"], user, now()
+    db.add(row)
+
+
+def clear(db, key: str):
+    if row := db.get(Setting, key):
+        db.delete(row)
+
+
+def describe(db) -> list[dict]:
+    """What the admin UI shows. Secret values are never included, only whether and where they are set."""
+    rows = {s.key: s for s in db.query(Setting)}
+    out = []
+    for key, meta in REGISTRY.items():
+        in_db = bool(rows.get(key) and _db_value(key))
+        in_env = bool(meta.get("env") and os.environ.get(meta["env"]))
+        out.append({
+            "key": key, "group": meta["group"], "label": meta["label"], "secret": meta["secret"], "hint": meta.get("hint", ""), "number": bool(meta.get("number")), "required": bool(meta.get("required")),
+            "source": "ui" if in_db else "environment" if in_env else "default" if meta.get("default") else "unset",
+            "value": "" if meta["secret"] else (rows[key].value if in_db else ""),
+            "default": meta.get("default", ""),
+            "updated_by": rows[key].updated_by if in_db else "", "updated_at": rows[key].updated_at if in_db else None,
+        })
+    return out

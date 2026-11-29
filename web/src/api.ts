@@ -1,0 +1,96 @@
+export async function api<T>(path: string, method = "GET", body?: unknown): Promise<T> {
+  const r = await fetch("/api" + path, {
+    method,
+    headers: body ? { "Content-Type": "application/json" } : undefined,
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  if (!r.ok) {
+    const d = await r.json().catch(() => ({}));
+    throw new Error(typeof d.detail === "string" ? d.detail : `${r.status} ${r.statusText}`);
+  }
+  return r.status === 204 ? (undefined as T) : r.json();
+}
+
+export type Me = { username: string; role: string; can_write: boolean; can_cve: boolean; is_admin: boolean; can_decide: boolean };
+export type UserRow = { id: number; username: string; role: string; active: boolean };
+export type SettingRow = {
+  key: string; group: string; label: string; secret: boolean; hint: string; source: "ui" | "environment" | "default" | "unset";
+  number: boolean; required: boolean; value: string; default: string; updated_by: string; updated_at: string | null;
+};
+export type Remediation = {
+  id: number; risk_id: number; objective: string; acceptance_criteria: string; complexity: string; jira_key: string; jira_url: string;
+  jira_status: string; jira_mode: "stub" | "jira"; status: string; created_by: string; created_at: string; updated_at: string;
+  verifications: { at: string; outcome: string; method: string; note: string; by: string }[];
+};
+export type AssessmentKind = { label: string; target: "url" | "repository"; active: boolean; source: string; description: string };
+export type Assessment = {
+  kind: string;
+  id: number; application_id: number; application: string; target: string; environment: string; profile: string; status: string;
+  cancel_requested: boolean; runner: string; initiator: string; created_at: string; started_at: string | null; finished_at: string | null;
+  config: Record<string, unknown>; log?: string; justification?: string;
+};
+import type { Clock } from "./Clock";
+export type Env = { type: string; target: string };
+export type Application = {
+  id: number; name: string; description: string; business_owner: string; engineering_owner: string;
+  cost_centre: string; criticality: string; testing_policy: string; jira_project: string; product: string;
+  exposure: string; data_sensitivity: string; pci_scope: boolean;
+  environments: Env[]; repositories: string[];
+};
+export type Observation = {
+  application: string; repository: string; ecosystem: string; name: string; version: string;
+  manifest_path: string; source: string; commit_sha: string; collected_at: string; age_days: number; stale: boolean; lifecycle?: string;
+};
+export type SyncSummary = { projects: number; manifests: number; observations: number; unresolved_versions: number; errors: string[]; listed_new: number; listed_errors: string[] };
+export type Evidence = {
+  repository: string; manifest_path: string; name: string; version: string; collected_at: string;
+  source: string; commit_sha?: string; in_range: boolean | null; stale: boolean;
+};
+export type Outcome = "confirmed_affected" | "potentially_affected" | "unknown" | "confirmed_not_affected";
+export type Impact = {
+  advisory: { id: string; aliases: string[]; summary: string; source: string; affected: { ecosystem: string; name: string }[] };
+  evaluated_at: string;
+  counts: Record<Outcome, number>;
+  results: {
+    application_id: number; application: string; criticality: string; business_owner: string;
+    engineering_owner: string; environments: string[]; outcome: Outcome; reason: string;
+    rule_version: string; evidence: Evidence[];
+  }[];
+};
+export type Finding = {
+  id: number; application_id: number; application: string; source: string; source_id: string; cve_id: string | null;
+  kind: string; location: string; vuln_ids: string[]; title: string; ecosystem: string; component: string; version: string; fixed_version: string;
+  repository: string; manifest_paths: string[]; commit_sha: string; cvss_score: number | null; severity_label: string;
+  kev: boolean; kev_date_added: string; state: string; also_found_by?: string[]; duplicate?: boolean;
+  clock?: Clock;
+  in_risks?: { id: number; title: string; status: string; expires_on: string | null; expired: boolean }[];
+  kev_detail: { added?: string; due?: string; ransomware?: string; action?: string; name?: string }; first_seen: string; last_seen: string; observed_at: string;
+};
+export type FindingDetail = Finding & {
+  detail: { description?: string; message?: string; fix?: string; references?: string[]; cwe?: string[]; owasp?: string[]; impact?: string; likelihood?: string; confidence?: string };
+  cvss_vector: string; cvss_breakdown: { metric: string; value: string; tone: number }[];
+  advisory: { summary?: string; details?: string; published?: string; modified?: string; aliases?: string[]; cwe?: string[]; references?: string[] };
+  consequence: { text: string; basis: string[]; grounded: boolean };
+  source_url: string; risks: { id: number; title: string; residual: string; status: string }[];
+};
+export type RefreshSummary = { components_checked: number; created: number; updated: number; no_longer_detected: number; kev_hits: number; kev_feed: string };
+export type Control = {
+  id: number; type: string; description: string; owner: string; evidence: string; last_validated: string | null;
+  status: string; credited: boolean; credit_reason: string; applies_to: string;
+};
+export type RiskRow = {
+  id: number; application_id: number; application: string; title: string; inherent: string; residual: string;
+  confidence: string; review_required: boolean; status: string; findings: number; updated_at: string; acceptance_expired: boolean; product?: string;
+};
+export type RiskDetail = Omit<RiskRow, "findings"> & {
+  clock: Clock | null;
+  scenario: string; methodology: string; created_by: string;
+  register: { key: string; url: string; mode: string; by: string; at: string } | null; register_mode: string;
+  rationale: { step: string; effect: number; detail: string }[];
+  app_context: { criticality: string; exposure: string; data_sensitivity: string };
+  consequences: { text: string; basis: string[]; count: number; of: number }[]; context: string;
+  findings: Finding[]; controls: Control[];
+  decisions: { at: string; option: string; owner: string; authority: string; rationale: string; compensating_controls: string; expires_on: string | null; basis: { residual: string; confidence: string } }[];
+  assessments: { at: string; methodology: string; inherent: string; residual: string; confidence: string; actor: string }[];
+};
+export type AuditRow = { at: string; actor: string; action: string; entity: string; detail: unknown };
