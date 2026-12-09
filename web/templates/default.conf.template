@@ -2,7 +2,7 @@ server {
   listen 80;
   root /usr/share/nginx/html;
 
-  resolver 127.0.0.11 valid=5s;  # Docker DNS: look the API up again so a rebuilt api container is found without restarting web
+  resolver ${NGINX_LOCAL_RESOLVERS} valid=5s;  # container DNS (Docker or Podman, read from /etc/resolv.conf): look the API up again so a rebuilt api container is found without restarting web
 
   location /api/ {
     set $api http://api:8000;

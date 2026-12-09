@@ -6,5 +6,5 @@ COPY . .
 RUN npm run build
 
 FROM nginx:1.27-alpine
-COPY nginx.conf /etc/nginx/conf.d/default.conf
+COPY templates/ /etc/nginx/templates/
 COPY --from=build /w/dist /usr/share/nginx/html
