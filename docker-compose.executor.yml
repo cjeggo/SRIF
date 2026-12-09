@@ -1,0 +1,18 @@
+# Execution VM only (MVP Phase 2). Never start this on the SRIF VM: it mounts the Docker socket.
+# Run: EXEC_TOKEN=<32+ random chars> docker compose -f docker-compose.executor.yml up -d --build
+# Host networking so the build egress proxy (port 3128) is the host's only way out for builds. Before any untrusted repository,
+# apply the DOCKER-USER firewall rules in the SRIF VM Runbook ("Execution VM"): without them a build can ignore the proxy.
+# Firewall port 8090 so only the SRIF VM can reach it.
+services:
+  executor:
+    restart: unless-stopped
+    build: {context: ./api, dockerfile: Dockerfile.executor}
+    network_mode: host
+    environment:
+      EXEC_TOKEN: ${EXEC_TOKEN:?set EXEC_TOKEN}
+      EXEC_CPUS: ${EXEC_CPUS:-2}
+      EXEC_MEMORY: ${EXEC_MEMORY:-2g}
+      EXEC_MAX_ENVS: ${EXEC_MAX_ENVS:-2}
+      EXEC_PROXY_HOST: ${EXEC_PROXY_HOST:-172.17.0.1}  # docker0 address, as seen from a build
+      EXEC_REGISTRY_CEILING: ${EXEC_REGISTRY_CEILING:-}  # optional: hosts SRIF's allow-list may never exceed
+    volumes: ["/var/run/docker.sock:/var/run/docker.sock"]

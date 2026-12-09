@@ -134,6 +134,15 @@ def test_connection(group: str, db: Session = Depends(get_db), _: User = Depends
             if not jira.configured():
                 return {"ok": False, "detail": "Jira URL and token are not both set. SRIF is using the local stub."}
             return {"ok": True, "detail": f"Authenticated to Jira as {jira.myself()}."}
+        if group == "dynamic assessment":
+            from .compute import Executor, ProviderError
+            try:
+                Executor().status("connection-test")
+            except ProviderError as e:  # an authenticated request for an environment that does not exist answers 404
+                if "(404)" in str(e):
+                    return {"ok": True, "detail": "Reached the executor and the token was accepted."}
+                raise
+            return {"ok": False, "detail": "Unexpected answer from the executor."}
     except Exception as e:
         return {"ok": False, "detail": f"{type(e).__name__}: {e}"}
     raise HTTPException(404, "nothing to test for that group")

@@ -1,0 +1,491 @@
+"""SRIF executor: runs on the separate execution VM, never on the SRIF VM (MVP Phase 2, spec 3.1, 5.4, 5.5).
+
+It is the only component with the Docker socket. Its HTTP contract is the compute provider interface:
+  POST   /environments                 {"plan": {...}, "label": "..."} -> {"id"}   provision (plan validated here, authoritatively)
+  PUT    /environments/{id}/source     raw .tar.gz body                            upload the repository
+  POST   /environments/{id}/steps/{s}  s = build | deploy | setup | test | collect  start a step (runs in the background)
+  GET    /environments/{id}                                                         status, current step, log tail, test results
+  GET    /environments/{id}/artifacts                                               evidence: plan, compose file, logs, results
+  DELETE /environments/{id}                                                         destroy (containers, network, built image, files)
+A different provider (another VM type, a cloud service) implements the same contract; SRIF does not change.
+
+Each environment is one Docker Compose project on an internal network with no outbound route. Resource limits, timeouts and
+the image allow-list are policy from this process's environment, never from the plan. Environments are destroyed on request,
+after EXEC_TTL_MINUTES, and all of them when the executor starts (its state is in memory by design).
+"""
+import base64
+import hmac
+import ipaddress
+import json
+import os
+import re
+import secrets
+import select
+import shutil
+import socket
+import socketserver
+import subprocess
+import tarfile
+import threading
+import time
+import uuid
+from dataclasses import dataclass, field
+
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
+
+from . import plan as planlib
+
+
+def _env(k: str, d: str) -> str:
+    return os.environ.get(k) or d
+
+
+POLICY = {
+    "cpus": float(_env("EXEC_CPUS", "2")), "memory": _env("EXEC_MEMORY", "2g"), "pids": int(_env("EXEC_PIDS", "512")),
+    # Builds reach package registries only through the egress proxy below. The proxy is advisory on its own: the execution VM's
+    # firewall (DOCKER-USER chain, see the VM Runbook) is what stops a build going round it.
+    "build_network": _env("EXEC_BUILD_NETWORK", "default"),
+    "proxy_host": _env("EXEC_PROXY_HOST", "172.17.0.1"), "proxy_port": int(_env("EXEC_PROXY_PORT", "3128")),
+    "registry_ceiling": planlib.hosts(os.environ.get("EXEC_REGISTRY_CEILING", ""))[0],  # empty = no ceiling beyond SRIF's allow-list
+    "probe_image": _env("EXEC_PROBE_IMAGE", "curlimages/curl:8.11.1"),
+    "allowed_images": tuple(i.strip() for i in os.environ["EXEC_ALLOWED_IMAGES"].split(",")) if os.environ.get("EXEC_ALLOWED_IMAGES") else planlib.DEFAULT_ALLOWED_IMAGES,
+    "max_envs": int(_env("EXEC_MAX_ENVS", "2")), "max_source_mb": int(_env("EXEC_MAX_SOURCE_MB", "500")), "ttl_minutes": int(_env("EXEC_TTL_MINUTES", "120")),
+    "minutes": {"build": int(_env("EXEC_BUILD_MINUTES", "20")), "deploy": int(_env("EXEC_DEPLOY_MINUTES", "10")),
+                "setup": int(_env("EXEC_STEP_MINUTES", "10")), "test": int(_env("EXEC_STEP_MINUTES", "10")), "collect": 2},
+}
+WORKDIR = _env("EXEC_WORKDIR", "/work")
+STEPS = ("build", "deploy", "setup", "test", "collect")
+LOG_KEEP = 200_000
+
+
+@dataclass
+class Env:
+    id: str
+    label: str
+    plan: dict
+    created: float = field(default_factory=time.time)
+    step: str = ""
+    state: str = "provisioned"  # provisioned | running | ok | failed
+    error: str = ""
+    log: str = ""
+    results: list = field(default_factory=list)
+    artifacts: dict = field(default_factory=dict)
+    destroyed: bool = False
+    has_source: bool = False
+    registries: list = field(default_factory=list)  # hosts the build may reach through the proxy
+    proxy_secret: str = field(default_factory=lambda: secrets.token_urlsafe(24))
+    egress: dict = field(default_factory=dict)  # host -> {"allowed": n, "denied": n}, kept as evidence
+
+    @property
+    def dir(self) -> str:
+        return os.path.join(WORKDIR, self.id)
+
+    @property
+    def project(self) -> str:
+        return f"srif-{self.id}"
+
+    def say(self, line: str):
+        self.log = (self.log + f"[{time.strftime('%H:%M:%S')}] {line}\n")[-LOG_KEEP:]
+
+
+ENVS: dict[str, Env] = {}
+LOCK = threading.Lock()
+
+
+def compose_file(p: dict, env_id: str, policy: dict = POLICY, proxy_url: str = "") -> dict:
+    """Docker Compose definition for a validated plan. Pure, so the isolation settings are testable without Docker."""
+    labels = {"srif.managed": "true", "srif.env": env_id}
+    limits = {"cpus": policy["cpus"], "mem_limit": policy["memory"], "pids_limit": policy["pids"],
+              "security_opt": ["no-new-privileges:true"], "labels": labels, "networks": ["sbx"]}
+    services = {}
+    for s in p["services"]:
+        svc = {"image": s["image"], "environment": s["env"], **limits}
+        if s["healthcheck"]:
+            svc["healthcheck"] = {"test": ["CMD", *s["healthcheck"]], "interval": "3s", "timeout": "5s", "retries": 60}
+        services[s["name"]] = svc
+    a = p["app"]
+    app = {"environment": a["env"], **limits,
+           "depends_on": {d: {"condition": "service_healthy" if services[d].get("healthcheck") else "service_started"} for d in a["depends_on"]}}
+    if "build" in a:
+        app["build"] = {"context": "./src", "dockerfile": BUILD_DOCKERFILE, "network": policy["build_network"], "labels": labels}
+        if proxy_url:  # Docker's predefined proxy build args: visible to RUN steps, never stored in the image history
+            app["build"]["args"] = {k: proxy_url for k in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy")}
+    else:
+        app["image"] = a["image"]
+    services["app"] = app
+    services["probe"] = {"image": policy["probe_image"], "entrypoint": ["sleep", "86400"], **limits}
+    # internal: no route out of the sandbox network, and no ports are published on the host
+    return {"name": f"srif-{env_id}", "services": services, "networks": {"sbx": {"internal": True, "labels": labels}}}
+
+
+def _run(env: Env, cmd: list[str], timeout: int, keep: bool = True, stoppable: bool = True) -> tuple[int, str]:
+    """Run a docker command, enforcing the time limit and (if stoppable) an environment destroy in progress."""
+    p = subprocess.Popen(cmd, cwd=env.dir, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+    out: list[str] = []
+    reader = threading.Thread(target=lambda: out.extend(p.stdout), daemon=True)
+    reader.start()
+    end = time.time() + timeout
+    while p.poll() is None:
+        if (stoppable and env.destroyed) or time.time() > end:
+            p.kill()
+            p.wait()
+            reader.join(5)
+            raise RuntimeError("stopped: environment destroyed" if env.destroyed else f"stopped: exceeded {timeout // 60} minute limit")
+        time.sleep(0.5)
+    reader.join(5)
+    text = "".join(out)
+    if keep and text.strip():
+        env.say(text.strip()[-20_000:])
+    return p.returncode, text
+
+
+def _dc(env: Env, *args: str) -> list[str]:
+    return ["docker", "compose", "-p", env.project, "-f", "compose.json", *args]
+
+
+def _probe(env: Env, method: str, path: str) -> tuple[str, str]:
+    url = f"http://app:{env.plan['app']['port']}{path}"
+    rc, out = _run(env, _dc(env, "exec", "-T", "probe", "curl", "-s", "-X", method, "--max-time", "15", "-w", "\n__SRIF_STATUS__%{http_code}", url), 30, keep=False)
+    body, _, status = out.rpartition("\n__SRIF_STATUS__")
+    return (status.strip() if status.strip().isdigit() else "000"), body[-2000:]
+
+
+BUILD_DOCKERFILE = ".srif.Dockerfile"  # the repository's Dockerfile, plus SRIF's build settings where needed
+MAVEN_SETTINGS = ".srif-maven-settings.xml"
+
+
+def maven_settings(host: str, port: int, user: str, secret: str) -> str:
+    """Maven ignores HTTPS_PROXY, so builds get the egress proxy through settings.xml (one entry per repository scheme)."""
+    from xml.sax.saxutils import escape
+    proxies = "".join(f"<proxy><id>srif-{p}</id><active>true</active><protocol>{p}</protocol><host>{escape(host)}</host><port>{port}</port>"
+                      f"<username>{escape(user)}</username><password>{escape(secret)}</password></proxy>" for p in ("https", "http"))
+    # ponytail: GitLab package registry as the first repository waits for the registry-token decision (Gap Analysis 6.1)
+    return f'<?xml version="1.0"?>\n<settings><proxies>{proxies}</proxies></settings>\n'
+
+
+def inject_maven(dockerfile: str) -> tuple[str, int]:
+    """Give every build stage that runs Maven SRIF's settings.xml (as root's user settings). COPY works in any image, no shell needed.
+    Stages that do not run mvn or mvnw (e.g. the runtime stage) are left alone. Returns (Dockerfile, stages changed)."""
+    out, stages = [], re.split(r"(?im)^(?=[ \t]*FROM[ \t])", dockerfile)
+    n = 0
+    for st in stages:
+        if re.match(r"(?i)[ \t]*FROM[ \t]", st) and re.search(r"\bmvnw?\b", st):
+            first, nl, rest = st.partition("\n")
+            st = f"{first}\nCOPY {MAVEN_SETTINGS} /root/.m2/settings.xml\n{rest}" if nl else f"{first}\nCOPY {MAVEN_SETTINGS} /root/.m2/settings.xml\n"
+            n += 1
+        out.append(st)
+    return "".join(out), n
+
+
+def prepare_build(env: Env):
+    """Write the Dockerfile SRIF builds from, adding build settings for package managers that ignore the proxy variables."""
+    src = os.path.join(env.dir, "src")
+    with open(os.path.join(src, env.plan["app"]["build"]["dockerfile"]), errors="replace") as fh:
+        text = fh.read()
+    text, n = inject_maven(text)
+    if n:
+        with open(os.path.join(src, MAVEN_SETTINGS), "w") as fh:
+            fh.write(maven_settings(POLICY["proxy_host"], POLICY["proxy_port"], env.id, env.proxy_secret))
+        ignore = os.path.join(src, ".dockerignore")
+        if os.path.isfile(ignore):  # a repository that ignores everything by default must still send our settings file
+            with open(ignore, "a") as fh:
+                fh.write(f"\n!{MAVEN_SETTINGS}\n")
+        env.say(f"Maven: proxy settings added to {n} build stage(s).")
+    with open(os.path.join(src, BUILD_DOCKERFILE), "w") as fh:
+        fh.write(text)
+    env.artifacts["build-dockerfile.txt"] = text
+
+
+def step_build(env: Env, t: int):
+    if "build" not in env.plan["app"]:
+        env.say("App uses a prebuilt image; pulling.")
+        args = ("pull", "app")
+    else:
+        prepare_build(env)
+        args = ("build", "--pull", "app")
+    rc, _ = _run(env, _dc(env, *args), t)
+    if rc:
+        raise RuntimeError(f"build failed (exit {rc})")
+
+
+def step_deploy(env: Env, t: int):
+    end = time.time() + t
+    rc, _ = _run(env, _dc(env, "up", "-d", "--no-build", "--wait", "--wait-timeout", str(t)), t + 30)
+    if rc:
+        raise RuntimeError(f"start failed (exit {rc}): a supporting service or the application did not become healthy")
+    path = env.plan["app"]["health_path"]
+    while time.time() < end:  # readiness by probing, not a fixed delay
+        status, _ = _probe(env, "GET", path)
+        if status != "000" and int(status) < 500:
+            env.say(f"Application ready: GET {path} answered {status}.")
+            return
+        time.sleep(3)
+    raise RuntimeError(f"application never answered GET {path} without a server error")
+
+
+def step_setup(env: Env, t: int):
+    for st in env.plan["setup"]:
+        env.say(f"Setup in {st['service']}: {' '.join(st['command'])}")
+        rc, _ = _run(env, _dc(env, "exec", "-T", st["service"], *st["command"]), t)
+        if rc:
+            raise RuntimeError(f"setup step failed (exit {rc})")
+
+
+def step_test(env: Env, t: int):
+    env.results = []
+    for tc in env.plan["tests"]:
+        status, body = _probe(env, tc["method"], tc["path"])
+        ok = status != "000" and (int(status) == tc["expect_status"] if tc["expect_status"] else int(status) < 500)
+        if tc.get("body_contains") is not None:
+            ok = ok and tc["body_contains"] in body
+        env.results.append({**tc, "status": int(status), "passed": ok, "body_excerpt": body[:500]})
+        env.say(f"Test '{tc['name']}': {tc['method']} {tc['path']} -> {status} {'PASS' if ok else 'FAIL'}")
+
+
+def step_collect(env: Env, t: int):
+    _, logs = _run(env, _dc(env, "logs", "--no-color", "--timestamps", "--tail", "3000"), 60, keep=False)
+    _, ps = _run(env, _dc(env, "ps", "-a", "--format", "json"), 60, keep=False)
+    env.artifacts.update({"container-logs.txt": logs[-1_000_000:], "containers.json": ps})
+    env.say("Evidence collected.")
+
+
+RUNNERS = {"build": step_build, "deploy": step_deploy, "setup": step_setup, "test": step_test, "collect": step_collect}
+
+
+def _run_step(env: Env, s: str):
+    env.say(f"Step {s} started.")
+    try:
+        RUNNERS[s](env, POLICY["minutes"][s] * 60)
+        env.state = "ok"
+        env.say(f"Step {s} finished.")
+    except Exception as e:  # recorded, never raised: the control plane reads the state
+        env.state, env.error = "failed", str(e)[:1000]
+        env.say(f"Step {s} failed: {env.error}")
+
+
+def destroy(env: Env):
+    env.destroyed = True
+    if os.path.isdir(env.dir):
+        _run(env, _dc(env, "down", "-v", "--rmi", "local", "--remove-orphans", "-t", "5"), 300, stoppable=False)
+    shutil.rmtree(env.dir, ignore_errors=True)
+
+
+def reap_all():
+    """Destroy every sandbox this host knows about. Run at start: a restarted executor has no state, so nothing it left can be trusted."""
+    out = subprocess.run(["docker", "ps", "-a", "--filter", "label=srif.managed=true", "--format", '{{.Label "com.docker.compose.project"}}'],
+                         capture_output=True, text=True).stdout
+    for project in {p for p in out.split() if p.startswith("srif-")}:
+        subprocess.run(["docker", "compose", "-p", project, "down", "-v", "--rmi", "local", "--remove-orphans", "-t", "5"], capture_output=True)
+    subprocess.run(["docker", "network", "prune", "-f", "--filter", "label=srif.managed=true"], capture_output=True)
+
+
+def reaper():
+    while True:
+        time.sleep(60)
+        for env in [e for e in ENVS.values() if time.time() - e.created > POLICY["ttl_minutes"] * 60]:
+            env.say("TTL reached; destroying.")
+            destroy(env)
+            ENVS.pop(env.id, None)
+
+
+def egress_check(env: Env, host: str, port: int) -> tuple[str, str]:
+    """(why not, address to connect to). Names only; every address must be public, and the checked address is the one used."""
+    if port != 443:
+        return "HTTPS (port 443) only", ""
+    if not planlib.host_allowed(host, env.registries):
+        return "not on the registry allow-list", ""
+    try:
+        addrs = [ai[4][0] for ai in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)]
+    except OSError:
+        return "does not resolve", ""
+    if not addrs or not all(ipaddress.ip_address(a.split("%")[0]).is_global for a in addrs):
+        return "resolves to a private address", ""  # an allowed name must not lead into the lab or corporate network
+    return "", addrs[0]
+
+
+def _record(env: Env, host: str, why: str):
+    e = env.egress.setdefault(host, {"allowed": 0, "denied": 0})
+    if not e["allowed" if not why else "denied"]:
+        env.say(f"Egress {'allowed' if not why else 'denied'}: {host}" + (f" ({why})" if why else ""))
+    e["allowed" if not why else "denied"] += 1
+
+
+class Proxy(socketserver.BaseRequestHandler):
+    """Allow-listing HTTPS proxy for builds (CONNECT only). Each sandbox authenticates with its own credentials, so each sees only its own allow-list."""
+
+    def reply(self, code: str, extra: str = ""):
+        self.request.sendall(f"HTTP/1.1 {code}\r\n{extra}Content-Length: 0\r\nConnection: close\r\n\r\n".encode())
+
+    def handle(self):
+        self.request.settimeout(30)
+        head = b""
+        while b"\r\n\r\n" not in head:
+            chunk = self.request.recv(4096)
+            if not chunk or len(head) > 16384:
+                return
+            head += chunk
+        lines = head.split(b"\r\n\r\n")[0].decode("latin-1").split("\r\n")
+        method, target = (lines[0].split(" ") + ["", ""])[:2]
+        auth = next((l.split(":", 1)[1].strip() for l in lines[1:] if l.lower().startswith("proxy-authorization:")), "")
+        try:
+            user, _, pw = base64.b64decode(auth.split(" ", 1)[1]).decode().partition(":") if auth.lower().startswith("basic ") else ("", "", "")
+        except (ValueError, IndexError):
+            user = pw = ""
+        env = ENVS.get(user)
+        if not env or env.destroyed or not hmac.compare_digest(pw.encode(), env.proxy_secret.encode()):
+            return self.reply("407 Proxy Authentication Required", 'Proxy-Authenticate: Basic realm="srif"\r\n')
+        host, _, port = target.rpartition(":")
+        if method != "CONNECT" or not host or not port.isdigit():
+            _record(env, target.split("/")[2] if "://" in target else target[:100], "HTTPS (CONNECT) only")
+            return self.reply("403 Forbidden")
+        why, addr = egress_check(env, host, int(port))
+        _record(env, host, why)
+        if why:
+            return self.reply("403 Forbidden")
+        try:
+            up = socket.create_connection((addr, int(port)), timeout=30)  # the checked address, so DNS cannot change it in between
+        except OSError:
+            return self.reply("502 Bad Gateway")
+        self.request.sendall(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+        rest = head.split(b"\r\n\r\n", 1)[1]
+        if rest:  # a client may send its TLS hello straight after the request
+            up.sendall(rest)
+        socks = [self.request, up]
+        try:
+            while not env.destroyed:
+                ready, _, _ = select.select(socks, [], [], 60)
+                if not ready:
+                    break
+                for s in ready:
+                    data = s.recv(65536)
+                    if not data:
+                        return
+                    (up if s is self.request else self.request).sendall(data)
+        except OSError:
+            pass
+        finally:
+            up.close()
+
+
+TOKEN = os.environ.get("EXEC_TOKEN", "")
+app = FastAPI(title="SRIF executor", docs_url=None, redoc_url=None, openapi_url=None)
+
+
+@app.on_event("startup")
+def startup():
+    if len(TOKEN) < 32:
+        raise RuntimeError("EXEC_TOKEN must be set to at least 32 characters")
+    os.makedirs(WORKDIR, exist_ok=True)
+    reap_all()
+    srv = socketserver.ThreadingTCPServer(("0.0.0.0", POLICY["proxy_port"]), Proxy)
+    srv.daemon_threads = True
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    threading.Thread(target=reaper, daemon=True).start()
+
+
+def auth(authorization: str = Header("")):
+    if not hmac.compare_digest(authorization.encode(), f"Bearer {TOKEN}".encode()):
+        raise HTTPException(401)
+
+
+def get(env_id: str) -> Env:
+    env = ENVS.get(env_id)
+    if not env:
+        raise HTTPException(404, "no such environment (destroyed, expired, or the executor restarted)")
+    return env
+
+
+def status(env: Env) -> dict:
+    return {"id": env.id, "label": env.label, "step": env.step, "state": env.state, "error": env.error, "log": env.log[-20_000:],
+            "results": env.results, "age_seconds": int(time.time() - env.created)}
+
+
+@app.post("/environments", status_code=201, dependencies=[Depends(auth)])
+def create(body: dict):
+    p, errs = planlib.validate(body.get("plan"), POLICY["allowed_images"])
+    regs, rerrs = planlib.hosts(body.get("registries") or [])
+    errs += [f"registries: {e}" for e in rerrs]
+    if POLICY["registry_ceiling"]:
+        errs += [f"registries: {h} is above this executor's ceiling (EXEC_REGISTRY_CEILING)" for h in regs if not planlib.host_allowed(h, POLICY["registry_ceiling"])]
+    if errs:
+        raise HTTPException(422, {"errors": errs})
+    with LOCK:
+        if len(ENVS) >= POLICY["max_envs"]:
+            raise HTTPException(429, f"executor is at its limit of {POLICY['max_envs']} environments")
+        env = Env(id=uuid.uuid4().hex[:12], label=str(body.get("label", ""))[:80], plan=p, registries=regs)
+        ENVS[env.id] = env
+    os.makedirs(env.dir)
+    proxy = f"http://{env.id}:{env.proxy_secret}@{POLICY['proxy_host']}:{POLICY['proxy_port']}"
+    cf = compose_file(p, env.id, proxy_url=proxy)
+    with open(os.path.join(env.dir, "compose.json"), "w") as fh:
+        json.dump(cf, fh, indent=1)
+    env.artifacts.update({"plan.json": json.dumps(p, indent=1), "compose.json": json.dumps(cf, indent=1).replace(env.proxy_secret, "***")})
+    env.say(f"Provisioned {env.project} ({POLICY['cpus']} CPU, {POLICY['memory']} memory per container, internal network).")
+    env.say("Build may reach through the proxy: " + (", ".join(regs) or "nothing (no registries allowed)") + ". HTTPS only.")
+    return status(env)
+
+
+@app.put("/environments/{env_id}/source", dependencies=[Depends(auth)])
+async def upload(env_id: str, request: Request):
+    env = get(env_id)
+    if env.has_source or env.state == "running":
+        raise HTTPException(409, "source already uploaded")
+    archive, size, cap = os.path.join(env.dir, "src.tar.gz"), 0, POLICY["max_source_mb"] << 20
+    with open(archive, "wb") as fh:
+        async for chunk in request.stream():
+            size += len(chunk)
+            if size > cap:
+                raise HTTPException(413, f"source larger than {POLICY['max_source_mb']} MB")
+            fh.write(chunk)
+    src = os.path.join(env.dir, "src")
+    os.mkdir(src)
+    try:
+        with tarfile.open(archive) as t:
+            t.extractall(src, filter="data")  # refuses absolute paths, traversal, devices and links out of the tree
+    except (tarfile.TarError, OSError) as e:
+        raise HTTPException(422, f"bad archive: {e}")
+    finally:
+        os.remove(archive)
+    env.has_source = True
+    env.say(f"Source received ({size // 1024} KB).")
+    return status(env)
+
+
+@app.post("/environments/{env_id}/steps/{step}", status_code=202, dependencies=[Depends(auth)])
+def start_step(env_id: str, step: str):
+    env = get(env_id)
+    if step not in STEPS:
+        raise HTTPException(404, f"step must be one of {', '.join(STEPS)}")
+    with LOCK:
+        if env.state == "running":
+            raise HTTPException(409, f"step {env.step} is still running")
+        if not env.has_source and "build" in env.plan["app"]:
+            raise HTTPException(409, "upload the source first")
+        env.step, env.state, env.error = step, "running", ""
+    threading.Thread(target=_run_step, args=(env, step), daemon=True).start()
+    return status(env)
+
+
+@app.get("/environments/{env_id}", dependencies=[Depends(auth)])
+def read(env_id: str):
+    return status(get(env_id))
+
+
+@app.get("/environments/{env_id}/artifacts", dependencies=[Depends(auth)])
+def artifacts(env_id: str):
+    env = get(env_id)
+    return {**env.artifacts, "executor-log.txt": env.log, "test-results.json": json.dumps(env.results, indent=1),
+            "egress.json": json.dumps({"allowed_registries": env.registries, "requests": env.egress}, indent=1)}
+
+
+@app.delete("/environments/{env_id}", dependencies=[Depends(auth)])
+def delete(env_id: str):
+    env = get(env_id)
+    destroy(env)
+    ENVS.pop(env.id, None)
+    return {"destroyed": env.id}
+
+
+@app.get("/health")
+def health():
+    return {"ok": True, "environments": len(ENVS)}

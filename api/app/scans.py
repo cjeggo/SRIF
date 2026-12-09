@@ -12,6 +12,9 @@ KINDS = {
              "description": "Scans a repository's source code for insecure patterns. Read-only: the code is cloned, scanned and deleted."},
     "repo-scan": {"label": "Secrets and misconfiguration (Trivy)", "target": "repository", "active": False, "source": "trivy",
                   "description": "Scans a repository for committed secrets and Dockerfile/Terraform/Kubernetes misconfiguration. Read-only."},
+    "dynamic": {"label": "Dynamic assessment (sandbox)", "target": "repository", "active": False, "source": "sandbox",
+                "description": "Builds the repository and runs it in a disposable sandbox on the execution VM, probes it, keeps the evidence and destroys the sandbox. "
+                               "Touches no live system. The plan comes from the repository's Dockerfile or .srif/plan.json; no AI model is used yet."},
 }
 SEMGREP = {"ERROR": "HIGH", "WARNING": "MEDIUM", "INFO": "LOW"}
 TRIVY = {"CRITICAL": "CRITICAL", "HIGH": "HIGH", "MEDIUM": "MEDIUM", "LOW": "LOW"}

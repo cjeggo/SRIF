@@ -28,6 +28,13 @@ REGISTRY = {
                                  hint="Company timeframe for High, aligned to the risk ranking. Set to 30 if High must also meet one month."),
     "policy.other_critical_days": dict(group="Remediation policy", label="Not PCI: Critical, days from fix release", secret=False, default="30"),
     "policy.other_high_days": dict(group="Remediation policy", label="Not PCI: High, days from fix release", secret=False, default="60"),
+    "executor.url": dict(group="Dynamic assessment", label="Executor URL", secret=False, required=True,
+                         hint="The SRIF executor on the separate execution VM, e.g. http://10.0.0.1:8090. Never this VM."),
+    "executor.token": dict(group="Dynamic assessment", label="Executor token", secret=True, required=True, hint="Same value as EXEC_TOKEN on the execution VM."),
+    "dsari.registries": dict(group="Dynamic assessment", label="Allowed internet package registries", secret=False, default="",
+                             hint="Builds use the GitLab package registry first (its host is always allowed). List any other registry builds may reach, "
+                                  "separated by commas: e.g. repo.maven.apache.org (Maven Central), registry.npmjs.org, pypi.org, files.pythonhosted.org. *.example.com allows subdomains. "
+                                  "HTTPS only; everything else is refused and logged."),
     "strix.llm_api_key": dict(group="Strix", label="LLM API key", secret=True, required=True, hint="Not used yet: the assessment runner is a stub."),
     "strix.llm_model": dict(group="Strix", label="LLM model", secret=False),
     "strix.max_concurrent": dict(group="Strix", label="Max concurrent assessments", secret=False, default="1", number=True),
@@ -51,6 +58,10 @@ def profiles() -> dict:
 
 def validate(key: str, value: str) -> str | None:
     """Error text if the value is not acceptable for this setting, else None."""
+    if key == "dsari.registries":
+        from .plan import hosts
+        errs = hosts(value)[1]
+        return "; ".join(errs) if errs else None
     if not REGISTRY[key].get("number"):
         return None
     try:

@@ -172,51 +172,72 @@ function Policy() {
   );
 }
 
+const PAGE = 25;
+
 function LinkFindings({ r, done }: { r: RiskDetail; done: () => void }) {
   const [rows, setRows] = useState<Finding[]>([]);
   const [kind, setKind] = useState("");
+  const [sev, setSev] = useState("");
+  const [text, setText] = useState("");  // what is typed; q follows it after a pause so the list is not reloaded on every key
   const [q, setQ] = useState("");
-  const [pick, setPick] = useState<Set<number>>(new Set());
+  const [page, setPage] = useState(0);
+  const [pick, setPick] = useState<Set<number>>(new Set());  // kept across pages and searches
   const [err, setErr] = useState("");
+  useEffect(() => { const t = setTimeout(() => setQ(text.trim()), 300); return () => clearTimeout(t); }, [text]);
   useEffect(() => {
     const p = new URLSearchParams({ application_id: String(r.application_id), state: "open", q });
     if (kind) p.set("kind", kind);
-    api<Finding[]>(`/findings?${p}`).then(setRows);
-  }, [r.application_id, kind, q]);
+    if (sev) p.set("severity", sev);
+    api<Finding[]>(`/findings?${p}`).then((x) => { setRows(x); setPage(0); });
+  }, [r.application_id, kind, sev, q]);
   const linked = new Set(r.findings.map((f) => f.id));
   const avail = rows.filter((f) => !linked.has(f.id) && !f.duplicate);  // duplicates hidden: the same issue is already listed once
-  const shown = avail.slice(0, 200);
+  const pages = Math.max(1, Math.ceil(avail.length / PAGE));
+  const shown = avail.slice(page * PAGE, page * PAGE + PAGE);
   const toggle = (id: number) => setPick((s) => { const t = new Set(s); t.has(id) ? t.delete(id) : t.add(id); return t; });
+  const allShown = shown.length > 0 && shown.every((f) => pick.has(f.id));
+  const togglePage = () => setPick((s) => { const t = new Set(s); shown.forEach((f) => (allShown ? t.delete(f.id) : t.add(f.id))); return t; });
   const save = async () => {
     try { await api(`/risks/${r.id}/findings`, "POST", { finding_ids: [...pick] }); done(); } catch (x) { setErr((x as Error).message); }
   };
   return (
     <div className="card">
+      <p><b>Open findings on {r.application} not yet in this risk</b></p>
       <div className="row wrap">
-        <b>Open findings on {r.application} not yet in this risk</b>
+        <input className="grow" value={text} onChange={(e) => setText(e.target.value)} placeholder="Search: CVE or rule, component, title or file" autoFocus />
         <select value={kind} onChange={(e) => setKind(e.target.value)}>
           <option value="">All types</option><option value="dependency">Dependencies</option><option value="container">Containers</option>
           <option value="code">Code</option><option value="secret">Secrets</option><option value="misconfig">Misconfiguration</option>
         </select>
-        <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="CVE, component or text" />
+        <select value={sev} onChange={(e) => setSev(e.target.value)}>
+          <option value="">All severities</option><option value="critical">Critical</option><option value="high">High</option>
+          <option value="medium">Medium</option><option value="low">Low</option><option value="unrated">Unrated</option>
+        </select>
       </div>
       <table>
-        <thead><tr><th></th><th>Finding</th><th>Where</th><th>Severity</th></tr></thead>
+        <thead><tr><th><input type="checkbox" title="Select everything on this page" checked={allShown} onChange={togglePage} /></th><th>Finding</th><th>Title</th><th>Where</th><th>Severity</th></tr></thead>
         <tbody>
           {shown.map((f) => (
             <tr key={f.id} className="click" onClick={() => toggle(f.id)}>
               <td><input type="checkbox" checked={pick.has(f.id)} onChange={() => toggle(f.id)} onClick={(e) => e.stopPropagation()} /></td>
               <td>{f.source_id}{f.kev ? " · KEV" : ""}</td>
+              <td className="small">{f.title.length > 90 ? f.title.slice(0, 90) + "…" : f.title}</td>
               <td className="brk">{f.component ? `${f.component} ${f.version}` : f.location}</td>
               <td>{f.cvss_score ?? f.severity_label}</td>
             </tr>
           ))}
         </tbody>
       </table>
-      {avail.length === 0 && <p className="muted small">No other open findings on this application.</p>}
-      {avail.length > shown.length && <p className="muted small">Showing the 200 most severe of {avail.length}. Use the filters to narrow the list.</p>}
+      {avail.length === 0
+        ? <p className="muted small">{q || kind || sev ? "Nothing matches these filters." : "No other open findings on this application."}</p>
+        : <div className="row">
+            <button disabled={page === 0} onClick={() => setPage(page - 1)}>Previous</button>
+            <span className="small">{page * PAGE + 1}–{Math.min(avail.length, page * PAGE + PAGE)} of {avail.length}, worst first</span>
+            <button disabled={page >= pages - 1} onClick={() => setPage(page + 1)}>Next</button>
+          </div>}
       {err && <p className="error">{err}</p>}
-      <div className="row"><button className="primary" disabled={pick.size === 0} onClick={save}>Link {pick.size || ""} selected</button><button onClick={done}>Cancel</button></div>
+      <div className="row"><button className="primary" disabled={pick.size === 0} onClick={save}>Link {pick.size || ""} selected</button>
+        {pick.size > 0 && <button onClick={() => setPick(new Set())}>Clear selection</button>}<button onClick={done}>Cancel</button></div>
     </div>
   );
 }

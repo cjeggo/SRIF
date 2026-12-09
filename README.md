@@ -8,6 +8,7 @@ Security risk and findings platform. It pulls vulnerability data from GitLab, ru
 - `api/Dockerfile.worker`: background worker image. Scanners (Trivy, Semgrep) live only here.
 - `web/`: React 18, TypeScript and Vite, served by nginx, which proxies `/api` to the API.
 - `docker-compose.yml`: `db`, `api`, `worker`, `web`. The web UI is on port 8080.
+- `docker-compose.executor.yml`: the executor, for a **separate execution VM only**. It mounts that VM's Docker socket and runs dynamic assessments in disposable sandboxes (`api/app/executor.py`).
 
 ## Run
 
@@ -25,6 +26,7 @@ Integrations and policy are set by an admin in the UI (Admin page). The order of
 - GitLab: URL and read-only token (`GITLAB_URL`, `GITLAB_TOKEN`).
 - Jira: base URL, email, token, default project, issue type, risk-register project.
 - Remediation policy: days to fix by severity, for PCI-scope and other applications.
+- Dynamic assessment: executor URL and token (same value as `EXEC_TOKEN` on the execution VM), and the internet package registries builds may reach (the GitLab host is always allowed).
 - Strix: LLM model and key, concurrency, and budget and time caps per profile.
 
 Secret settings are encrypted at rest with a key derived from `SECRET_KEY`. Rotating `SECRET_KEY` makes stored secrets unreadable, so they must be re-entered.

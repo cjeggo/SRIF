@@ -50,7 +50,8 @@ button.danger { color: var(--red); border-color: var(--red); }
 .pill.st-completed, .pill.st-verified, .pill.src-ui { color: var(--green); }
 .pill.st-running, .pill.st-in_progress, .pill.st-treating { color: var(--accent); }
 .pill.st-queued, .pill.st-open, .pill.st-awaiting_verification, .pill.src-environment { color: var(--amber); }
-.pill.st-failed, .pill.st-cancelled { color: var(--red); }
+.pill.st-failed, .pill.st-cancelled, .pill.st-timed_out { color: var(--red); }
+.pill.st-requires_intervention { color: var(--amber); }
 .pill.src-default, .pill.src-unset { color: var(--grey); }
 pre.log { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 10px; font-size: 12px; overflow: auto; max-height: 280px; white-space: pre-wrap; }
 .setting { display: flex; gap: 12px; align-items: flex-end; margin-bottom: 10px; flex-wrap: wrap; } .setting label { flex: 1; min-width: 280px; }
@@ -93,3 +94,5 @@ header nav button.grp { margin-left: 14px; } /* gap between nav groups: overview
 .pill.rs-mitigated { color: var(--purple); }
 .card.alert { border-left: 4px solid var(--red); }
 .grid4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; } @media (max-width: 800px) { .grid4 { grid-template-columns: 1fr 1fr; } }
+nav.sub { display: flex; gap: 4px; margin: 10px 0 14px; } /* sub-tabs inside a page (DSARI) */
+.row input.grow { flex: 1; } /* the main search box in a filter row */

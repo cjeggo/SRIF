@@ -144,7 +144,7 @@ def list_findings(application_id: int | None = None, product: str = "", kind: st
         st = st.filter(Finding.kev.is_(True))
     if q.strip():
         like = f"%{q.strip()}%"
-        st = st.filter(Finding.source_id.ilike(like) | Finding.component.ilike(like) | Finding.title.ilike(like))
+        st = st.filter(Finding.source_id.ilike(like) | Finding.component.ilike(like) | Finding.title.ilike(like) | Finding.location.ilike(like))
     # Worst first: severity bucket (CVSS, or the tool's label when there is no CVSS), then known-exploited, then CVSS, then id.
     rank = {"critical": 0, "high": 1, "medium": 2, "low": 3, "unrated": 4}
     rows = sorted(st, key=lambda r: (rank.get(bucket(r[0]), 5), not r[0].kev, -(r[0].cvss_score or 0), r[0].source_id))

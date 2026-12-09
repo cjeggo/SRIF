@@ -1,0 +1,48 @@
+"""Compute provider client: SRIF's side of the executor HTTP contract (see executor.py for the contract).
+
+The contract is the provider abstraction (MVP Phase 2, spec 5.6): a Proxmox VM running the SRIF executor today, any other
+implementation of the same endpoints later. SRIF holds no Docker socket and no hypervisor credentials.
+"""
+import httpx
+
+from . import config
+
+
+class ProviderError(Exception):
+    pass
+
+
+class Executor:
+    def __init__(self, url: str = "", token: str = ""):
+        url, token = url or config.get("executor.url"), token or config.get("executor.token")
+        if not url or not token:
+            raise ProviderError("Executor is not configured (Admin > Settings > Dynamic assessment).")
+        self.c = httpx.Client(base_url=url.rstrip("/"), headers={"Authorization": f"Bearer {token}"}, timeout=60)
+
+    def _call(self, method: str, path: str, **kw) -> dict:
+        try:
+            r = self.c.request(method, path, **kw)
+        except httpx.HTTPError as e:
+            raise ProviderError(f"Executor unreachable: {e}")
+        if r.status_code >= 400:
+            raise ProviderError(f"Executor refused {method} {path} ({r.status_code}): {r.text[:1500]}")
+        return r.json()
+
+    def provision(self, plan: dict, label: str, registries: list[str]) -> dict:
+        return self._call("POST", "/environments", json={"plan": plan, "label": label, "registries": registries})
+
+    def upload(self, env_id: str, archive_path: str) -> dict:
+        with open(archive_path, "rb") as fh:
+            return self._call("PUT", f"/environments/{env_id}/source", content=fh, headers={"Content-Type": "application/gzip"}, timeout=600)
+
+    def start(self, env_id: str, step: str) -> dict:
+        return self._call("POST", f"/environments/{env_id}/steps/{step}")
+
+    def status(self, env_id: str) -> dict:
+        return self._call("GET", f"/environments/{env_id}")
+
+    def artifacts(self, env_id: str) -> dict:
+        return self._call("GET", f"/environments/{env_id}/artifacts")
+
+    def destroy(self, env_id: str) -> dict:
+        return self._call("DELETE", f"/environments/{env_id}", timeout=360)

@@ -2,13 +2,14 @@ import { useEffect, useState } from "react";
 import { api, Application, Impact, Me, Observation, Outcome, SyncSummary } from "./api";
 import Admin from "./Admin";
 import Assessments from "./Assessments";
+import Dsari from "./Dsari";
 import Findings from "./Findings";
 import Graph from "./Graph";
 import { AppDashboard, Portfolio } from "./Dashboard";
 import ProductApp from "./ProductApp";
 import Risks from "./Risks";
 
-type Page = "dashboard" | "applications" | "inventory" | "cve" | "findings" | "risks" | "graph" | "assessments" | "admin" | "profile";
+type Page = "dashboard" | "applications" | "inventory" | "cve" | "findings" | "risks" | "graph" | "assessments" | "dsari" | "admin" | "profile";
 
 const OUTCOME_LABEL: Record<Outcome, string> = {
   confirmed_affected: "Confirmed affected",
@@ -32,7 +33,7 @@ export default function App() {
 
   const tabs: [Page, string][] = [
     ["dashboard", "Dashboard"], ["applications", "Applications"], ["graph", "Relationships"],
-    ["assessments", "Assessments"], ["findings", "Findings"], ["risks", "Risk register"],
+    ["assessments", "Assessments"], ["findings", "Findings"], ["risks", "Risk register"], ["dsari", "DSARI"],
     ["cve", "CVE impact"], ["inventory", "Inventory"],
   ];
   const go = (p: Page) => { setRiskId(null); setDashApp(null); setPage(p); };
@@ -44,7 +45,7 @@ export default function App() {
         <strong>SRIF</strong>
         <nav>
           {tabs.map(([p, label], i) => (
-            <button key={p} className={`${page === p ? "active" : ""} ${i === 3 || i === 6 ? "grp" : ""}`} onClick={() => go(p)}>{label}</button>
+            <button key={p} title={p === "dsari" ? "Dynamic Security Assessment & Remediation Intelligence" : undefined} className={`${page === p ? "active" : ""} ${i === 3 || i === 7 ? "grp" : ""}`} onClick={() => go(p)}>{label}</button>
           ))}
         </nav>
         <span className="who">
@@ -64,6 +65,7 @@ export default function App() {
         {page === "applications" && <Applications me={me} onOpenApp={openApp} />}
         {page === "inventory" && <Inventory />}
         {page === "assessments" && <Assessments me={me} />}
+        {page === "dsari" && <Dsari me={me} />}
         {page === "admin" && me.is_admin && <Admin meName={me.username} />}
         {page === "profile" && <Profile me={me} />}
       </main>

@@ -110,7 +110,7 @@ function Settings() {
         <div className="card" key={g}>
           <div className="row">
             <h3>{g}</h3>
-            {(g === "GitLab" || g === "Jira") && <button onClick={() => test(g)}>Test connection</button>}
+            {(g === "GitLab" || g === "Jira" || g === "Dynamic assessment") && <button onClick={() => test(g)}>Test connection</button>}
             {g === "Jira" && <span className={`pill ${jiraMode === "jira" ? "lvl-Low" : "stale"}`}>{jiraMode === "jira" ? "live Jira" : "stub mode: no Jira configured"}</span>}
             <span className="small muted">{msg[g]}</span>
           </div>

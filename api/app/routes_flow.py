@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 from . import config, jira, scans
 from .auth import ACCEPTERS, SECURITY, WRITERS, audit, current_user, require
 from .db import get_db
-from .models import Application, Assessment, Decision, Finding, Observation, Remediation, Risk, RiskFinding, User, Verification, now
+from .models import Application, Assessment, Decision, EvidenceArtifact, Finding, Observation, Remediation, Risk, RiskFinding, User, Verification, now
 from .routes_risk import reassess
 
 router = APIRouter()
@@ -202,7 +202,7 @@ ACTIVE = ("queued", "running")
 
 def asm_out(a: Assessment, app_name: str = "", with_log: bool = False) -> dict:
     out = {"id": a.id, "application_id": a.application_id, "application": app_name, "target": a.target, "environment": a.environment,
-           "profile": a.profile, "kind": a.kind, "status": a.status, "cancel_requested": a.cancel_requested, "runner": a.runner, "initiator": a.initiator,
+           "profile": a.profile, "kind": a.kind, "status": a.status, "stage": a.stage, "summary": a.summary, "cancel_requested": a.cancel_requested, "runner": a.runner, "initiator": a.initiator,
            "created_at": a.created_at, "started_at": a.started_at, "finished_at": a.finished_at, "config": a.config}
     if with_log:
         out["log"], out["justification"] = a.log, a.justification
@@ -241,11 +241,28 @@ def list_assessments(application_id: int | None = None, db: Session = Depends(ge
 
 
 @router.get("/assessments/{asm_id}")
-def get_assessment(asm_id: int, db: Session = Depends(get_db), _: User = Depends(current_user)):
+def get_assessment(asm_id: int, db: Session = Depends(get_db), user: User = Depends(current_user)):
     a = db.get(Assessment, asm_id)
     if not a:
         raise HTTPException(404)
-    return asm_out(a, db.get(Application, a.application_id).name, with_log=True)
+    out = asm_out(a, db.get(Application, a.application_id).name, with_log=True)
+    if a.kind == "dynamic" and user.role not in SECURITY:  # Decision 26: the conclusion for everyone, the detail for security roles
+        out["log"] = ""
+    return out
+
+
+@router.get("/assessments/{asm_id}/evidence")
+def list_evidence(asm_id: int, db: Session = Depends(get_db), _: User = Depends(require(*SECURITY))):
+    return [{"id": e.id, "name": e.name, "size": e.size, "sha256": e.sha256, "created_at": e.created_at}
+            for e in db.query(EvidenceArtifact).filter_by(assessment_id=asm_id).order_by(EvidenceArtifact.id)]
+
+
+@router.get("/assessments/{asm_id}/evidence/{ev_id}")
+def get_evidence(asm_id: int, ev_id: int, db: Session = Depends(get_db), _: User = Depends(require(*SECURITY))):
+    e = db.get(EvidenceArtifact, ev_id)
+    if not e or e.assessment_id != asm_id:
+        raise HTTPException(404)
+    return {"id": e.id, "name": e.name, "sha256": e.sha256, "content": e.content}
 
 
 @router.post("/applications/{app_id}/assessments", status_code=201)
@@ -263,7 +280,7 @@ def launch(app_id: int, b: AssessmentIn, db: Session = Depends(get_db), user: Us
         # Read-only: the repository is cloned, scanned and deleted, so no production gate. Only repositories SRIF has seen for this application.
         if b.target not in scan_repositories(app.id, db):
             raise HTTPException(422, "target is not a repository synced for this application (run Sync from GitLab first)")
-        env_type, profile, cfg = "repository", "scan", {**base, "max_minutes": 20}
+        env_type, profile, cfg = "repository", "scan", {**base, "max_minutes": 60 if b.kind == "dynamic" else 20}
     else:
         profs = config.profiles()
         if b.profile not in profs:

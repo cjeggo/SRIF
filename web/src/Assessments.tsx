@@ -15,7 +15,7 @@ export default function Assessments({ me }: { me: Me }) {
   const [err, setErr] = useState("");
   const [prod, setProd] = useState("");
 
-  const load = () => api<Assessment[]>("/assessments").then(setRows);
+  const load = () => api<Assessment[]>("/assessments").then((r) => setRows(r.filter((a) => a.kind !== "dynamic")));  // dynamic runs live on the DSARI page
   useEffect(() => { api<Application[]>("/applications").then(setApps); api<Record<string, Profile>>("/assessment-profiles").then(setProfiles); api<Record<string, AssessmentKind>>("/assessment-kinds").then(setKinds); load(); }, []);
   useEffect(() => { if (f.app) api<string[]>(`/applications/${f.app}/scan-repositories`).then(setRepos); else setRepos([]); }, [f.app]);
 
@@ -44,12 +44,12 @@ export default function Assessments({ me }: { me: Me }) {
   return (
     <>
       <h2>Assessments</h2>
-      <p className="muted small">Jobs are queued by the API and run by a separate worker. Code and repository scans are real and read-only. The AI penetration test runner is still a <b>stub</b>: it exercises launch, monitor and cancel but tests nothing.</p>
+      <p className="muted small">Jobs are queued by the API and run by a separate worker. Code and repository scans are real and read-only. The AI penetration test runner is still a <b>stub</b>: it exercises launch, monitor and cancel but tests nothing. Sandbox runs are on the DSARI page.</p>
       {me.can_cve && (
         <form className="card grid" onSubmit={launch}>
           <label className="wide">Assessment type
             <select value={f.kind} onChange={(e) => setF({ ...f, kind: e.target.value, target: "" })}>
-              {Object.entries(kinds).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}
+              {Object.entries(kinds).filter(([k]) => k !== "dynamic").map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}
             </select>
             {kind && <span className="small">{kind.description}{kind.active && " Production targets need CISO/CTO authorisation."}</span>}
           </label>
@@ -89,7 +89,7 @@ export default function Assessments({ me }: { me: Me }) {
               <td>{a.id}</td>
               <td><b>{a.application}</b><br /><span className="muted small">{a.environment}: {a.target}</span></td>
               <td>{kinds[a.kind]?.label ?? a.kind}{a.kind === "strix" && <><br /><span className="muted small">{a.profile}</span></>}</td>
-              <td><span className={`pill st-${a.status}`}>{a.status}{a.cancel_requested && a.status === "running" ? " (cancelling)" : ""}</span>{a.runner === "stub" && <span className="pill stale"> stub</span>}</td>
+              <td><span className={`pill st-${a.status}`}>{a.status.replace("_", " ")}{a.cancel_requested && a.status === "running" ? " (cancelling)" : ""}</span>{a.status === "running" && a.stage && <><br /><span className="muted small">{a.stage.replace("_", " ")}</span></>}{a.runner === "stub" && <span className="pill stale"> stub</span>}</td>
               <td>{a.initiator}</td><td className="small">{new Date(a.created_at).toLocaleString()}</td>
               <td>{me.can_cve && (a.status === "queued" || a.status === "running") && <button onClick={(e) => { e.stopPropagation(); cancel(a.id); }}>Cancel</button>}</td>
             </tr>
@@ -106,5 +106,29 @@ export default function Assessments({ me }: { me: Me }) {
         </div>
       )}
     </>
+  );
+}
+
+
+type Ev = { id: number; name: string; size: number; sha256: string };
+
+/** Evidence SRIF kept after the sandbox was destroyed (dynamic assessments). Click a file to read it. */
+export function Evidence({ id, status }: { id: number; status: string }) {
+  const [list, setList] = useState<Ev[]>([]);
+  const [shown, setShown] = useState<{ name: string; content: string } | null>(null);
+  useEffect(() => { api<Ev[]>(`/assessments/${id}/evidence`).then(setList); setShown(null); }, [id, status]);
+  if (!list.length) return null;
+  return (
+    <div>
+      <h4>Evidence</h4>
+      <table className="kv"><tbody>
+        {list.map((e) => (
+          <tr key={e.id} className="click" onClick={() => api<{ name: string; content: string }>(`/assessments/${id}/evidence/${e.id}`).then(setShown)}>
+            <td>{e.name}</td><td className="small muted">{(e.size / 1024).toFixed(1)} KB, sha256 {e.sha256.slice(0, 12)}</td>
+          </tr>
+        ))}
+      </tbody></table>
+      {shown && <><p className="small"><b>{shown.name}</b></p><pre className="log">{shown.content}</pre></>}
+    </div>
   );
 }

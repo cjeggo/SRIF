@@ -33,6 +33,8 @@ MIGRATIONS = [
     "ALTER TABLE risks ADD COLUMN IF NOT EXISTS register_mode varchar(8) NOT NULL DEFAULT ''",
     "ALTER TABLE risks ADD COLUMN IF NOT EXISTS registered_by varchar(64) NOT NULL DEFAULT ''",
     "ALTER TABLE risks ADD COLUMN IF NOT EXISTS registered_at timestamptz",
+    "ALTER TABLE assessments ADD COLUMN IF NOT EXISTS stage varchar(32) NOT NULL DEFAULT ''",
+    "ALTER TABLE assessments ADD COLUMN IF NOT EXISTS summary varchar(200) NOT NULL DEFAULT ''",
 ]
 
 

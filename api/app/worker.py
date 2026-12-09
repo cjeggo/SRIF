@@ -4,6 +4,7 @@ The runner here is a STUB. It executes nothing and produces no findings, and say
 To enable real assessments, replace run_stub with a Strix CLI adapter (and install Strix on this host).
 No Redis: a database-polled queue is enough for one worker (design allows a lightweight queue).
 """
+import hashlib
 import json
 import os
 import re
@@ -13,14 +14,14 @@ import tarfile
 import tempfile
 import time
 import traceback
-from urllib.parse import quote
+from urllib.parse import quote, urlparse
 
 import httpx
 
 from . import config
 from .db import SessionLocal
-from . import scans
-from .models import Assessment, now
+from . import compute, plan as planlib, prepare, scans
+from .models import Assessment, EvidenceArtifact, now
 
 POLL_SECONDS = 2
 STEP_SECONDS = 2
@@ -58,7 +59,9 @@ def run_stub(db, a: Assessment):
 
 
 class Stop(Exception):
-    pass
+    def __init__(self, msg: str, status: str = "failed"):
+        super().__init__(msg)
+        self.status = status  # failed | timed_out | requires_intervention
 
 
 def run(db, a: Assessment, cmd: list[str], timeout: int, secret: str = "", **kw) -> int:
@@ -72,7 +75,7 @@ def run(db, a: Assessment, cmd: list[str], timeout: int, secret: str = "", **kw)
             if a.cancel_requested or time.time() > end:
                 p.kill()
                 p.wait()
-                raise Stop("Cancelled on request." if a.cancel_requested else f"Stopped: exceeded the {timeout // 60} minute limit.")
+                raise Stop("Cancelled on request." if a.cancel_requested else f"Stopped: exceeded the {timeout // 60} minute limit.", "timed_out")
         out.seek(0)
         text = out.read()[-2000:]
     if text.strip():
@@ -147,6 +150,117 @@ def run_repo_scan(db, a: Assessment):
         shutil.rmtree(work, ignore_errors=True)
 
 
+MAX_EVIDENCE = 2_000_000
+
+
+def stage(db, a: Assessment, name: str):
+    a.stage = name
+    log(db, a, f"Stage: {name.replace('_', ' ')}")
+
+
+def keep(db, a: Assessment, name: str, content: str):
+    """Store evidence in SRIF so it outlives the sandbox. Oversized text keeps its end (where errors are)."""
+    content = content[-MAX_EVIDENCE:]
+    data = content.encode()
+    db.add(EvidenceArtifact(assessment_id=a.id, name=name[:120], content=content, sha256=hashlib.sha256(data).hexdigest(), size=len(data)))
+    db.commit()
+
+
+def wait_step(db, a: Assessment, ex: compute.Executor, env_id: str, step: str, end: float) -> dict:
+    ex.start(env_id, step)
+    while True:
+        time.sleep(3)
+        st = ex.status(env_id)
+        if st["state"] != "running":
+            break
+        db.refresh(a)
+        if a.cancel_requested:
+            raise Stop("Cancelled on request.")
+        if time.time() > end:
+            raise Stop(f"Stopped: exceeded the {a.config.get('max_minutes')} minute limit.", "timed_out")
+    if st["state"] == "failed":
+        tail = "\n".join(st["log"].strip().splitlines()[-15:])
+        raise Stop(f"Executor step {step} failed: {st['error']}\n{tail}", "timed_out" if "minute limit" in st["error"] else "failed")
+    return st
+
+
+def run_dynamic(db, a: Assessment):
+    """Repository -> plan -> controlled build -> disposable deployment -> probe -> evidence -> sandbox destroyed (MVP Phase 2, slice 1).
+
+    The worker never builds or runs the code: the executor on the execution VM does. The GitLab token stays here; the executor
+    gets a tarball. The sandbox is destroyed whatever happens; the evidence is kept here first.
+    """
+    token, base = config.get("gitlab.token"), config.get("gitlab.url").rstrip("/")
+    if not token:
+        raise Stop("GitLab token is not configured (Admin > Settings).")
+    try:
+        ex = compute.Executor()
+    except compute.ProviderError as e:
+        raise Stop(str(e), "requires_intervention")
+    end = time.time() + int(a.config.get("max_minutes", 60)) * 60
+    work = tempfile.mkdtemp(prefix="srif-dyn-")
+    env_id = ""
+    try:
+        stage(db, a, "preparing")
+        src, sha = fetch_repo(db, a, work, base, token)
+        log(db, a, f"Source: {a.target} commit {sha[:12] or 'unknown'}")
+        proposed, basis = prepare.prepare(src)
+        p, errs = planlib.validate(proposed)
+        keep(db, a, "preparation.json", json.dumps({"basis": basis, "commit": sha, "proposed": proposed, "validated": p, "errors": errs}, indent=1))
+        log(db, a, f"Plan from {basis}.")
+        for u in p.get("unknowns", []):
+            log(db, a, f"Unknown: {u}")
+        if errs:
+            raise Stop("The plan was refused by the execution controller:\n- " + "\n- ".join(errs), "requires_intervention")
+        archive = os.path.join(work, "src.tar.gz")
+        with tarfile.open(archive, "w:gz") as t:
+            t.add(src, arcname=".")
+        regs = planlib.hosts([urlparse(base).hostname or ""] + planlib.hosts(config.get("dsari.registries"))[0])[0]
+        log(db, a, "Build may reach (HTTPS, through the executor's proxy): " + ", ".join(regs))
+        try:
+            env_id = ex.provision(p, f"assessment-{a.id}", regs)["id"]
+            log(db, a, f"Sandbox {env_id} provisioned on the executor.")
+            ex.upload(env_id, archive)
+            for name, step in (("building", "build"), ("deploying", "deploy"), ("deploying", "setup"), ("assessing", "test")):
+                if step == "setup" and not p["setup"]:
+                    continue
+                if a.stage != name:
+                    stage(db, a, name)
+                st = wait_step(db, a, ex, env_id, step, end)
+            results = st["results"]
+            passed = sum(r["passed"] for r in results)
+            for r in results:
+                log(db, a, f"{'PASS' if r['passed'] else 'FAIL'} {r['name']}: {r['method']} {r['path']} -> {r['status']}")
+            a.summary = f"{passed} of {len(results)} probes passed"
+            log(db, a, f"{a.summary}.")
+        except compute.ProviderError as e:
+            raise Stop(str(e))
+        finally:
+            if env_id:
+                if a.stage != "collecting_evidence":
+                    db.rollback()
+                    stage(db, a, "collecting_evidence")
+                try:
+                    wait_step(db, a, ex, env_id, "collect", time.time() + 180)
+                except (Stop, compute.ProviderError) as e:
+                    log(db, a, f"Container logs not collected: {e}")
+                try:
+                    for name, content in ex.artifacts(env_id).items():
+                        keep(db, a, name, content)
+                    log(db, a, "Evidence stored in SRIF.")
+                except compute.ProviderError as e:
+                    log(db, a, f"Evidence not retrieved: {e}")
+                try:
+                    ex.destroy(env_id)
+                    log(db, a, f"Sandbox {env_id} destroyed.")
+                except compute.ProviderError as e:
+                    log(db, a, f"WARNING: sandbox {env_id} not confirmed destroyed ({e}). The executor removes it at its time limit or restart.")
+        a.status, a.finished_at = "completed", now()
+        db.commit()
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
 def main():
     print("srif worker started", flush=True)
     while True:
@@ -165,11 +279,11 @@ def main():
                 a = claim(db)
                 if a:
                     try:
-                        run_stub(db, a) if a.kind == "strix" else run_repo_scan(db, a)
+                        {"strix": run_stub, "dynamic": run_dynamic}.get(a.kind, run_repo_scan)(db, a)
                     except Stop as s:
                         db.rollback()
                         a = db.get(Assessment, a.id)
-                        a.status, a.finished_at = ("cancelled" if a.cancel_requested else "failed"), now()
+                        a.status, a.finished_at = ("cancelled" if a.cancel_requested else s.status), now()
                         log(db, a, str(s))
                     except Exception:
                         db.rollback()

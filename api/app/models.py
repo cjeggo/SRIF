@@ -229,7 +229,9 @@ class Assessment(Base):
     environment: Mapped[str] = mapped_column(String(16), default="")
     profile: Mapped[str] = mapped_column(String(32))
     kind: Mapped[str] = mapped_column(String(16), default="strix")  # strix | sast | repo-scan | web-scan
-    status: Mapped[str] = mapped_column(String(24), default="queued")  # queued | running | completed | failed | cancelled
+    status: Mapped[str] = mapped_column(String(24), default="queued")  # queued | running | completed | failed | cancelled | timed_out | requires_intervention
+    stage: Mapped[str] = mapped_column(String(32), default="")
+    summary: Mapped[str] = mapped_column(String(200), default="")  # one-line result, e.g. "2 of 3 probes passed"  # dynamic kind: preparing | building | deploying | assessing | collecting_evidence
     cancel_requested: Mapped[bool] = mapped_column(Boolean, default=False)
     runner: Mapped[str] = mapped_column(String(16), default="")  # stub | strix
     initiator: Mapped[str] = mapped_column(String(64), default="")
@@ -239,6 +241,19 @@ class Assessment(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class EvidenceArtifact(Base):
+    """Evidence kept by SRIF after the disposable sandbox is destroyed (MVP Phase 2, spec 4.4 and 11)."""
+
+    __tablename__ = "evidence_artifacts"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    assessment_id: Mapped[int] = mapped_column(ForeignKey("assessments.id", ondelete="CASCADE"), index=True)
+    name: Mapped[str] = mapped_column(String(120))
+    content: Mapped[str] = mapped_column(Text, default="")
+    sha256: Mapped[str] = mapped_column(String(64))
+    size: Mapped[int] = mapped_column(default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
 
 class AuditEvent(Base):
