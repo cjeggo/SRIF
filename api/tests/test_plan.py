@@ -2,7 +2,8 @@ import os
 import tempfile
 
 from app.executor import compose_file, inject_maven, maven_settings
-from app.plan import host_allowed, hosts, image_allowed, validate
+from app.plan import (SYNTAX, base_image_allowed, dockerfile_images, host_allowed, hosts, image_allowed, image_patterns, image_ref,
+                      pattern_within, validate)
 from app.prepare import expose_port, prepare
 
 GOOD = {"app": {"build": {"dockerfile": "Dockerfile"}, "port": 8080, "env": {"DB_HOST": "db", "DEBUG": True}, "depends_on": ["db"]},
@@ -84,5 +85,42 @@ def test_preparer():
         assert "rejected" in basis and validate(p)[1]
 
 
+def test_base_images():
+    assert image_ref("node:24") == "docker.io/library/node" and image_ref("bitnami/kafka:3") == "docker.io/bitnami/kafka"
+    assert image_ref("registry-1.docker.io/library/nginx@sha256:" + "a" * 64) == "docker.io/library/nginx"
+    assert image_ref("10.120.251.67:5000/bureauservice:8.0") == "10.120.251.67:5000/bureauservice"
+    pats, errs = image_patterns("docker.io/library/*, registry.gitlab.com/my-org/*\nregistry.example.com/my-org/java21jre")
+    assert errs == [] and len(pats) == 3
+    for bad in ("*", "node", "docker.io/*evil", "https://docker.io/library/*", "library/*"):
+        assert image_patterns(bad)[1], bad
+    assert base_image_allowed("node:24.11-alpine", pats) and base_image_allowed("registry.gitlab.com/my-org/product-a/app:1", pats)
+    assert not base_image_allowed("attacker/node:24", pats) and not base_image_allowed("registry.gitlab.com/my-orgevil/x", pats)
+    assert not base_image_allowed("registry.example.com/my-org/other", pats)
+    assert pattern_within("docker.io/library/node", ["docker.io/library/*"]) and not pattern_within("docker.io/*", ["docker.io/library/*"])
+
+    mp = """# syntax=docker/dockerfile:1.7
+ARG BASE_IMAGE=docker.io/library/node:24.11-alpine
+ARG BASE_RUNTIME_IMAGE=docker.io/library/nginx:alpine
+FROM ${BASE_IMAGE} AS build
+RUN corepack enable && \\
+    pnpm install
+FROM --platform=linux/amd64 ${BASE_RUNTIME_IMAGE} AS nginx
+COPY --from=build /dist /usr/share/nginx/html
+COPY --from=busybox:1.36 /bin/busybox /bin/
+RUN --mount=type=cache,target=/x,from=docker.io/library/alpine:3.20 true
+"""
+    assert SYNTAX.sub("", mp).startswith("ARG")
+    imgs, errs = dockerfile_images(SYNTAX.sub("", mp))
+    assert errs == [] and imgs == ["docker.io/library/node:24.11-alpine", "docker.io/library/nginx:alpine", "busybox:1.36", "docker.io/library/alpine:3.20"], imgs
+    assert dockerfile_images("FROM node AS b\nFROM scratch\nCOPY --from=0 / /\nCOPY --from=B / /\n") == (["node"], [])  # stages and indexes are not images
+    assert dockerfile_images("FROM eclipse-temurin:${JAVA:-17}\n")[0] == ["eclipse-temurin:17"]
+    assert dockerfile_images("ARG IMG\nFROM $IMG\n")[1]  # no default: refused, not guessed
+    assert dockerfile_images("FROM node\nADD https://evil.example/x /x\n")[1]
+    assert dockerfile_images("FROM node\nADD --chmod=644 git@github.com:x/y.git /y\n")[1]
+    assert dockerfile_images("FROM node\nADD src/ /app\nCOPY a b\n") == (["node"], [])
+    assert dockerfile_images("FROM node\nRUN --network=host curl x\n")[1]
+
+
 if __name__ == "__main__":
-    test_good_plan(); test_refuses_escape_hatches(); test_image_allow_list(); test_compose_isolation(); test_registry_allow_list(); test_maven_injection(); test_preparer(); print("ok")
+    test_good_plan(); test_refuses_escape_hatches(); test_image_allow_list(); test_compose_isolation(); test_registry_allow_list(); test_maven_injection(); test_preparer()
+    test_base_images(); print("ok")

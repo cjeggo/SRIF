@@ -1,7 +1,7 @@
 """SRIF executor: runs on the separate execution VM, never on the SRIF VM (MVP Phase 2, spec 3.1, 5.4, 5.5).
 
 It is the only component with the Docker socket. Its HTTP contract is the compute provider interface:
-  POST   /environments                 {"plan": {...}, "label": "..."} -> {"id"}   provision (plan validated here, authoritatively)
+  POST   /environments                 {"plan", "label", "registries", "base_images"} -> {"id"}   provision (plan validated here, authoritatively)
   PUT    /environments/{id}/source     raw .tar.gz body                            upload the repository
   POST   /environments/{id}/steps/{s}  s = build | deploy | setup | test | collect  start a step (runs in the background)
   GET    /environments/{id}                                                         status, current step, log tail, test results
@@ -47,10 +47,11 @@ POLICY = {
     "build_network": _env("EXEC_BUILD_NETWORK", "default"),
     "proxy_host": _env("EXEC_PROXY_HOST", "172.17.0.1"), "proxy_port": int(_env("EXEC_PROXY_PORT", "3128")),
     "registry_ceiling": planlib.hosts(os.environ.get("EXEC_REGISTRY_CEILING", ""))[0],  # empty = no ceiling beyond SRIF's allow-list
+    "base_image_ceiling": planlib.image_patterns(os.environ.get("EXEC_BASE_IMAGE_CEILING", ""))[0],  # same, for base images
     "probe_image": _env("EXEC_PROBE_IMAGE", "curlimages/curl:8.11.1"),
     "allowed_images": tuple(i.strip() for i in os.environ["EXEC_ALLOWED_IMAGES"].split(",")) if os.environ.get("EXEC_ALLOWED_IMAGES") else planlib.DEFAULT_ALLOWED_IMAGES,
     "max_envs": int(_env("EXEC_MAX_ENVS", "2")), "max_source_mb": int(_env("EXEC_MAX_SOURCE_MB", "500")), "ttl_minutes": int(_env("EXEC_TTL_MINUTES", "120")),
-    "minutes": {"build": int(_env("EXEC_BUILD_MINUTES", "20")), "deploy": int(_env("EXEC_DEPLOY_MINUTES", "10")),
+    "minutes": {"pull": int(_env("EXEC_PULL_MINUTES", "10")), "build": int(_env("EXEC_BUILD_MINUTES", "20")), "deploy": int(_env("EXEC_DEPLOY_MINUTES", "10")),
                 "setup": int(_env("EXEC_STEP_MINUTES", "10")), "test": int(_env("EXEC_STEP_MINUTES", "10")), "collect": 2},
 }
 WORKDIR = _env("EXEC_WORKDIR", "/work")
@@ -75,6 +76,8 @@ class Env:
     registries: list = field(default_factory=list)  # hosts the build may reach through the proxy
     proxy_secret: str = field(default_factory=lambda: secrets.token_urlsafe(24))
     egress: dict = field(default_factory=dict)  # host -> {"allowed": n, "denied": n}, kept as evidence
+    base_images: list = field(default_factory=list)  # allow-list for images the daemon pulls (FROM, COPY --from, app image)
+    pulled: list = field(default_factory=list)  # images pulled for this sandbox, removed when it is destroyed
 
     @property
     def dir(self) -> str:
@@ -107,7 +110,8 @@ def compose_file(p: dict, env_id: str, policy: dict = POLICY, proxy_url: str = "
     app = {"environment": a["env"], **limits,
            "depends_on": {d: {"condition": "service_healthy" if services[d].get("healthcheck") else "service_started"} for d in a["depends_on"]}}
     if "build" in a:
-        app["build"] = {"context": "./src", "dockerfile": BUILD_DOCKERFILE, "network": policy["build_network"], "labels": labels}
+        # no_cache: nothing from an earlier assessment's build is reused (the cache is also pruned on destroy)
+        app["build"] = {"context": "./src", "dockerfile": BUILD_DOCKERFILE, "network": policy["build_network"], "labels": labels, "no_cache": True}
         if proxy_url:  # Docker's predefined proxy build args: visible to RUN steps, never stored in the image history
             app["build"]["args"] = {k: proxy_url for k in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy")}
     else:
@@ -182,6 +186,9 @@ def prepare_build(env: Env):
     src = os.path.join(env.dir, "src")
     with open(os.path.join(src, env.plan["app"]["build"]["dockerfile"]), errors="replace") as fh:
         text = fh.read()
+    text, k = planlib.SYNTAX.subn("", text)
+    if k:  # the frontend image named there would be pulled by the daemon, outside the allow-list; the built-in frontend is used
+        env.say("Removed the Dockerfile's '# syntax=' line: SRIF builds with Docker's built-in Dockerfile frontend.")
     text, n = inject_maven(text)
     if n:
         with open(os.path.join(src, MAVEN_SETTINGS), "w") as fh:
@@ -194,16 +201,39 @@ def prepare_build(env: Env):
     with open(os.path.join(src, BUILD_DOCKERFILE), "w") as fh:
         fh.write(text)
     env.artifacts["build-dockerfile.txt"] = text
+    return text
+
+
+def pull_images(env: Env, images: list[str], t: int):
+    """Pull every image the build needs, after checking it against this sandbox's base-image allow-list, and keep their digests.
+    The build then runs without pulling, so the daemon fetches nothing the allow-list has not passed."""
+    refused = [i for i in images if not planlib.base_image_allowed(i, env.base_images)]
+    if refused:
+        raise RuntimeError(f"base image not on the allow-list (Admin > Settings > Dynamic assessment): {', '.join(refused)}")
+    record = []
+    for img in images:
+        env.say(f"Pulling {img}.")
+        rc, _ = _run(env, ["docker", "pull", "-q", img], t)
+        if rc:
+            raise RuntimeError(f"could not pull {img} (exit {rc})")
+        if img not in env.pulled:
+            env.pulled.append(img)
+        _, digests = _run(env, ["docker", "image", "inspect", "--format", "{{json .RepoDigests}}", img], 60, keep=False)
+        record.append({"image": img, "reference": planlib.image_ref(img), "digests": json.loads(digests or "[]")})
+    env.artifacts["base-images.json"] = json.dumps({"allowed": env.base_images, "pulled": record}, indent=1)
 
 
 def step_build(env: Env, t: int):
-    if "build" not in env.plan["app"]:
-        env.say("App uses a prebuilt image; pulling.")
-        args = ("pull", "app")
-    else:
-        prepare_build(env)
-        args = ("build", "--pull", "app")
-    rc, _ = _run(env, _dc(env, *args), t)
+    a = env.plan["app"]
+    if "build" not in a:
+        env.say("App uses a prebuilt image.")
+        pull_images(env, [a["image"]], POLICY["minutes"]["pull"] * 60)
+        return
+    images, errs = planlib.dockerfile_images(prepare_build(env))
+    if errs:
+        raise RuntimeError("Dockerfile refused: " + "; ".join(errs))
+    pull_images(env, images, POLICY["minutes"]["pull"] * 60)
+    rc, _ = _run(env, _dc(env, "build", "app"), t)  # no --pull: only the images pulled above are used
     if rc:
         raise RuntimeError(f"build failed (exit {rc})")
 
@@ -268,6 +298,12 @@ def destroy(env: Env):
     if os.path.isdir(env.dir):
         _run(env, _dc(env, "down", "-v", "--rmi", "local", "--remove-orphans", "-t", "5"), 300, stoppable=False)
     shutil.rmtree(env.dir, ignore_errors=True)
+    # Base images go too (a private image must not be usable by the next sandbox without its key), unless another sandbox uses them.
+    in_use = {i for e in ENVS.values() if e is not env and not e.destroyed for i in e.pulled}
+    for img in [i for i in env.pulled if i not in in_use]:
+        subprocess.run(["docker", "image", "rm", img], capture_output=True)
+    # ponytail: prunes all unused build cache on the host; per-sandbox builders if two concurrent builds ever need isolating from each other
+    subprocess.run(["docker", "builder", "prune", "-af"], capture_output=True)
 
 
 def reap_all():
@@ -277,6 +313,9 @@ def reap_all():
     for project in {p for p in out.split() if p.startswith("srif-")}:
         subprocess.run(["docker", "compose", "-p", project, "down", "-v", "--rmi", "local", "--remove-orphans", "-t", "5"], capture_output=True)
     subprocess.run(["docker", "network", "prune", "-f", "--filter", "label=srif.managed=true"], capture_output=True)
+    subprocess.run(["docker", "builder", "prune", "-af"], capture_output=True)
+    # pulled base images are tracked in memory only, so after a restart every image no container uses is removed (the executor's own is in use)
+    subprocess.run(["docker", "image", "prune", "-af"], capture_output=True)
 
 
 def reaper():
@@ -405,6 +444,10 @@ def create(body: dict):
     p, errs = planlib.validate(body.get("plan"), POLICY["allowed_images"])
     regs, rerrs = planlib.hosts(body.get("registries") or [])
     errs += [f"registries: {e}" for e in rerrs]
+    bases, berrs = planlib.image_patterns(body.get("base_images") or [])
+    errs += [f"base_images: {e}" for e in berrs]
+    if POLICY["base_image_ceiling"]:
+        errs += [f"base_images: {b} is above this executor's ceiling (EXEC_BASE_IMAGE_CEILING)" for b in bases if not planlib.pattern_within(b, POLICY["base_image_ceiling"])]
     if POLICY["registry_ceiling"]:
         errs += [f"registries: {h} is above this executor's ceiling (EXEC_REGISTRY_CEILING)" for h in regs if not planlib.host_allowed(h, POLICY["registry_ceiling"])]
     if errs:
@@ -412,7 +455,7 @@ def create(body: dict):
     with LOCK:
         if len(ENVS) >= POLICY["max_envs"]:
             raise HTTPException(429, f"executor is at its limit of {POLICY['max_envs']} environments")
-        env = Env(id=uuid.uuid4().hex[:12], label=str(body.get("label", ""))[:80], plan=p, registries=regs)
+        env = Env(id=uuid.uuid4().hex[:12], label=str(body.get("label", ""))[:80], plan=p, registries=regs, base_images=bases)
         ENVS[env.id] = env
     os.makedirs(env.dir)
     proxy = f"http://{env.id}:{env.proxy_secret}@{POLICY['proxy_host']}:{POLICY['proxy_port']}"
@@ -422,6 +465,7 @@ def create(body: dict):
     env.artifacts.update({"plan.json": json.dumps(p, indent=1), "compose.json": json.dumps(cf, indent=1).replace(env.proxy_secret, "***")})
     env.say(f"Provisioned {env.project} ({POLICY['cpus']} CPU, {POLICY['memory']} memory per container, internal network).")
     env.say("Build may reach through the proxy: " + (", ".join(regs) or "nothing (no registries allowed)") + ". HTTPS only.")
+    env.say("Base images allowed: " + (", ".join(bases) or "none") + ".")
     return status(env)
 
 

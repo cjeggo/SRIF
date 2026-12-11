@@ -35,6 +35,10 @@ REGISTRY = {
                              hint="Builds use the GitLab package registry first (its host is always allowed). List any other registry builds may reach, "
                                   "separated by commas: e.g. repo.maven.apache.org (Maven Central), registry.npmjs.org, pypi.org, files.pythonhosted.org. *.example.com allows subdomains. "
                                   "HTTPS only; everything else is refused and logged."),
+    "dsari.base_images": dict(group="Dynamic assessment", label="Allowed base images", secret=False, default="docker.io/library/*",
+                              hint="Images a build may start from (FROM, COPY --from) or run as a prebuilt app. The executor pulls only these, then builds without pulling. "
+                                   "Full registry paths, separated by commas: docker.io/library/* (Docker official images, the default), registry.example.com/group/* "
+                                   "or one image such as docker.io/bitnami/kafka. Private registries need credentials, which are not supported yet."),
     "strix.llm_api_key": dict(group="Strix", label="LLM API key", secret=True, required=True, hint="Not used yet: the assessment runner is a stub."),
     "strix.llm_model": dict(group="Strix", label="LLM model", secret=False),
     "strix.max_concurrent": dict(group="Strix", label="Max concurrent assessments", secret=False, default="1", number=True),
@@ -61,6 +65,10 @@ def validate(key: str, value: str) -> str | None:
     if key == "dsari.registries":
         from .plan import hosts
         errs = hosts(value)[1]
+        return "; ".join(errs) if errs else None
+    if key == "dsari.base_images":
+        from .plan import image_patterns
+        errs = image_patterns(value)[1]
         return "; ".join(errs) if errs else None
     if not REGISTRY[key].get("number"):
         return None

@@ -182,3 +182,122 @@ def hosts(value) -> tuple[list[str], list[str]]:
 def host_allowed(host: str, allowed: list[str]) -> bool:
     host = host.lower().rstrip(".")
     return any(host == a or (a.startswith("*.") and host.endswith(a[1:])) for a in allowed)
+
+
+# ---- base images (Dockerfile FROM and friends) ----
+# The Docker daemon pulls base images itself, outside the build proxy, so the executor pulls them first, but only those on this
+# allow-list, and builds without pulling. Entries are full references: registry/path, or registry/path/* for everything under it.
+DEFAULT_BASE_IMAGES = "docker.io/library/*"
+PATTERN = re.compile(r"^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}(:\d{1,5})?(/[a-z0-9._-]+)+(/\*)?$|^([a-z0-9-]+\.)+[a-z]{2,63}(:\d{1,5})?/\*$")
+DOCKER_HUB = {"docker.io", "index.docker.io", "registry-1.docker.io"}
+
+
+def image_ref(image: str) -> str:
+    """registry/path of an image reference, without tag or digest; Docker Hub short names expanded (node -> docker.io/library/node)."""
+    name = image.split("@")[0].lower()
+    head, _, last = name.rpartition("/")
+    name = (head + "/" if head else "") + last.split(":")[0]
+    first = name.split("/")[0]
+    if "/" not in name:
+        return f"docker.io/library/{name}"
+    if "." in first or ":" in first or first == "localhost":
+        reg, rest = name.split("/", 1)
+        return f"docker.io/{rest}" if reg in DOCKER_HUB else name
+    return f"docker.io/{name}"
+
+
+def image_patterns(value) -> tuple[list[str], list[str]]:
+    """Base-image allow-list: docker.io/library/*, registry.example.com/group/*, or one image such as docker.io/bitnami/kafka."""
+    items = value if isinstance(value, list) else re.split(r"[\s,]+", str(value or ""))
+    out, errs = [], []
+    for p in (str(i).strip().lower() for i in items):
+        if not p:
+            continue
+        if not PATTERN.match(p) or len(p) > 255:
+            errs.append(f"{p[:80]} is not a registry path (use e.g. docker.io/library/* or registry.example.com/group/image)")
+        elif p not in out:
+            out.append(p)
+    if len(out) > 50:
+        errs.append("at most 50 base-image entries")
+    return out, errs
+
+
+def base_image_allowed(image: str, patterns: list[str]) -> bool:
+    ref = image_ref(image)
+    return any(ref == p or (p.endswith("/*") and ref.startswith(p[:-1])) for p in patterns)
+
+
+def pattern_within(p: str, ceiling: list[str]) -> bool:
+    return any(p == c or (c.endswith("/*") and p.startswith(c[:-1])) for c in ceiling)
+
+
+SYNTAX = re.compile(r"(?im)^[ \t]*#[ \t]*syntax[ \t]*=.*\n?")
+_VAR = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::?[-+][^}]*)?\}|\$([A-Za-z_][A-Za-z0-9_]*)")
+
+
+def _subst(s: str, args: dict) -> str | None:
+    def one(m):
+        name, default = m.group(1) or m.group(2), m.group(0)
+        if name in args and args[name] is not None:
+            return args[name]
+        d = re.match(r"\$\{[^:}]+:?-([^}]*)\}", default)
+        if d:
+            return d.group(1)
+        raise KeyError(name)
+    try:
+        return _VAR.sub(one, s)
+    except KeyError:
+        return None
+
+
+def dockerfile_images(text: str) -> tuple[list[str], list[str]]:
+    """Every image a Dockerfile makes the daemon fetch (FROM, COPY --from, RUN --mount from=), with build-arg defaults applied,
+    plus refusals for what would reach outside the proxy. Returns (images, errors). Run on the Dockerfile after the syntax line is removed."""
+    lines = re.sub(r"\\[ \t]*\r?\n", " ", text).splitlines()
+    args: dict = {}
+    stages: set[str] = set()
+    images: list[str] = []
+    errs: list[str] = []
+    seen_from = False
+
+    def use(ref: str, where: str):
+        r = _subst(ref, args)
+        if r is None or not r or "$" in r:
+            errs.append(f"{where}: image {ref} depends on a build argument without a default; SRIF does not set build arguments")
+        elif r.lower() in stages or r.isdigit() or r.lower() == "scratch":
+            pass
+        elif not IMAGE.match(r.lower()):
+            errs.append(f"{where}: {r[:100]} is not an image reference")
+        elif r not in images:
+            images.append(r)
+
+    for n, raw in enumerate(lines, 1):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        word, _, rest = line.partition(" ")
+        word = word.upper()
+        if word == "ARG" and not seen_from:
+            for name, eq, val in re.findall(r"([A-Za-z_][A-Za-z0-9_]*)(=?)(\"[^\"]*\"|'[^']*'|\S*)", rest):
+                args[name] = val.strip("\"'") if eq else None
+        elif word == "FROM":
+            seen_from = True
+            parts = [p for p in rest.split() if not p.startswith("--")]
+            if not parts:
+                errs.append(f"line {n}: FROM without an image")
+                continue
+            use(parts[0], f"line {n}")
+            if len(parts) >= 3 and parts[1].upper() == "AS":
+                stages.add(parts[2].lower())
+        elif word in ("COPY", "ADD", "RUN"):
+            for m in re.finditer(r"--from=(\S+)", rest):
+                use(m.group(1).strip("\"'"), f"line {n}")
+            for m in re.finditer(r"--mount=(\S+)", rest):
+                f = re.search(r"(?:^|,)from=([^,]+)", m.group(1))
+                if f:
+                    use(f.group(1), f"line {n}")
+            if re.search(r"--network=host|--security=insecure", rest):
+                errs.append(f"line {n}: RUN --network=host and --security=insecure are not allowed")
+            if word == "ADD" and re.search(r"(?i)(^|\s)(\S+://|git@)", re.sub(r"--\S+", "", rest)):
+                errs.append(f"line {n}: ADD from a URL or git repository is fetched by the Docker daemon outside the proxy; download it in a RUN step instead")
+    return images, errs

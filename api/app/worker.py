@@ -180,7 +180,9 @@ def wait_step(db, a: Assessment, ex: compute.Executor, env_id: str, step: str, e
             raise Stop(f"Stopped: exceeded the {a.config.get('max_minutes')} minute limit.", "timed_out")
     if st["state"] == "failed":
         tail = "\n".join(st["log"].strip().splitlines()[-15:])
-        raise Stop(f"Executor step {step} failed: {st['error']}\n{tail}", "timed_out" if "minute limit" in st["error"] else "failed")
+        err = st["error"]
+        status = "timed_out" if "minute limit" in err else "requires_intervention" if ("allow-list" in err or "Dockerfile refused" in err) else "failed"
+        raise Stop(f"Executor step {step} failed: {err}\n{tail}", status)
     return st
 
 
@@ -217,8 +219,10 @@ def run_dynamic(db, a: Assessment):
             t.add(src, arcname=".")
         regs = planlib.hosts([urlparse(base).hostname or ""] + planlib.hosts(config.get("dsari.registries"))[0])[0]
         log(db, a, "Build may reach (HTTPS, through the executor's proxy): " + ", ".join(regs))
+        bases = planlib.image_patterns(config.get("dsari.base_images"))[0]
+        log(db, a, "Base images allowed: " + (", ".join(bases) or "none"))
         try:
-            env_id = ex.provision(p, f"assessment-{a.id}", regs)["id"]
+            env_id = ex.provision(p, f"assessment-{a.id}", regs, bases)["id"]
             log(db, a, f"Sandbox {env_id} provisioned on the executor.")
             ex.upload(env_id, archive)
             for name, step in (("building", "build"), ("deploying", "deploy"), ("deploying", "setup"), ("assessing", "test")):
