@@ -46,3 +46,6 @@ class Executor:
 
     def destroy(self, env_id: str) -> dict:
         return self._call("DELETE", f"/environments/{env_id}", timeout=360)
+
+    def registry_check(self, url: str, username: str, token: str, images: bool) -> dict:
+        return self._call("POST", "/registry-check", json={"url": url, "username": username, "token": token, "images": images})

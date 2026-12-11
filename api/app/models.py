@@ -264,3 +264,35 @@ class AuditEvent(Base):
     action: Mapped[str] = mapped_column(String(64))
     entity: Mapped[str] = mapped_column(String(128))
     detail: Mapped[dict] = mapped_column(JSON, default=dict)
+
+
+class RegistryConnection(Base):
+    """A package or image registry builds may use (Admin > Registries). The token is encrypted like secret settings and never returned.
+    Scope is a product (e.g. Product-A) or empty for shared. Status is from the last check, made from the execution VM."""
+
+    __tablename__ = "registry_connections"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(60))
+    kind: Mapped[str] = mapped_column(String(20))
+    url: Mapped[str] = mapped_column(String(500))
+    product: Mapped[str] = mapped_column(String(64), default="")
+    purpose: Mapped[str] = mapped_column(String(10), default="packages")  # images | packages | both
+    username: Mapped[str] = mapped_column(String(200), default="")
+    token: Mapped[str] = mapped_column(Text, default="")  # Fernet-encrypted
+    status: Mapped[str] = mapped_column(String(30), default="unchecked")
+    status_detail: Mapped[str] = mapped_column(Text, default="")
+    checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    updated_by: Mapped[str] = mapped_column(String(64), default="")
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class ImageSubstitution(Base):
+    """Admin-approved like-for-like swap of a base image a build cannot use, e.g. a private JRE image for eclipse-temurin:21-jre."""
+
+    __tablename__ = "image_substitutions"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    source: Mapped[str] = mapped_column(String(255), unique=True)  # registry/path without tag (plan.image_ref form)
+    target: Mapped[str] = mapped_column(String(255))
+    note: Mapped[str] = mapped_column(Text, default="")
+    created_by: Mapped[str] = mapped_column(String(64), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)

@@ -84,6 +84,37 @@ def test_preparer():
         p, basis = prepare(d)
         assert "rejected" in basis and validate(p)[1]
 
+    from app.prepare import GENERATED, cannot_build
+    with tempfile.TemporaryDirectory() as d:  # LegacyApp query-export-manager shape: private base image, jar built in CI
+        df = "FROM --platform=linux/amd64 registry.example.com/my-org/java21jre:latest\nUSER root\nRUN install_packages procps\nCOPY --chown=my-org:my-org target/qem-*.jar /app/app.jar\nEXPOSE 9052\nEXPOSE 8080\n"
+        open(os.path.join(d, "Dockerfile"), "w").write(df)
+        open(os.path.join(d, "pom.xml"), "w").write("<project><properties><java.version>21</java.version></properties></project>")
+        os.makedirs(os.path.join(d, "src", "main", "resources"))
+        open(os.path.join(d, "src", "main", "resources", "application.yml"), "w").write("spring:\n  application:\n    name: q\nserver:\n  port: ${PORT:9052}\n")
+        p, basis = prepare(d, ["docker.io/library/*"])
+        assert validate(p)[1] == [] and p["app"]["build"]["dockerfile"] == GENERATED and p["app"]["port"] == 9052, (p, basis)
+        gen = open(os.path.join(d, GENERATED)).read()
+        assert "FROM maven:3.9-eclipse-temurin-21 AS build" in gen and "FROM eclipse-temurin:21-jre" in gen and "not on the base-image allow-list" in basis
+        assert dockerfile_images(gen) == (["maven:3.9-eclipse-temurin-21", "eclipse-temurin:21-jre"], []) and inject_maven(gen)[1] == 1
+        assert "jar built elsewhere" in cannot_build(df, ["registry.example.com/*"]) and cannot_build(df, None)
+        assert cannot_build("FROM maven AS b\nRUN mvn package\nFROM eclipse-temurin\nCOPY --from=b target/x.jar /x.jar\n", ["docker.io/library/*"]) == ""
+        open(os.path.join(d, "pom.xml"), "w").write("<project><modules><module>a</module></modules></project>")
+        assert prepare(d, ["docker.io/library/*"])[0]["app"]["build"]["dockerfile"] == "Dockerfile"  # multi-module: not guessed
+
+    from app.prepare import SUBSTITUTED, substitute, suggest
+    df = "ARG BASE=registry.example.com/my-org/java21jre:latest\nFROM ${BASE}\nCOPY app.jar /app.jar\nEXPOSE 8080\n"
+    out, swapped = substitute(df, {"registry.example.com/my-org/java21jre": "eclipse-temurin:21-jre"})
+    assert swapped == [("registry.example.com/my-org/java21jre:latest", "eclipse-temurin:21-jre")] and dockerfile_images(out)[0] == ["eclipse-temurin:21-jre"]
+    assert substitute(df, {"docker.io/library/node": "node:22"}) == (df, [])
+    assert suggest("registry.example.com/my-org/java21jre:latest") == "eclipse-temurin:21-jre" and suggest("x.io/jdk-17") == "eclipse-temurin:17-jdk"
+    assert suggest("x.io/team/node20") == "node:20-alpine" and suggest("x.io/python3.12") == "python:3.12-slim" and suggest("x.io/weird") is None
+    with tempfile.TemporaryDirectory() as d:
+        open(os.path.join(d, "Dockerfile"), "w").write(df)
+        p, basis = prepare(d, ["docker.io/library/*"], {"registry.example.com/my-org/java21jre": "eclipse-temurin:21-jre"})
+        assert p["app"]["build"]["dockerfile"] == SUBSTITUTED and any("substituted" in u for u in p["unknowns"])
+        p, basis = prepare(d, ["docker.io/library/*"])  # no substitution, no pom: refused later, with a suggestion now
+        assert any("Suggested substitution" in u and "eclipse-temurin:21-jre" in u for u in p["unknowns"]), p["unknowns"]
+
 
 def test_base_images():
     assert image_ref("node:24") == "docker.io/library/node" and image_ref("bitnami/kafka:3") == "docker.io/bitnami/kafka"

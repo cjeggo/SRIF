@@ -50,7 +50,7 @@ export default function App() {
         </nav>
         <span className="who">
           <button className={page === "profile" ? "active" : ""} title="Your profile and password" onClick={() => go("profile")}>{me.username} ({me.role})</button>
-          {me.is_admin && <button className={`cog ${page === "admin" ? "active" : ""}`} title="Admin: users and settings" aria-label="Admin settings" onClick={() => go("admin")}>⚙</button>}
+          {me.is_admin && <button className={`cog ${page === "admin" ? "active" : ""}`} title="Admin: users, settings, registries and audit" aria-label="Admin settings" onClick={() => go("admin")}>⚙</button>}
           <button onClick={() => api("/logout", "POST").then(() => setMe(null))}>Sign out</button>
         </span>
       </header>

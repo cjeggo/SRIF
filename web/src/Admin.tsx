@@ -1,14 +1,132 @@
 import { useEffect, useState } from "react";
-import { api, AuditRow, SettingRow, UserRow } from "./api";
+import { api, AuditRow, RegistryConnection, SettingRow, Substitution, UserRow } from "./api";
 
 const ROLES = ["admin", "security", "cto_ciso", "product_owner", "eng_manager"];
 
+const ALLOW_LISTS = "Registry allow-lists";
+type Tab = "users" | "registries" | "audit";
+
 export default function Admin({ meName }: { meName: string }) {
+  const [tab, setTab] = useState<Tab>("users");
   return (
     <>
-      <Users meName={meName} />
-      <Settings />
-      <Audit />
+      <nav className="sub">
+        {([["users", "Users and settings"], ["registries", "Registries"], ["audit", "Audit"]] as [Tab, string][]).map(([t, l]) =>
+          <button key={t} className={tab === t ? "active" : ""} onClick={() => setTab(t)}>{l}</button>)}
+      </nav>
+      {tab === "users" && <><Users meName={meName} /><Settings hide={[ALLOW_LISTS]} /></>}
+      {tab === "registries" && <Registries />}
+      {tab === "audit" && <Audit />}
+    </>
+  );
+}
+
+const STATUS_PILL: Record<string, string> = { connected: "lvl-Low", auth_failed: "lvl-High", credentials_required: "lvl-Medium", blocked: "lvl-High",
+  not_reachable: "lvl-High", private_address: "lvl-Medium", error: "lvl-High", unchecked: "stale" };
+const BLANK = { name: "", kind: "gitlab", url: "", product: "", purpose: "packages", username: "", token: "" };
+
+/** Admin > Registries: where builds may fetch from, with what credentials, and image substitutions (Decisions 24, 30, 31). */
+function Registries() {
+  const [conns, setConns] = useState<RegistryConnection[]>([]);
+  const [subs, setSubs] = useState<Substitution[]>([]);
+  const [products, setProducts] = useState<string[]>([]);
+  const [kinds, setKinds] = useState<string[]>([]);
+  const [form, setForm] = useState<typeof BLANK & { id?: number } | null>(null);
+  const [sub, setSub] = useState({ source: "", target: "", note: "" });
+  const [busy, setBusy] = useState<number | "form" | null>(null);
+  const [err, setErr] = useState("");
+  const load = () => api<{ connections: RegistryConnection[]; substitutions: Substitution[]; products: string[]; kinds: string[] }>("/admin/registries")
+    .then((d) => { setConns(d.connections); setSubs(d.substitutions); setProducts(d.products); setKinds(d.kinds); });
+  useEffect(() => { load(); }, []);
+  const run = async (key: number | "form", f: () => Promise<unknown>) => {
+    setErr(""); setBusy(key);
+    try { await f(); await load(); return true; } catch (x) { setErr((x as Error).message); return false; } finally { setBusy(null); }
+  };
+  const save = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!form) return;
+    const { id, ...body } = form;
+    if (await run("form", () => api(id ? `/admin/registries/${id}` : "/admin/registries", id ? "PUT" : "POST", body))) setForm(null);
+  };
+  const set = (k: keyof typeof BLANK) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => form && setForm({ ...form, [k]: e.target.value });
+
+  return (
+    <>
+      <h2>Registries</h2>
+      <p className="muted small">Where dynamic-assessment builds may fetch packages and base images from. Builds reach registries only through the execution VM's proxy (packages)
+        or the executor's own pulls (images), and only those allowed here. A connection scoped to a product applies only to that product's assessments.
+        Status is checked from the execution VM, the network path builds actually use. Tokens are encrypted and never shown again; use read-only tokens.
+        Credentials are stored and checked here but not yet passed into builds (Decision 31).</p>
+      {err && <p className="error">{err}</p>}
+
+      <div className="card">
+        <div className="row"><h3>Connections</h3>{!form && <button className="primary" onClick={() => setForm({ ...BLANK })}>Add registry</button>}</div>
+        <table>
+          <thead><tr><th>Name</th><th>Product</th><th>Kind</th><th>URL</th><th>Used for</th><th>Credentials</th><th>Status</th><th /></tr></thead>
+          <tbody>
+            {conns.map((c) => (
+              <tr key={c.id}>
+                <td><b>{c.name}</b></td><td>{c.product || <span className="muted">shared</span>}</td><td>{c.kind}</td>
+                <td className="small"><code>{c.url}</code></td><td>{c.purpose}</td>
+                <td className="small">{c.has_token ? `${c.username || "token"} / ••••` : <span className="muted">none</span>}</td>
+                <td><span className={`pill ${STATUS_PILL[c.status] || "stale"}`}>{c.status.replace("_", " ")}</span>
+                  <br /><span className="small muted">{c.status_detail}{c.checked_at ? ` (${new Date(c.checked_at).toLocaleString()})` : ""}</span></td>
+                <td className="row">
+                  <button disabled={busy === c.id} onClick={() => run(c.id, () => api(`/admin/registries/${c.id}/check`, "POST"))}>{busy === c.id ? "Checking…" : "Check"}</button>
+                  <button onClick={() => setForm({ id: c.id, name: c.name, kind: c.kind, url: c.url, product: c.product, purpose: c.purpose, username: c.username, token: "" })}>Edit</button>
+                  <button onClick={() => confirm(`Delete ${c.name}?`) && run(c.id, () => api(`/admin/registries/${c.id}`, "DELETE"))}>Delete</button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        {conns.length === 0 && <p className="muted">No registries yet. Public registries need no connection: put their host on the allow-list below.</p>}
+        {form && (
+          <form className="card" onSubmit={save}>
+            <h3>{form.id ? "Edit registry" : "Add registry"}</h3>
+            <div className="row">
+              <input placeholder="Name, e.g. GitLab Product-A packages" value={form.name} onChange={set("name")} required />
+              <select value={form.kind} onChange={set("kind")}>{kinds.map((k) => <option key={k}>{k}</option>)}</select>
+              <select value={form.product} onChange={set("product")}><option value="">Shared (all products)</option>{products.map((p) => <option key={p}>{p}</option>)}</select>
+              <select value={form.purpose} onChange={set("purpose")}><option value="packages">packages</option><option value="images">images</option><option value="both">both</option></select>
+            </div>
+            <div className="row">
+              <input className="grow" placeholder="https:// URL, e.g. https://gitlab.com/api/v4/groups/my-org%2Frfx/-/packages/maven" value={form.url} onChange={set("url")} required />
+            </div>
+            <div className="row">
+              <input placeholder="User name (if the registry needs one)" value={form.username} onChange={set("username")} autoComplete="off" />
+              <input type="password" placeholder={form.id ? "Token: leave empty to keep" : "Token (read-only)"} value={form.token} onChange={set("token")} autoComplete="new-password" />
+              <button className="primary" disabled={busy === "form"}>{busy === "form" ? "Saving and checking…" : "Save and check"}</button>
+              <button type="button" onClick={() => setForm(null)}>Cancel</button>
+            </div>
+          </form>
+        )}
+      </div>
+
+      <Settings only={[ALLOW_LISTS]} />
+
+      <div className="card">
+        <h3>Base image substitutions</h3>
+        <p className="muted small">When a repository's Dockerfile starts from an image builds cannot use (a private registry), use this public equivalent instead.
+          Fine for testing the application's own code and libraries; findings about the image itself (OS packages, the JRE build) are not assessed, and each run says so.
+          A failed run suggests a substitution in its log. If a plain swap is not enough (the Dockerfile relies on tools in the private image), SRIF generates a standard Dockerfile for Maven projects instead.</p>
+        <table>
+          <thead><tr><th>Instead of</th><th>Use</th><th>Note</th><th>Added by</th><th /></tr></thead>
+          <tbody>
+            {subs.map((s) => (
+              <tr key={s.id}><td><code>{s.source}</code> <span className="small muted">(any tag)</span></td><td><code>{s.target}</code></td><td className="small">{s.note}</td>
+                <td className="small">{s.created_by}</td>
+                <td><button onClick={() => confirm(`Delete substitution for ${s.source}?`) && run(s.id, () => api(`/admin/substitutions/${s.id}`, "DELETE"))}>Delete</button></td></tr>
+            ))}
+          </tbody>
+        </table>
+        <form className="row" onSubmit={async (e) => { e.preventDefault(); if (await run("form", () => api("/admin/substitutions", "POST", sub))) setSub({ source: "", target: "", note: "" }); }}>
+          <input className="grow" placeholder="Instead of, e.g. registry.example.com/my-org/java21jre" value={sub.source} onChange={(e) => setSub({ ...sub, source: e.target.value })} required />
+          <input placeholder="Use, e.g. eclipse-temurin:21-jre" value={sub.target} onChange={(e) => setSub({ ...sub, target: e.target.value })} required />
+          <input placeholder="Note (why it is equivalent)" value={sub.note} onChange={(e) => setSub({ ...sub, note: e.target.value })} />
+          <button className="primary">Add</button>
+        </form>
+      </div>
     </>
   );
 }
@@ -72,7 +190,7 @@ function Users({ meName }: { meName: string }) {
   );
 }
 
-function Settings() {
+function Settings({ hide = [], only }: { hide?: string[]; only?: string[] }) {
   const [rows, setRows] = useState<SettingRow[]>([]);
   const [jiraMode, setJiraMode] = useState("stub");
   const [draft, setDraft] = useState<Record<string, string>>({});
@@ -95,17 +213,17 @@ function Settings() {
     say(group, (r.ok ? "OK: " : "Failed: ") + r.detail);
   };
 
-  const groups = [...new Set(rows.map((r) => r.group))];
+  const groups = [...new Set(rows.map((r) => r.group))].filter((g) => !hide.includes(g) && (!only || only.includes(g)));
   return (
     <>
-      <h2>Settings</h2>
-      <p className="muted small">Secrets are encrypted in the database and never shown again after saving. A value set here overrides the server environment.</p>
-      <div className="tiles">
+      {!only && <h2>Settings</h2>}
+      {!only && <p className="muted small">Secrets are encrypted in the database and never shown again after saving. A value set here overrides the server environment. Registry allow-lists are under Registries.</p>}
+      {!only && <div className="tiles">
         {groups.filter((g) => rows.some((r) => r.group === g && r.required)).map((g) => {
           const missing = rows.filter((r) => r.group === g && r.required && r.source === "unset").length;
           return <div key={g} className={`tile ${missing ? "potentially_affected" : "confirmed_not_affected"}`}><b className="t">{missing ? "Not configured" : "Configured"}</b>{g}</div>;
         })}
-      </div>
+      </div>}
       {groups.map((g) => (
         <div className="card" key={g}>
           <div className="row">

@@ -21,7 +21,7 @@ import httpx
 from . import config
 from .db import SessionLocal
 from . import compute, plan as planlib, prepare, scans
-from .models import Assessment, EvidenceArtifact, now
+from .models import Application, Assessment, EvidenceArtifact, ImageSubstitution, RegistryConnection, now
 
 POLL_SECONDS = 2
 STEP_SECONDS = 2
@@ -206,7 +206,15 @@ def run_dynamic(db, a: Assessment):
         stage(db, a, "preparing")
         src, sha = fetch_repo(db, a, work, base, token)
         log(db, a, f"Source: {a.target} commit {sha[:12] or 'unknown'}")
-        proposed, basis = prepare.prepare(src)
+        bases = planlib.image_patterns(config.get("dsari.base_images"))[0]
+        product = db.get(Application, a.application_id).product
+        conns = [c for c in db.query(RegistryConnection) if c.product in ("", product)]
+        for c in conns:  # a registry connection in scope for this product joins the allow-lists for this run
+            host = urlparse(c.url).netloc.lower()
+            if c.purpose in ("images", "both") and f"{host}/*" not in bases:
+                bases.append(f"{host}/*")
+        subs = {s.source: s.target for s in db.query(ImageSubstitution)}
+        proposed, basis = prepare.prepare(src, bases, subs)
         p, errs = planlib.validate(proposed)
         keep(db, a, "preparation.json", json.dumps({"basis": basis, "commit": sha, "proposed": proposed, "validated": p, "errors": errs}, indent=1))
         log(db, a, f"Plan from {basis}.")
@@ -217,9 +225,11 @@ def run_dynamic(db, a: Assessment):
         archive = os.path.join(work, "src.tar.gz")
         with tarfile.open(archive, "w:gz") as t:
             t.add(src, arcname=".")
-        regs = planlib.hosts([urlparse(base).hostname or ""] + planlib.hosts(config.get("dsari.registries"))[0])[0]
+        regs = planlib.hosts([urlparse(base).hostname or ""] + planlib.hosts(config.get("dsari.registries"))[0]
+                             + [urlparse(c.url).hostname or "" for c in conns if c.purpose in ("packages", "both")])[0]
+        if any(c.token for c in conns):
+            log(db, a, "Registry connections in scope: " + ", ".join(c.name for c in conns) + ". Their credentials are not passed to builds yet (Decision 31).")
         log(db, a, "Build may reach (HTTPS, through the executor's proxy): " + ", ".join(regs))
-        bases = planlib.image_patterns(config.get("dsari.base_images"))[0]
         log(db, a, "Base images allowed: " + (", ".join(bases) or "none"))
         try:
             env_id = ex.provision(p, f"assessment-{a.id}", regs, bases)["id"]

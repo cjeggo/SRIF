@@ -6,7 +6,8 @@
 services:
   executor:
     restart: unless-stopped
-    build: {context: ./api, dockerfile: Dockerfile.executor}
+    # host network for this image only: it is our own Dockerfile, and the firewall (rightly) blocks build containers on docker0
+    build: {context: ./api, dockerfile: Dockerfile.executor, network: host}
     network_mode: host
     environment:
       EXEC_TOKEN: ${EXEC_TOKEN:?set EXEC_TOKEN}

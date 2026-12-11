@@ -13,6 +13,11 @@ export async function api<T>(path: string, method = "GET", body?: unknown): Prom
 
 export type Me = { username: string; role: string; can_write: boolean; can_cve: boolean; is_admin: boolean; can_decide: boolean };
 export type UserRow = { id: number; username: string; role: string; active: boolean };
+export type RegistryConnection = {
+  id: number; name: string; kind: string; url: string; product: string; purpose: "images" | "packages" | "both"; username: string; has_token: boolean;
+  status: string; status_detail: string; checked_at: string | null; updated_by: string; updated_at: string;
+};
+export type Substitution = { id: number; source: string; target: string; note: string; created_by: string; created_at: string };
 export type SettingRow = {
   key: string; group: string; label: string; secret: boolean; hint: string; source: "ui" | "environment" | "default" | "unset";
   number: boolean; required: boolean; value: string; default: string; updated_by: string; updated_at: string | null;

@@ -249,6 +249,9 @@ def step_deploy(env: Env, t: int):
         if status != "000" and int(status) < 500:
             env.say(f"Application ready: GET {path} answered {status}.")
             return
+        _, state = _run(env, _dc(env, "ps", "-a", "--format", "{{.State}} {{.ExitCode}}", "app"), 30, keep=False)
+        if state.split()[:1] in (["exited"], ["dead"]):  # stop waiting for an application that has already stopped
+            raise RuntimeError(f"application exited (code {(state.split() + ['?', '?'])[1]}) before answering; its output is in container-logs.txt")
         time.sleep(3)
     raise RuntimeError(f"application never answered GET {path} without a server error")
 
@@ -528,6 +531,53 @@ def delete(env_id: str):
     destroy(env)
     ENVS.pop(env.id, None)
     return {"destroyed": env.id}
+
+
+def registry_check(url: str, username: str, token: str, images: bool) -> tuple[str, str]:
+    """(status, detail) for a registry, as seen from this VM: the network path that builds and pulls actually use.
+    Statuses: connected, auth_failed, credentials_required, blocked, not_reachable, private_address, error."""
+    import httpx
+    from urllib.parse import urlparse
+    u = urlparse(url)
+    if u.scheme != "https" or not u.hostname:
+        return "error", "an https:// URL is required"
+    try:
+        addrs = {ai[4][0] for ai in socket.getaddrinfo(u.hostname, u.port or 443, type=socket.SOCK_STREAM)}
+    except OSError:
+        return "not_reachable", f"{u.hostname} does not resolve from the execution VM"
+    private = [a for a in addrs if not ipaddress.ip_address(a.split("%")[0]).is_global]
+    auth = (username or "token", token) if token else None
+    try:
+        with httpx.Client(timeout=12, follow_redirects=False) as c:
+            if images:  # Docker registry API: /v2/ answers 401 with where to get a token
+                r = c.get(f"https://{u.netloc}/v2/")
+                if r.status_code == 401 and "bearer" in r.headers.get("www-authenticate", "").lower():
+                    params = dict(re.findall(r'(\w+)="([^"]*)"', r.headers["www-authenticate"]))
+                    r = c.get(params.pop("realm", ""), params=params, auth=auth)
+            else:
+                r = c.get(url, auth=auth)
+    except httpx.HTTPError as e:
+        return "not_reachable", f"no answer from {u.netloc}: {type(e).__name__} (a firewall or IP restriction on either side?)"
+    text = r.text[:300]
+    if private:
+        return "private_address", f"{u.hostname} resolves to {', '.join(sorted(private))}: answered {r.status_code}, but the build proxy refuses private addresses (Gap Analysis 6.8)"
+    if "not allowed access" in text or "firewall" in text.lower():
+        return "blocked", f"the registry's own firewall refuses this VM's address ({r.status_code})"
+    if r.status_code in (401, 403):
+        return ("auth_failed", f"credentials refused ({r.status_code})") if auth else ("credentials_required", f"needs credentials ({r.status_code})")
+    if r.status_code == 404:  # GitLab and others answer 404, not 401, for private content without credentials
+        if not auth:
+            return "credentials_required", "answered 404: private (needs credentials) or the URL path is wrong"
+        return "connected", "credentials accepted; the URL itself answered 404, normal for a repository base URL"
+    if r.status_code < 400:
+        return "connected", f"{'authenticated' if auth else 'anonymous access works'} ({r.status_code})"
+    return "error", f"unexpected answer {r.status_code}: {text[:150]}"
+
+
+@app.post("/registry-check", dependencies=[Depends(auth)])
+def check_registry(body: dict):
+    st, detail = registry_check(str(body.get("url", ""))[:500], str(body.get("username", ""))[:200], str(body.get("token", ""))[:4000], bool(body.get("images")))
+    return {"status": st, "detail": detail}
 
 
 @app.get("/health")

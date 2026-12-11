@@ -31,11 +31,11 @@ REGISTRY = {
     "executor.url": dict(group="Dynamic assessment", label="Executor URL", secret=False, required=True,
                          hint="The SRIF executor on the separate execution VM, e.g. http://10.0.0.1:8090. Never this VM."),
     "executor.token": dict(group="Dynamic assessment", label="Executor token", secret=True, required=True, hint="Same value as EXEC_TOKEN on the execution VM."),
-    "dsari.registries": dict(group="Dynamic assessment", label="Allowed internet package registries", secret=False, default="",
+    "dsari.registries": dict(group="Registry allow-lists", label="Allowed internet package registries", secret=False, default="",
                              hint="Builds use the GitLab package registry first (its host is always allowed). List any other registry builds may reach, "
                                   "separated by commas: e.g. repo.maven.apache.org (Maven Central), registry.npmjs.org, pypi.org, files.pythonhosted.org. *.example.com allows subdomains. "
                                   "HTTPS only; everything else is refused and logged."),
-    "dsari.base_images": dict(group="Dynamic assessment", label="Allowed base images", secret=False, default="docker.io/library/*",
+    "dsari.base_images": dict(group="Registry allow-lists", label="Allowed base images", secret=False, default="docker.io/library/*",
                               hint="Images a build may start from (FROM, COPY --from) or run as a prebuilt app. The executor pulls only these, then builds without pulling. "
                                    "Full registry paths, separated by commas: docker.io/library/* (Docker official images, the default), registry.example.com/group/* "
                                    "or one image such as docker.io/bitnami/kafka. Private registries need credentials, which are not supported yet."),
