@@ -298,6 +298,18 @@ class ImageSubstitution(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
 
+class ModelCredential(Base):
+    """One API key per provider account (Admin > Models > Credentials), entered once and used by any number of model entries. Encrypted, never returned."""
+
+    __tablename__ = "model_credentials"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(60), unique=True)
+    provider: Mapped[str] = mapped_column(String(12))  # anthropic | openrouter | local
+    api_key: Mapped[str] = mapped_column(Text, default="")  # Fernet-encrypted
+    created_by: Mapped[str] = mapped_column(String(64), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
 class ModelEntry(Base):
     """An AI model SRIF may call (Admin > Models). The key is encrypted like other secrets and never returned. Only an approved, unexpired entry can be used (Decision 33)."""
 
@@ -307,7 +319,9 @@ class ModelEntry(Base):
     route: Mapped[str] = mapped_column(String(12))  # anthropic | openrouter | local
     model_id: Mapped[str] = mapped_column(String(120))
     endpoint: Mapped[str] = mapped_column(String(300), default="")
-    api_key: Mapped[str] = mapped_column(Text, default="")  # Fernet-encrypted
+    api_key: Mapped[str] = mapped_column(Text, default="")  # legacy: moved to a ModelCredential at start-up, kept empty
+    credential_id: Mapped[int | None] = mapped_column(ForeignKey("model_credentials.id", ondelete="SET NULL"), nullable=True)
+    credential: Mapped["ModelCredential | None"] = relationship(lazy="joined")
     hosts: Mapped[list] = mapped_column(JSON, default=list)  # OpenRouter: [{"slug": "mistral/nvfp4/eu", "region": "EU"}] - the only hosts a request may use
     price_in: Mapped[float] = mapped_column(Float, default=0)  # per million tokens
     price_out: Mapped[float] = mapped_column(Float, default=0)

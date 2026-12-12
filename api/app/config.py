@@ -50,8 +50,6 @@ REGISTRY = {
     "models.budget_usd": dict(group="Models", label="Model budget per assessment (USD)", secret=False, default="5", number=True,
                               hint="SRIF refuses further model calls for an assessment once its recorded cost reaches this."),
     "models.budget_tokens": dict(group="Models", label="Model budget per assessment (tokens)", secret=False, default="400000", number=True),
-    "strix.llm_api_key": dict(group="Strix", label="LLM API key", secret=True, required=True, hint="Not used yet: the assessment runner is a stub."),
-    "strix.llm_model": dict(group="Strix", label="LLM model", secret=False),
     "strix.max_concurrent": dict(group="Strix", label="Max concurrent assessments", secret=False, default="1", number=True),
     "strix.cap_budget_usd": dict(group="Strix budgets", label="Hard cap: budget per assessment (USD)", secret=False, default="50", number=True,
                                  hint="No profile can exceed this. Lowering it also clamps existing profiles."),

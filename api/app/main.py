@@ -22,6 +22,7 @@ async def lifespan(_):
     migrate()
     with SessionLocal() as db:
         seed(db)
+        routes_models.move_entry_keys(db)
     yield
 
 

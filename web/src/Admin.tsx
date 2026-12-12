@@ -16,9 +16,9 @@ export default function Admin({ meName }: { meName: string }) {
         {([["users", "Users and settings"], ["registries", "Registries"], ["models", "Models"], ["audit", "Audit"]] as [Tab, string][]).map(([t, l]) =>
           <button key={t} className={tab === t ? "active" : ""} onClick={() => setTab(t)}>{l}</button>)}
       </nav>
-      {tab === "users" && <><Users meName={meName} /><Settings hide={[ALLOW_LISTS, MODELS]} /></>}
+      {tab === "users" && <><Users meName={meName} /><Settings hide={[ALLOW_LISTS, MODELS, "Strix", "Strix budgets"]} /></>}
       {tab === "registries" && <Registries />}
-      {tab === "models" && <Models />}
+      {tab === "models" && <><Models /><h2>Strix limits</h2><Settings only={["Strix", "Strix budgets"]} /></>}
       {tab === "audit" && <Audit />}
     </>
   );

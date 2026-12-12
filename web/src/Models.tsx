@@ -2,17 +2,19 @@ import { useEffect, useState } from "react";
 import { api } from "./api";
 
 type Host = { slug: string; region: string };
+type Cred = { id: number; name: string; provider: string; has_key: boolean; used_by: string[]; created_by: string };
 type Entry = {
-  id: number; name: string; route: string; model_id: string; endpoint: string; has_key: boolean; hosts: Host[]; price_in: number; price_out: number;
+  id: number; name: string; route: string; model_id: string; endpoint: string; credential_id: number | null; credential: string; has_key: boolean; hosts: Host[]; price_in: number; price_out: number;
   status: string; approved_by: string; approved_at: string | null; approval_note: string; data_allowed: string[]; review_expires: string | null; strix_extra_body: string;
 };
 type Call = { at: string; entry: string; purpose: string; host: string; tokens: number; cost_usd: number; assessment_id: number | null; outcome: string; note: string };
-type Data = { entries: Entry[]; tasks: Record<string, string>; uses: Record<string, number>; budget: { usd: string; tokens: string }; calls: Call[] };
-type Form = { id?: number; name: string; route: string; model_id: string; endpoint: string; api_key: string; hosts: Host[]; price_in: number; price_out: number;
+type Data = { credentials: Cred[]; entries: Entry[]; tasks: Record<string, string>; uses: Record<string, number>; budget: { usd: string; tokens: string }; calls: Call[] };
+type Form = { id?: number; name: string; route: string; model_id: string; endpoint: string; credential_id: number | null; hosts: Host[]; price_in: number; price_out: number;
   data_allowed: string[]; approve: boolean; approval_note: string };
 
-const BLANK: Form = { name: "", route: "openrouter", model_id: "", endpoint: "", api_key: "", hosts: [{ slug: "", region: "EU" }], price_in: 0, price_out: 0, data_allowed: [], approve: false, approval_note: "" };
+const BLANK: Form = { name: "", route: "openrouter", model_id: "", endpoint: "", credential_id: null, hosts: [{ slug: "", region: "EU" }], price_in: 0, price_out: 0, data_allowed: [], approve: false, approval_note: "" };
 const ROUTES: Record<string, string> = { anthropic: "Claude API (company licence)", openrouter: "OpenRouter (ZDR, EU or US hosts only)", local: "Local inference" };
+const PROVIDER: Record<string, string> = { anthropic: "Claude API", openrouter: "OpenRouter", local: "Local inference" };
 const PILL: Record<string, string> = { approved: "lvl-Low", "not approved": "stale", "review expired": "lvl-High" };
 
 /** Admin > Models: which AI models SRIF may call, the conditions enforced on each, which one does what, and the call log (Decision 33). */
@@ -24,6 +26,7 @@ export default function Models() {
   const [uses, setUses] = useState<Record<string, number | null>>({});
   const [budget, setBudget] = useState({ usd: "", tokens: "" });
   const [saved, setSaved] = useState("");
+  const [cform, setCform] = useState<{ id?: number; name: string; provider: string; api_key: string } | null>(null);
   const load = () => api<Data>("/admin/models").then((x) => { setD(x); setUses(x.uses); setBudget(x.budget); });
   useEffect(() => { load(); }, []);
 
@@ -32,6 +35,13 @@ export default function Models() {
     try {
       await api(form!.id ? `/admin/models/${form!.id}` : "/admin/models", form!.id ? "PUT" : "POST", form);
       setForm(null); load();
+    } catch (x) { setErr((x as Error).message); }
+  };
+  const saveCred = async (e: React.FormEvent) => {
+    e.preventDefault(); setErr("");
+    try {
+      await api(cform!.id ? `/admin/model-credentials/${cform!.id}` : "/admin/model-credentials", cform!.id ? "PUT" : "POST", cform);
+      setCform(null); load();
     } catch (x) { setErr((x as Error).message); }
   };
   const revoke = async (en: Entry) => {
@@ -62,20 +72,51 @@ export default function Models() {
   return (
     <>
       <h2>Models</h2>
-      <p className="muted small">The AI models SRIF may call. Nothing is sent to a model unless its entry is approved. Claude (company licence) is for SRIF's own steps; OpenRouter is for Strix and vulnerability work and
+      <p className="muted small">The AI models SRIF may call, and the keys they use. Nothing is sent to a model unless its entry is approved. Claude (company licence) is for SRIF's own steps; OpenRouter is for Strix and vulnerability work and
         is limited to the hosting providers listed on the entry, always with zero data retention and no data collection, in the EU or US only (sign-off: CTO and CISO). API keys are encrypted and never shown again.</p>
       {err && <p className="error">{err}</p>}
 
       <div className="card">
-        <div className="row"><h3>Entries</h3>{!form && <button className="primary" onClick={() => setForm({ ...BLANK, hosts: [{ slug: "", region: "EU" }] })}>Add model</button>}</div>
+        <div className="row"><h3>Credentials</h3>{!cform && <button className="primary" onClick={() => setCform({ name: "", provider: "openrouter", api_key: "" })}>Add credential</button>}</div>
+        <p className="muted small">One key per provider account, entered once. Models below pick which credential they use, so the key is never repeated.</p>
         <table>
-          <thead><tr><th>Name</th><th>Route</th><th>Model</th><th>Allowed hosts</th><th>Key</th><th>Status</th><th /></tr></thead>
+          <thead><tr><th>Name</th><th>Provider</th><th>Key</th><th>Used by</th><th /></tr></thead>
+          <tbody>
+            {d.credentials.map((c) => (
+              <tr key={c.id}>
+                <td><b>{c.name}</b></td><td>{PROVIDER[c.provider] ?? c.provider}</td><td>{c.has_key ? "set" : <span className="muted">none</span>}</td>
+                <td className="small">{c.used_by.length ? c.used_by.join(", ") : <span className="muted">no model yet</span>}</td>
+                <td className="nw"><div className="row" style={{ margin: 0 }}>
+                  <button onClick={() => setCform({ id: c.id, name: c.name, provider: c.provider, api_key: "" })}>Replace key</button>
+                  <button onClick={() => confirm(`Delete ${c.name}?`) && api(`/admin/model-credentials/${c.id}`, "DELETE").then(load).catch((x) => setErr((x as Error).message))}>Delete</button>
+                </div></td>
+              </tr>
+            ))}
+            {d.credentials.length === 0 && <tr><td colSpan={5} className="muted small">No credentials yet. Add the Claude and OpenRouter keys first.</td></tr>}
+          </tbody>
+        </table>
+        {cform && (
+          <form className="row wrap" onSubmit={saveCred} style={{ marginTop: 12 }}>
+            <input placeholder="Name, e.g. Company OpenRouter" value={cform.name} onChange={(e) => setCform({ ...cform, name: e.target.value })} required maxLength={60} />
+            <select value={cform.provider} disabled={!!cform.id} onChange={(e) => setCform({ ...cform, provider: e.target.value })}>
+              {Object.entries(PROVIDER).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select>
+            <input type="password" className="grow" autoComplete="new-password" placeholder={cform.id ? "New key (leave empty to keep the stored one)" : cform.provider === "local" ? "Key (optional)" : "API key"}
+              value={cform.api_key} onChange={(e) => setCform({ ...cform, api_key: e.target.value })} />
+            <button className="primary">Save</button><button type="button" onClick={() => setCform(null)}>Cancel</button>
+          </form>
+        )}
+      </div>
+
+      <div className="card">
+        <div className="row"><h3>Models</h3>{!form && <button className="primary" onClick={() => setForm({ ...BLANK, hosts: [{ slug: "", region: "EU" }] })}>Add model</button>}</div>
+        <table>
+          <thead><tr><th>Name</th><th>Route</th><th>Model</th><th>Allowed hosts</th><th>Credential</th><th>Status</th><th /></tr></thead>
           <tbody>
             {d.entries.map((en) => (
               <tr key={en.id}>
                 <td><b>{en.name}</b></td><td className="small">{ROUTES[en.route] ?? en.route}</td><td className="small"><code>{en.model_id}</code></td>
                 <td className="small">{en.hosts.length ? en.hosts.map((h) => <div key={h.slug}><code>{h.slug}</code> <span className="pill stale">{h.region}</span></div>) : <span className="muted">n/a</span>}</td>
-                <td>{en.has_key ? "set" : <span className="muted">none</span>}</td>
+                <td className="small">{en.credential ? <>{en.credential}{!en.has_key && <span className="muted"> (no key)</span>}</> : <span className="muted">none</span>}</td>
                 <td><span className={`pill ${PILL[en.status] ?? "stale"}`}>{en.status}</span>
                   {en.approved_by && <div className="small muted">{en.approved_by}, {en.approval_note}{en.review_expires ? `; review by ${new Date(en.review_expires).toLocaleDateString()}` : ""}</div>}
                   {msg[en.id] && <div className="small">{msg[en.id]}</div>}</td>
@@ -98,7 +139,9 @@ export default function Models() {
             <label>Route<select value={form.route} onChange={(e) => setForm({ ...form, route: e.target.value, hosts: e.target.value === "openrouter" ? (form.hosts.length ? form.hosts : [{ slug: "", region: "EU" }]) : [] })}>
               {Object.entries(ROUTES).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
             <label>Model id<input value={form.model_id} onChange={set("model_id")} required placeholder={form.route === "anthropic" ? "claude-sonnet-5-5" : "as the provider names it"} /></label>
-            <label>API key<input type="password" value={form.api_key} onChange={set("api_key")} autoComplete="new-password" placeholder={form.id ? "leave empty to keep the stored key" : form.route === "local" ? "optional" : "required"} /></label>
+            <label>Credential (the key this model uses)<select value={form.credential_id ?? ""} onChange={(e) => setForm({ ...form, credential_id: e.target.value ? Number(e.target.value) : null })}>
+              <option value="">{form.route === "local" ? "None" : "Pick a credential"}</option>
+              {d.credentials.filter((c) => c.provider === form.route).map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select></label>
             <label>Endpoint (optional)<input value={form.endpoint} onChange={set("endpoint")} placeholder={form.route === "local" ? "http://host:port/v1" : "the provider's standard address"} /></label>
             <label>Price per million tokens, in / out (USD)
               <span className="row" style={{ margin: 0 }}><input type="number" step="any" min="0" value={form.price_in} onChange={(e) => setForm({ ...form, price_in: Number(e.target.value) })} style={{ minWidth: 80 }} />
@@ -127,7 +170,7 @@ export default function Models() {
               <label className="inline"><input type="checkbox" checked={form.approve} onChange={(e) => setForm({ ...form, approve: e.target.checked })} /> Approve this entry (valid for a year)</label>
               {form.approve && <input className="grow" placeholder="Who signed it off and on what conditions, e.g. CTO and CISO: ZDR only, EU or US" value={form.approval_note} onChange={set("approval_note")} maxLength={300} />}
             </div>
-            <p className="small muted wide">Changing the model or its hosts cancels an existing approval: it has to be signed off again.</p>
+            <p className="small muted wide">Changing the model, its hosts or its credential cancels an existing approval: it has to be signed off again.</p>
             <div className="wide row"><button className="primary">Save</button><button type="button" onClick={() => setForm(null)}>Cancel</button></div>
           </form>
         )}
@@ -172,5 +215,5 @@ export default function Models() {
   );
 }
 
-const toForm = (e: Entry): Form => ({ id: e.id, name: e.name, route: e.route, model_id: e.model_id, endpoint: e.endpoint, api_key: "", hosts: e.hosts.length ? e.hosts : e.route === "openrouter" ? [{ slug: "", region: "EU" }] : [],
+const toForm = (e: Entry): Form => ({ id: e.id, name: e.name, route: e.route, model_id: e.model_id, endpoint: e.endpoint, credential_id: e.credential_id, hosts: e.hosts.length ? e.hosts : e.route === "openrouter" ? [{ slug: "", region: "EU" }] : [],
   price_in: e.price_in, price_out: e.price_out, data_allowed: e.data_allowed, approve: false, approval_note: e.approval_note });

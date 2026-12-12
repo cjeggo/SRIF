@@ -35,6 +35,7 @@ MIGRATIONS = [
     "ALTER TABLE risks ADD COLUMN IF NOT EXISTS registered_at timestamptz",
     "ALTER TABLE assessments ADD COLUMN IF NOT EXISTS stage varchar(32) NOT NULL DEFAULT ''",
     "ALTER TABLE assessments ADD COLUMN IF NOT EXISTS summary varchar(200) NOT NULL DEFAULT ''",
+    "ALTER TABLE model_entries ADD COLUMN IF NOT EXISTS credential_id integer REFERENCES model_credentials(id) ON DELETE SET NULL",
 ]
 
 

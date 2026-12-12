@@ -75,14 +75,15 @@ def status(e: ModelEntry, today: date | None = None) -> str:
 
 
 def key_of(e: ModelEntry) -> str:
-    return config.decrypt(e.api_key)
+    """The key of the credential this entry uses ('' for none)."""
+    return config.decrypt(e.credential.api_key) if e.credential else ''
 
 
 def require_usable(e: ModelEntry):
     if status(e) != "approved":
         raise GatewayError(f"{e.name} is {status(e)}: only approved entries can be used")
     if e.route != "local" and not key_of(e):
-        raise GatewayError(f"{e.name} has no API key")
+        raise GatewayError(f"{e.name} has no credential with a key")
 
 
 def extra_body(e: ModelEntry) -> dict:
