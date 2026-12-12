@@ -17,3 +17,7 @@ services:
       EXEC_PROXY_HOST: ${EXEC_PROXY_HOST:-172.17.0.1}  # docker0 address, as seen from a build
       EXEC_REGISTRY_CEILING: ${EXEC_REGISTRY_CEILING:-}  # optional: hosts SRIF's allow-list may never exceed
     volumes: ["/var/run/docker.sock:/var/run/docker.sock"]
+    # Strix (DSARI targeted exploitability tests) is its own image (api/Dockerfile.strix), built once on this VM with
+    # `docker build -f api/Dockerfile.strix -t srif-strix:1.8.0 api` (see the VM Runbook, "Execution VM"); the executor
+    # invokes it per run over the socket above. A host-installed venv was tried and does not work: its python symlinks are
+    # absolute host paths (this VM's Python 3.14), which do not exist inside the executor's own image (Python 3.13-slim).

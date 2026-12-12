@@ -696,6 +696,8 @@ def reap_all():
     # pinned and ours to pick. Known gap: a run using a different image tag is not caught by this.
     for cid in subprocess.run(["docker", "ps", "-aq", "--filter", f"ancestor={POLICY['strix_image'].split(':')[0]}"], capture_output=True, text=True).stdout.split():
         subprocess.run(["docker", "rm", "-f", cid], capture_output=True)
+    for cid in subprocess.run(["docker", "ps", "-aq", "--filter", "name=srif-strix-"], capture_output=True, text=True).stdout.split():
+        subprocess.run(["docker", "rm", "-f", cid], capture_output=True)  # Strix's own wrapper container, if the executor crashed mid-run
     shutil.rmtree(os.path.join(WORKDIR, "strix"), ignore_errors=True)
     subprocess.run(["docker", "builder", "prune", "-af"], capture_output=True)
     # pulled base images are tracked in memory only, so after a restart every image no container uses is removed (the executor's own is in use)
@@ -1023,18 +1025,31 @@ async def strix_upload(run_id: str, request: Request):
     return strix_status(run)
 
 
+STRIX_RUNNER_IMAGE = _env("EXEC_STRIX_RUNNER_IMAGE", "srif-strix:1.8.0")  # built once on this VM from api/Dockerfile.strix; see the VM Runbook
+
+
 def _run_strix_subprocess(run: StrixRun, instr_path: str, t: int):
-    env = {**os.environ, **run.llm_env, "STRIX_IMAGE": POLICY["strix_image"], "STRIX_TELEMETRY": "0"}
-    cmd = ["strix", "-n", "--target", os.path.join(run.dir, "src"), "--instruction-file", instr_path,
-           "--scan-mode", run.scan_mode, "--max-budget", str(run.max_budget), "--max-turns", "150"]
-    p = subprocess.Popen(cmd, cwd=run.dir, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", env=env)
+    """Run Strix as its own container (not a bare subprocess): its dependencies never touch the executor's own image, and it
+    still reaches the same Docker socket the executor has, to manage its own further sandbox container."""
+    container = f"srif-strix-{run.id}"
+    outdir = os.path.join(run.dir, "run")
+    os.makedirs(outdir, exist_ok=True)
+    cmd = ["docker", "run", "--rm", "--name", container, "-v", "/var/run/docker.sock:/var/run/docker.sock",
+           "-v", f"{os.path.join(run.dir, 'src')}:/workspace/target", "-v", f"{instr_path}:/workspace/instruction.txt:ro",
+           "-v", f"{outdir}:/workspace/run", "-w", "/workspace/run"]
+    for k, v in run.llm_env.items():
+        cmd += ["-e", f"{k}={v}"]
+    cmd += ["-e", f"STRIX_IMAGE={POLICY['strix_image']}", "-e", "STRIX_TELEMETRY=0",
+            STRIX_RUNNER_IMAGE, "-n", "--target", "/workspace/target", "--instruction-file", "/workspace/instruction.txt",
+            "--scan-mode", run.scan_mode, "--max-budget", str(run.max_budget), "--max-turns", "150"]
+    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
     out: list[str] = []
     reader = threading.Thread(target=lambda: out.extend(p.stdout), daemon=True)
     reader.start()
     end = time.time() + t
     while p.poll() is None:
         if run.destroyed or time.time() > end:
-            p.kill()
+            subprocess.run(["docker", "kill", container], capture_output=True)
             p.wait()
             reader.join(5)
             run.say("stopped: " + ("environment destroyed" if run.destroyed else f"exceeded the {t // 60} minute limit"))
@@ -1057,7 +1072,7 @@ def _run_strix(run: StrixRun):
         run.exit_code = rc
         found = None
         for name in ("run.json",):
-            for rootd, _, files in os.walk(os.path.join(run.dir, "strix_runs")):
+            for rootd, _, files in os.walk(os.path.join(run.dir, "run", "strix_runs")):
                 if name in files:
                     found = os.path.join(rootd, name)
         if found:
