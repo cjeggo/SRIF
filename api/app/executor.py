@@ -289,7 +289,7 @@ def prepare_build(env: Env):
     if n:
         mc = mirror_credential(env)
         if mc and maven_in_last_stage(text):
-            env.say(f"Not passing {mc['name']} to the build: this Dockerfile runs Maven in the same stage as the running application, which could read it. Maven Central is used directly.")
+            env.say(f"{mc['name']} withheld: Maven runs in the app's own stage. Maven Central used directly.")
             mc = None
         elif mc:
             env.used.append({"credential": mc["name"], "host": mc["host"], "used_for": "Maven build stages: Maven Central fetched through the GitLab Maven virtual registry"})
@@ -304,7 +304,7 @@ def prepare_build(env: Env):
         env.say(f"Maven: proxy settings added to {n} build stage(s).")
     mirror = mirror_credential(env)
     if mirror and gradle_in_last_stage(text):
-        env.say(f"Not passing {mirror['name']} to the build: Gradle runs in the same stage as the running application, which could read it. Maven Central is used directly.")
+        env.say(f"{mirror['name']} withheld: Gradle runs in the app's own stage. Maven Central used directly.")
         mirror = None
     text, g = inject_gradle(text, init=bool(mirror))
     if g:
@@ -316,7 +316,7 @@ def prepare_build(env: Env):
             env.say(f"Gradle: plugins and public libraries come through the GitLab Maven virtual registry ({mirror['name']}) first.")
         cred = package_credential(env)
         if cred and gradle_in_last_stage(text):
-            env.say(f"Not passing {cred['name']} to the build: this Dockerfile runs Gradle in the same stage as the running application, which could read it. Private packages will fail to resolve.")
+            env.say(f"{cred['name']} withheld: Gradle runs in the app's own stage. Private packages will not resolve.")
             cred = None
         elif cred:
             env.used.append({"credential": cred["name"], "host": cred["host"], "used_for": "Gradle build stages (gitlabToken property)"})
@@ -743,11 +743,19 @@ def registry_check(url: str, username: str, token: str, images: bool) -> tuple[s
     try:
         addrs = {ai[4][0] for ai in socket.getaddrinfo(u.hostname, u.port or 443, type=socket.SOCK_STREAM)}
     except OSError:
-        return "not_reachable", f"{u.hostname} does not resolve from the execution VM"
+        return "not_reachable", "does not resolve from the execution VM"
     private = [a for a in addrs if not ipaddress.ip_address(a.split("%")[0]).is_global]
     auth = (username or "token", token) if token else None
     try:
         with httpx.Client(timeout=12, follow_redirects=False) as c:
+            if MIRROR_MARK in url:  # a virtual registry has no base page: ask it for one well-known file
+                r = c.get(url.rstrip("/") + "/junit/junit/4.13.2/junit-4.13.2.pom", headers={"Deploy-Token": token} if token else {}, timeout=40, follow_redirects=True)
+                return ("connected", "serves public libraries (junit found)") if r.status_code == 200 else \
+                    ("auth_failed" if token else "credentials_required", f"refused ({r.status_code})") if r.status_code in (401, 403, 404) else ("error", f"answered {r.status_code}")
+            if DP_MARK in url:  # the container dependency proxy has its own token service
+                r = c.get(f"https://{u.netloc}/jwt/auth", params={"service": "dependency_proxy", "scope": f"repository:{u.path.split(DP_MARK)[0].strip('/')}{DP_MARK}/alpine:pull"}, auth=auth)
+                return ("connected", "dependency proxy accepted the token") if r.status_code == 200 else \
+                    ("auth_failed" if token else "credentials_required", f"dependency proxy refused ({r.status_code})")
             if images:  # Docker registry API: /v2/ answers 401 with where to get a token
                 r = c.get(f"https://{u.netloc}/v2/")
                 if r.status_code == 401 and "bearer" in r.headers.get("www-authenticate", "").lower():
@@ -756,21 +764,21 @@ def registry_check(url: str, username: str, token: str, images: bool) -> tuple[s
             else:
                 r = c.get(url, auth=auth)
     except httpx.HTTPError as e:
-        return "not_reachable", f"no answer from {u.netloc}: {type(e).__name__} (a firewall or IP restriction on either side?)"
+        return "not_reachable", f"no answer ({type(e).__name__}); firewall?"
     text = r.text[:300]
     if private:
-        return "private_address", f"{u.hostname} resolves to {', '.join(sorted(private))}: answered {r.status_code}, but the build proxy refuses private addresses (Gap Analysis 6.8)"
+        return "private_address", f"private address {', '.join(sorted(private))}; the build proxy refuses it"
     if "not allowed access" in text or "firewall" in text.lower():
-        return "blocked", f"the registry's own firewall refuses this VM's address ({r.status_code})"
+        return "blocked", f"refused by the registry's firewall ({r.status_code})"
     if r.status_code in (401, 403):
         return ("auth_failed", f"credentials refused ({r.status_code})") if auth else ("credentials_required", f"needs credentials ({r.status_code})")
     if r.status_code == 404:  # GitLab and others answer 404, not 401, for private content without credentials
         if not auth:
-            return "credentials_required", "answered 404: private (needs credentials) or the URL path is wrong"
-        return "connected", "credentials accepted; the URL itself answered 404, normal for a repository base URL"
+            return "credentials_required", "404: private, or wrong path"
+        return "connected", "credentials accepted (base URL answers 404)"
     if r.status_code < 400:
         return "connected", f"{'authenticated' if auth else 'anonymous access works'} ({r.status_code})"
-    return "error", f"unexpected answer {r.status_code}: {text[:150]}"
+    return "error", f"answered {r.status_code}"
 
 
 @app.post("/registry-check", dependencies=[Depends(auth)])
