@@ -228,7 +228,8 @@ class Assessment(Base):
     target: Mapped[str] = mapped_column(String(256))
     environment: Mapped[str] = mapped_column(String(16), default="")
     profile: Mapped[str] = mapped_column(String(32))
-    kind: Mapped[str] = mapped_column(String(16), default="strix")  # strix | sast | repo-scan | web-scan
+    kind: Mapped[str] = mapped_column(String(16), default="strix")  # strix | sast | repo-scan | web-scan | dynamic | exploit
+    finding_id: Mapped[int | None] = mapped_column(ForeignKey("findings.id", ondelete="SET NULL"), nullable=True)  # exploit kind: the finding this run is targeted at
     status: Mapped[str] = mapped_column(String(24), default="queued")  # queued | running | completed | failed | cancelled | timed_out | requires_intervention
     stage: Mapped[str] = mapped_column(String(32), default="")
     summary: Mapped[str] = mapped_column(String(200), default="")  # one-line result, e.g. "2 of 3 probes passed"  # dynamic kind: preparing | building | deploying | assessing | collecting_evidence

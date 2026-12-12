@@ -28,3 +28,16 @@ def statement(target: str, sha: str, plan: dict, analysis: dict | None, sibling_
         "Reading a conclusion: 'confirmed' or 'demonstrated prevented' in this sandbox is strong for the application itself; 'not reproduced' is weak and is never proof of safety.",
     ]
     return "\n".join(lines)
+
+
+def exploit_statement(repository: str, commit: str, outcome: str, confidence: str, scan_mode: str, finished: bool) -> str:
+    """The scope statement for a targeted exploitability test (v1: Strix against a source checkout, no live deployment).
+    Built only from what the run recorded, never from the conclusion's own wording."""
+    lines = [
+        f"Tested: {repository} at commit {_commit(commit) or 'unknown'}, a source checkout examined by Strix in a disposable sandbox. No live system was touched, and this version does not deploy or run the application: it is a source-level test.",
+        f"Strix scan mode: {scan_mode}. Run " + ("finished normally." if finished else "did not finish (stopped early, timed out, or over budget): treat the conclusion as weaker than usual."),
+        f"Result: {outcome.replace('_', ' ')} (confidence {confidence}).",
+        "Not assessed: whether the vulnerable code path is reachable once the application is actually running and deployed; protection by a WAF, gateway, authentication or network segmentation; production configuration or versions that differ from this checkout.",
+        "Reading this: 'confirmed exploitable' or 'demonstrated prevented' is strong for the code itself; 'not currently exploitable' and 'insufficient evidence' are weak and are never proof of safety.",
+    ]
+    return "\n".join(lines)

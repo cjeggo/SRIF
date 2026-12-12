@@ -16,7 +16,18 @@ export default function FindingCard({ id, onClose, onOpenRisk, typeLabel, source
   const [err, setErr] = useState("");
   const [risk, setRisk] = useState<{ title: string; scenario: string } | null>(null);
   const [existing, setExisting] = useState<{ options: RiskRow[]; pick: string } | null>(null);
+  const [testErr, setTestErr] = useState("");
   const reload = () => api<FindingDetail>(`/findings/${id}`).then(setF);
+  const testExploitability = async () => {
+    setTestErr("");
+    try { await api(`/findings/${id}/test-exploitability`, "POST"); await reload(); }
+    catch (x) { setTestErr((x as Error).message); }
+  };
+  useEffect(() => {
+    if (!f?.exploit_test || !["queued", "running"].includes(f.exploit_test.status)) return;
+    const t = setInterval(reload, 4000);
+    return () => clearInterval(t);
+  }, [f?.exploit_test?.status, id]);
   const startExisting = async (f: FindingDetail) => {
     const mine = new Set(f.risks.map((r) => r.id));
     const rows = await api<RiskRow[]>(`/risks?application_id=${f.application_id}`);
@@ -122,6 +133,34 @@ export default function FindingCard({ id, onClose, onOpenRisk, typeLabel, source
               {f.commit_sha && <tr><td>Commit</td><td>{f.commit_sha.slice(0, 12)}</td></tr>}
               {f.source_url && <tr><td>Source</td><td><a href={f.source_url} target="_blank" rel="noreferrer">Open in GitLab</a></td></tr>}
             </tbody></table>
+
+            {(canWrite || f.exploit_test) && (
+              <>
+                <h4>Exploitability test</h4>
+                {!f.exploit_test && (
+                  <>
+                    <p className="small muted" style={{ marginTop: 0 }}>Not tested yet. Builds a source checkout of this finding's own commit and has Strix (an AI penetration tester) examine it for this one vulnerability, in a disposable sandbox. No live system is touched.</p>
+                    {canWrite && <button disabled={!f.repository} title={f.repository ? "" : "This finding has no repository"} onClick={testExploitability}>Test exploitability</button>}
+                  </>
+                )}
+                {f.exploit_test && (
+                  <>
+                    {["queued", "running"].includes(f.exploit_test.status)
+                      ? <p className="small">{f.exploit_test.status === "queued" ? "Queued…" : "Running…"} started {new Date(f.exploit_test.created_at).toLocaleString()}.</p>
+                      : f.exploit_test.conclusion
+                      ? <>
+                          <p><span className={`pill ${f.exploit_test.conclusion.outcome.includes("exploitable") && !f.exploit_test.conclusion.outcome.startsWith("not_") ? "lvl-Critical" : f.exploit_test.conclusion.outcome === "demonstrated_prevented" ? "lvl-Low" : "stale"}`}>
+                            {f.exploit_test.conclusion.outcome.replace(/_/g, " ")}</span> <span className="muted small">confidence: {f.exploit_test.conclusion.confidence}</span></p>
+                          <p className="small">{f.exploit_test.conclusion.rationale}</p>
+                          {f.exploit_test.scope && <details className="small"><summary className="muted">Scope of this result</summary><pre style={{ whiteSpace: "pre-wrap" }}>{f.exploit_test.scope}</pre></details>}
+                        </>
+                      : <p className="small error">{f.exploit_test.status.replace(/_/g, " ")}: no conclusion was produced.</p>}
+                    {canWrite && !["queued", "running"].includes(f.exploit_test.status) && <button onClick={testExploitability}>Test again</button>}
+                  </>
+                )}
+                {testErr && <p className="error small">{testErr}</p>}
+              </>
+            )}
 
             <h4>How to fix</h4>
             <p className="pre">{f.kind === "dependency" || f.kind === "container"

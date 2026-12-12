@@ -11,5 +11,11 @@ RUN ARCH=$(uname -m) \
 WORKDIR /srv
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
+# Strix (the `strix` CLI, DSARI targeted exploitability tests) gets its own virtualenv: its dependency set is unrelated to
+# ours and a shared install silently upgraded this image's fastapi/starlette and broke the executor's own API on 2026-12-13.
+# It runs its own sandbox container via this image's Docker socket.
+RUN python -m venv /opt/strix-venv \
+ && /opt/strix-venv/bin/pip install --no-cache-dir strix-agent==1.8.0 \
+ && ln -s /opt/strix-venv/bin/strix /usr/local/bin/strix
 COPY app app
 CMD ["uvicorn", "app.executor:app", "--host", "0.0.0.0", "--port", "8090"]

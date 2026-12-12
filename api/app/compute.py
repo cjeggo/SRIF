@@ -54,3 +54,24 @@ class Executor:
 
     def registry_check(self, url: str, username: str, token: str, images: bool) -> dict:
         return self._call("POST", "/registry-check", json={"url": url, "username": username, "token": token, "images": images})
+
+    # ---- Strix: targeted exploitability test ----
+    def strix_create(self, label: str, llm_env: dict, scan_mode: str, max_budget: float, timeout_minutes: int, base_images: list[str]) -> dict:
+        return self._call("POST", "/strix-runs", json={"label": label, "llm_env": llm_env, "scan_mode": scan_mode, "max_budget": max_budget,
+                                                        "timeout_minutes": timeout_minutes, "base_images": base_images})
+
+    def strix_upload(self, run_id: str, archive_path: str) -> dict:
+        with open(archive_path, "rb") as fh:
+            return self._call("PUT", f"/strix-runs/{run_id}/source", content=fh, headers={"Content-Type": "application/gzip"}, timeout=600)
+
+    def strix_start(self, run_id: str, instruction: str) -> dict:
+        return self._call("POST", f"/strix-runs/{run_id}/start", json={"instruction": instruction})
+
+    def strix_status(self, run_id: str) -> dict:
+        return self._call("GET", f"/strix-runs/{run_id}")
+
+    def strix_report(self, run_id: str) -> dict:
+        return self._call("GET", f"/strix-runs/{run_id}/report", timeout=60)
+
+    def strix_destroy(self, run_id: str) -> dict:
+        return self._call("DELETE", f"/strix-runs/{run_id}", timeout=120)

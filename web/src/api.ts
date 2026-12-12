@@ -77,6 +77,7 @@ export type FindingDetail = Finding & {
   advisory: { summary?: string; details?: string; published?: string; modified?: string; aliases?: string[]; cwe?: string[]; references?: string[] };
   consequence: { text: string; basis: string[]; grounded: boolean };
   source_url: string; risks: { id: number; title: string; residual: string; status: string }[];
+  exploit_test: { id: number; status: string; summary: string; created_at: string; conclusion: { outcome: string; confidence: string; rationale: string } | null; scope: string | null } | null;
 };
 export type RefreshSummary = { components_checked: number; created: number; updated: number; no_longer_detected: number; kev_hits: number; kev_feed: string };
 export type Control = {

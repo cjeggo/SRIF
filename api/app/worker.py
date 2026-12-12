@@ -18,10 +18,10 @@ from urllib.parse import quote, urlparse
 
 import httpx
 
-from . import autosync, config, gateway, modelprep, scope
+from . import autosync, config, exploit, gateway, modelprep, scope
 from .db import SessionLocal
 from . import compute, plan as planlib, prepare, scans
-from .models import Application, Assessment, EvidenceArtifact, ImageSubstitution, Observation, RegistryConnection, now
+from .models import Application, Assessment, EvidenceArtifact, Finding, ImageSubstitution, Observation, RegistryConnection, now
 
 POLL_SECONDS = 2
 STEP_SECONDS = 2
@@ -343,6 +343,91 @@ def revise(db, a: Assessment, entry, src: str, prev: dict | None, failure: str, 
     return p
 
 
+def run_exploit(db, a: Assessment):
+    """Targeted exploitability test for one finding (DSARI Phase 3 design section 3, "Test exploitability"). v1: Strix examines
+    a source checkout of the finding's own commit; it does not build or deploy the application (that is the next increment).
+    Brief, Strix run and conclusion all use the one model entry set for task 'dsari_exploit' (Admin > Models)."""
+    f = db.get(Finding, a.finding_id)
+    if not f:
+        raise Stop("The finding this test was for no longer exists.", "requires_intervention")
+    entry = gateway.entry_for(db, "dsari_exploit", "source")
+    if not entry:
+        raise Stop("No approved model is set for task 'DSARI: targeted exploitability test' in Admin > Models.", "requires_intervention")
+    token, base = config.get("gitlab.token"), config.get("gitlab.url").rstrip("/")
+    if not token:
+        raise Stop("GitLab token is not configured (Admin > Settings).")
+    try:
+        ex = compute.Executor()
+    except compute.ProviderError as e:
+        raise Stop(str(e), "requires_intervention")
+    work = tempfile.mkdtemp(prefix="srif-exploit-")
+    run_id = ""
+    try:
+        stage(db, a, "preparing")
+        src, sha = fetch_repo(db, a, work, base, token, target=f.repository)
+        sha = f.commit_sha or sha
+        log(db, a, f"Source: {f.repository} commit {sha[:12] or 'unknown'}, for finding {f.source_id}.")
+
+        stage(db, a, "briefing")
+        description = (f.detail or {}).get("description") or f.title
+        brief = gateway.complete(db, entry, exploit.BRIEF_SYSTEM, exploit.brief_user(f, f.repository, sha, description), "exploit_brief", a.id, 1500)
+        if brief["outcome"] != "ok":
+            raise Stop(f"{entry.name} did not return a testing brief ({brief['outcome']}).", "requires_intervention")
+        brief_text = brief["text"].strip()
+        keep(db, a, "brief.txt", brief_text)
+        log(db, a, f"Brief written by {entry.name} (cost ${brief['cost_usd']:.4f}).")
+
+        stage(db, a, "assessing")
+        bases = planlib.image_patterns(config.get("dsari.base_images"))[0]
+        scan_mode, max_budget, timeout_min = config.get("dsari.strix_scan_mode"), float(config.get("dsari.strix_max_budget_usd")), int(float(config.get("dsari.strix_timeout_minutes")))
+        archive = os.path.join(work, "src.tar.gz")
+        with tarfile.open(archive, "w:gz") as t:
+            t.add(src, arcname=".")
+        run_id = ex.strix_create(f"finding-{f.id}", gateway.strix_env(entry), scan_mode, max_budget, timeout_min, bases)["id"]
+        log(db, a, f"Strix run {run_id} provisioned (scan mode {scan_mode}, max budget ${max_budget:.2f}, {timeout_min} min limit).")
+        ex.strix_upload(run_id, archive)
+        ex.strix_start(run_id, brief_text)
+        end = time.time() + timeout_min * 60 + 120
+        while True:
+            time.sleep(5)
+            st = ex.strix_status(run_id)
+            if st["state"] != "running":
+                break
+            db.refresh(a)
+            if a.cancel_requested:
+                raise Stop("Cancelled on request.")
+            if time.time() > end:
+                raise Stop("Strix did not stop at its own time limit.", "timed_out")
+        a.log = (a.log + st["log"][-5000:])[-50_000:]
+        rep = ex.strix_report(run_id)
+        keep(db, a, "strix-run.json", json.dumps(rep["report"], indent=1) if rep["report"] else "{}")
+        finished = st["state"] == "ok" and bool(rep["report"])
+        strix_summary = exploit.strix_report_summary(rep["report"]) if rep["report"] else f"Strix did not produce a report ({st.get('error') or 'no run.json'})."
+        log(db, a, f"Strix finished: {'a report was produced' if finished else 'no usable report'}.")
+
+        stage(db, a, "concluding")
+        concl = gateway.complete(db, entry, exploit.CONCLUDE_SYSTEM, exploit.conclude_user(f, brief_text, strix_summary, finished), "exploit_conclude", a.id, 800)
+        result = exploit.parse_conclusion(concl["text"]) if concl["outcome"] == "ok" else {"outcome": "insufficient_evidence", "confidence": "low",
+                 "rationale": f"The conclusion step did not return an answer ({concl['outcome']}); recorded as insufficient evidence, never as safe."}
+        if not finished and result["outcome"] not in ("insufficient_evidence",):
+            result["rationale"] += " (Strix's run did not finish normally; this reading is weaker than usual.)"
+        stmt = scope.exploit_statement(f.repository, sha, result["outcome"], result["confidence"], scan_mode, finished)
+        keep(db, a, "conclusion.json", json.dumps(result, indent=1))
+        keep(db, a, "scope-statement.txt", stmt)
+        a.summary = result["outcome"].replace("_", " ") + f" ({result['confidence']} confidence)"
+        a.config = {**a.config, "scope": stmt, "conclusion": result}
+        log(db, a, f"Conclusion: {a.summary}. {result['rationale']}")
+        a.status, a.finished_at = "completed", now()
+        db.commit()
+    finally:
+        if run_id:
+            try:
+                ex.strix_destroy(run_id)
+            except compute.ProviderError as e:
+                log(db, a, f"WARNING: Strix run {run_id} not confirmed destroyed ({e}).")
+        shutil.rmtree(work, ignore_errors=True)
+
+
 def run_dynamic(db, a: Assessment):
     """Repository -> plan -> controlled build -> disposable deployment -> probe -> evidence -> sandbox destroyed (MVP Phase 2, slice 1).
 
@@ -460,7 +545,7 @@ def main():
                 a = claim(db)
                 if a:
                     try:
-                        {"strix": run_stub, "dynamic": run_dynamic}.get(a.kind, run_repo_scan)(db, a)
+                        {"strix": run_stub, "dynamic": run_dynamic, "exploit": run_exploit}.get(a.kind, run_repo_scan)(db, a)
                     except Stop as s:
                         db.rollback()
                         a = db.get(Assessment, a.id)

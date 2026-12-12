@@ -46,6 +46,9 @@ REGISTRY = {
                                    "or one image such as docker.io/bitnami/kafka. Private registries need credentials, which are not supported yet."),
     "dsari.allow_notes": dict(group="Registry allow-lists", label="Descriptions of allow-list entries", secret=False, default="",
                               hint="What each allow-list entry is, shown next to it in Admin > Registries. Kept as JSON: {\"entry\": \"description\"}."),
+    "dsari.strix_scan_mode": dict(group="DSARI: Strix", label="Strix scan depth", secret=False, default="quick", hint="quick, standard or deep. Quick is cheapest; raise it once accuracy work starts."),
+    "dsari.strix_max_budget_usd": dict(group="DSARI: Strix", label="Max LLM spend per Strix run (USD)", secret=False, default="3", number=True),
+    "dsari.strix_timeout_minutes": dict(group="DSARI: Strix", label="Strix run time limit (minutes)", secret=False, default="20", number=True),
     "models.uses": dict(group="Models", label="Which model does what", secret=False, default="", hint="JSON of task to model entry id. Set in Admin > Models."),
     "models.budget_usd": dict(group="Models", label="Model budget per assessment (USD)", secret=False, default="5", number=True,
                               hint="SRIF refuses further model calls for an assessment once its recorded cost reaches this."),
@@ -93,6 +96,8 @@ def validate(key: str, value: str) -> str | None:
             return None if isinstance(json.loads(value or "{}"), dict) else "must be a JSON object"
         except ValueError:
             return "must be JSON"
+    if key == "dsari.strix_scan_mode":
+        return None if value in ("quick", "standard", "deep") else "must be quick, standard or deep"
     if key == "sync.enabled":
         return None if value.lower() in ("on", "off") else "must be on or off"
     if key == "sync.start_hour_utc" and value.replace(".", "", 1).isdigit() and not 1 <= float(value) <= 23:

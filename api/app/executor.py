@@ -53,6 +53,13 @@ POLICY = {
     "max_envs": int(_env("EXEC_MAX_ENVS", "2")), "max_source_mb": int(_env("EXEC_MAX_SOURCE_MB", "500")), "ttl_minutes": int(_env("EXEC_TTL_MINUTES", "120")),
     "minutes": {"pull": int(_env("EXEC_PULL_MINUTES", "10")), "build": int(_env("EXEC_BUILD_MINUTES", "20")), "deploy": int(_env("EXEC_DEPLOY_MINUTES", "10")),
                 "setup": int(_env("EXEC_STEP_MINUTES", "10")), "test": int(_env("EXEC_STEP_MINUTES", "10")), "collect": 2},
+    # Strix (DSARI targeted exploitability, v1: source-only, no live deployment). Its own sandbox image is pulled through the
+    # same base-image allow-list as everything else (Decision 30): it must be listed (e.g. ghcr.io/usestrix/*) before a run
+    # can start. Pinned, never "latest". Strix's own container gets normal outbound network for its LLM calls: this is a
+    # new, narrower exception to "a build reaches only the proxy" (Strix is not a build) and needs its own firewall decision
+    # on the execution VM (see the VM Runbook); undecided as of 2026-12-13.
+    "strix_image": _env("EXEC_STRIX_IMAGE", "ghcr.io/usestrix/strix-sandbox:1.4.2"),
+    "strix_max_runs": int(_env("EXEC_STRIX_MAX_RUNS", "1")),
 }
 WORKDIR = _env("EXEC_WORKDIR", "/work")
 STEPS = ("build", "deploy", "setup", "test", "collect")
@@ -98,6 +105,40 @@ class Env:
 
 ENVS: dict[str, Env] = {}
 LOCK = threading.Lock()
+
+
+@dataclass
+class StrixRun:
+    """One targeted exploitability test: Strix examining a source checkout. Separate from Env (the compose sandboxes):
+    Strix manages its own Docker container, so there is no compose project or plan here."""
+    id: str
+    label: str
+    llm_env: dict  # STRIX_LLM, LLM_API_KEY, LLM_API_BASE, LLM_EXTRA_BODY (from gateway.strix_env)
+    scan_mode: str
+    max_budget: float
+    timeout_minutes: int = 20
+    created: float = field(default_factory=time.time)
+    state: str = "created"  # created | running | ok | failed
+    error: str = ""
+    log: str = ""
+    has_source: bool = False
+    exit_code: int | None = None
+    report: dict = field(default_factory=dict)
+    instruction: str = ""
+    destroyed: bool = False
+
+    @property
+    def dir(self) -> str:
+        return os.path.join(WORKDIR, "strix", self.id)
+
+    def say(self, line: str):
+        for v in self.llm_env.values():
+            if isinstance(v, str) and len(v) > 12:
+                line = line.replace(v, "***")
+        self.log = (self.log + f"[{time.strftime('%H:%M:%S')}] {line}\n")[-LOG_KEEP:]
+
+
+STRIX_RUNS: dict[str, StrixRun] = {}
 
 
 def compose_file(p: dict, env_id: str, policy: dict = POLICY, proxy_url: str = "") -> dict:
@@ -651,6 +692,11 @@ def reap_all():
     for project in {p for p in out.split() if p.startswith("srif-")}:
         subprocess.run(["docker", "compose", "-p", project, "down", "-v", "--rmi", "local", "--remove-orphans", "-t", "5"], capture_output=True)
     subprocess.run(["docker", "network", "prune", "-f", "--filter", "label=srif.managed=true"], capture_output=True)
+    # Strix's own container is not labelled srif.managed=true (it is Strix's own scheme): best effort by image, since that is
+    # pinned and ours to pick. Known gap: a run using a different image tag is not caught by this.
+    for cid in subprocess.run(["docker", "ps", "-aq", "--filter", f"ancestor={POLICY['strix_image'].split(':')[0]}"], capture_output=True, text=True).stdout.split():
+        subprocess.run(["docker", "rm", "-f", cid], capture_output=True)
+    shutil.rmtree(os.path.join(WORKDIR, "strix"), ignore_errors=True)
     subprocess.run(["docker", "builder", "prune", "-af"], capture_output=True)
     # pulled base images are tracked in memory only, so after a restart every image no container uses is removed (the executor's own is in use)
     subprocess.run(["docker", "image", "prune", "-af"], capture_output=True)
@@ -907,6 +953,163 @@ def delete(env_id: str):
     destroy(env)
     ENVS.pop(env.id, None)
     return {"destroyed": env.id}
+
+
+# ---- Strix: targeted exploitability test (DSARI Phase 3, v1: source checkout only, no live deployment) ----
+def get_strix(run_id: str) -> StrixRun:
+    r = STRIX_RUNS.get(run_id)
+    if not r:
+        raise HTTPException(404, "no such Strix run (destroyed, expired, or the executor restarted)")
+    return r
+
+
+def strix_status(r: StrixRun) -> dict:
+    return {"id": r.id, "label": r.label, "state": r.state, "error": r.error, "log": r.log[-20_000:], "exit_code": r.exit_code, "age_seconds": int(time.time() - r.created)}
+
+
+@app.post("/strix-runs", status_code=201, dependencies=[Depends(auth)])
+def strix_create(body: dict):
+    image = POLICY["strix_image"]
+    bases, errs = planlib.image_patterns(body.get("base_images") or [])
+    if errs:
+        raise HTTPException(422, {"errors": errs})
+    if not planlib.base_image_allowed(image, bases):
+        raise HTTPException(422, f"{image} is not on the base-image allow-list (Admin > Settings > Dynamic assessment > Allowed base images): add it, e.g. ghcr.io/usestrix/*")
+    llm_env = {k: str(v) for k, v in (body.get("llm_env") or {}).items() if k in ("STRIX_LLM", "LLM_API_KEY", "LLM_API_BASE", "LLM_EXTRA_BODY")}
+    if not llm_env.get("STRIX_LLM"):
+        raise HTTPException(422, "llm_env.STRIX_LLM is required")
+    scan_mode = body.get("scan_mode", "quick")
+    if scan_mode not in ("quick", "standard", "deep"):
+        raise HTTPException(422, "scan_mode must be quick, standard or deep")
+    max_budget = float(body.get("max_budget") or 3)
+    if max_budget <= 0:
+        raise HTTPException(422, "max_budget must be greater than zero")
+    timeout_minutes = int(body.get("timeout_minutes") or 20)
+    if timeout_minutes <= 0:
+        raise HTTPException(422, "timeout_minutes must be greater than zero")
+    with LOCK:
+        if sum(1 for r in STRIX_RUNS.values() if not r.destroyed and r.state == "running") >= POLICY["strix_max_runs"]:
+            raise HTTPException(429, f"executor is at its limit of {POLICY['strix_max_runs']} concurrent Strix run(s)")
+        run = StrixRun(id=uuid.uuid4().hex[:12], label=str(body.get("label", ""))[:80], llm_env=llm_env, scan_mode=scan_mode, max_budget=max_budget, timeout_minutes=timeout_minutes)
+        STRIX_RUNS[run.id] = run
+    os.makedirs(run.dir)
+    run.say(f"Strix run provisioned ({image}, scan mode {scan_mode}, max budget ${max_budget:.2f}).")
+    return strix_status(run)
+
+
+@app.put("/strix-runs/{run_id}/source", dependencies=[Depends(auth)])
+async def strix_upload(run_id: str, request: Request):
+    run = get_strix(run_id)
+    if run.has_source or run.state == "running":
+        raise HTTPException(409, "source already uploaded")
+    archive, size, cap = os.path.join(run.dir, "src.tar.gz"), 0, POLICY["max_source_mb"] << 20
+    with open(archive, "wb") as fh:
+        async for chunk in request.stream():
+            size += len(chunk)
+            if size > cap:
+                raise HTTPException(413, f"source larger than {POLICY['max_source_mb']} MB")
+            fh.write(chunk)
+    src = os.path.join(run.dir, "src")
+    os.mkdir(src)
+    try:
+        with tarfile.open(archive) as t:
+            t.extractall(src, filter="data")
+    except (tarfile.TarError, OSError) as e:
+        raise HTTPException(422, f"bad archive: {e}")
+    finally:
+        os.remove(archive)
+    run.has_source = True
+    run.say(f"Source received ({size // 1024} KB).")
+    return strix_status(run)
+
+
+def _run_strix_subprocess(run: StrixRun, instr_path: str, t: int):
+    env = {**os.environ, **run.llm_env, "STRIX_IMAGE": POLICY["strix_image"], "STRIX_TELEMETRY": "0"}
+    cmd = ["strix", "-n", "--target", os.path.join(run.dir, "src"), "--instruction-file", instr_path,
+           "--scan-mode", run.scan_mode, "--max-budget", str(run.max_budget), "--max-turns", "150"]
+    p = subprocess.Popen(cmd, cwd=run.dir, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", env=env)
+    out: list[str] = []
+    reader = threading.Thread(target=lambda: out.extend(p.stdout), daemon=True)
+    reader.start()
+    end = time.time() + t
+    while p.poll() is None:
+        if run.destroyed or time.time() > end:
+            p.kill()
+            p.wait()
+            reader.join(5)
+            run.say("stopped: " + ("environment destroyed" if run.destroyed else f"exceeded the {t // 60} minute limit"))
+            return 1
+        time.sleep(1)
+    reader.join(5)
+    text = "".join(out)
+    if text.strip():
+        run.say(text.strip()[-20_000:])
+    return p.returncode
+
+
+def _run_strix(run: StrixRun):
+    run.say("Step strix started.")
+    try:
+        instr = os.path.join(run.dir, "instruction.txt")
+        with open(instr, "w") as fh:
+            fh.write(run.instruction)
+        rc = _run_strix_subprocess(run, instr, run.timeout_minutes * 60)
+        run.exit_code = rc
+        found = None
+        for name in ("run.json",):
+            for rootd, _, files in os.walk(os.path.join(run.dir, "strix_runs")):
+                if name in files:
+                    found = os.path.join(rootd, name)
+        if found:
+            with open(found, errors="replace") as fh:
+                run.report = json.load(fh)
+        run.state = "ok" if rc == 0 or (rc == 2 and run.report) else "failed"
+        if run.state == "failed" and not run.error:
+            run.error = f"strix exited {rc}" + ("" if run.report else " with no run.json produced")
+        run.say(f"Step strix finished (exit {rc}).")
+    except Exception as e:
+        run.state, run.error = "failed", str(e)[:1000]
+        run.say(f"Step strix failed: {run.error}")
+
+
+@app.post("/strix-runs/{run_id}/start", status_code=202, dependencies=[Depends(auth)])
+def strix_start(run_id: str, body: dict):
+    run = get_strix(run_id)
+    if not run.has_source:
+        raise HTTPException(409, "upload the source first")
+    with LOCK:
+        if run.state == "running":
+            raise HTTPException(409, "already running")
+        run.state = "running"
+    run.instruction = str(body.get("instruction", ""))[:20_000]
+    threading.Thread(target=_run_strix, args=(run,), daemon=True).start()
+    return strix_status(run)
+
+
+@app.get("/strix-runs/{run_id}", dependencies=[Depends(auth)])
+def strix_read(run_id: str):
+    return strix_status(get_strix(run_id))
+
+
+@app.get("/strix-runs/{run_id}/report", dependencies=[Depends(auth)])
+def strix_get_report(run_id: str):
+    run = get_strix(run_id)
+    return {"report": run.report, "log": run.log}
+
+
+@app.delete("/strix-runs/{run_id}", dependencies=[Depends(auth)])
+def strix_delete(run_id: str):
+    run = get_strix(run_id)
+    run.destroyed = True
+    shutil.rmtree(run.dir, ignore_errors=True)
+    STRIX_RUNS.pop(run.id, None)
+    # Strix manages its own container; it cleans up after itself on a normal exit. Best effort for a killed run: remove any
+    # container still using Strix's own pinned image. Known gap: this cannot find a run that used a different image tag.
+    repo = POLICY["strix_image"].split(":")[0]
+    out = subprocess.run(["docker", "ps", "-aq", "--filter", f"ancestor={repo}"], capture_output=True, text=True).stdout
+    for cid in out.split():
+        subprocess.run(["docker", "rm", "-f", cid], capture_output=True)
+    return {"destroyed": run.id}
 
 
 def registry_check(url: str, username: str, token: str, images: bool) -> tuple[str, str]:
