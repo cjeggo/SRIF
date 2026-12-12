@@ -28,7 +28,6 @@ Integrations and policy are set by an admin in the UI (Admin page). The order of
 - Remediation policy: days to fix by severity, for PCI-scope and other applications.
 - Dynamic assessment: executor URL and token (same value as `EXEC_TOKEN` on the execution VM), and the internet package registries builds may reach (the GitLab host is always allowed).
 - Strix: LLM model and key, concurrency, and budget and time caps per profile.
-
 - Automatic sync: on by default. Once a day the worker syncs each application with GitLab (inventory, GitLab findings, OSV refresh), one application at a time and at least 10 minutes apart, in a window starting at 01:00 UTC (6 hours). Start hour, window length and on/off are in Admin.
 
 Secret settings are encrypted at rest with a key derived from `SECRET_KEY`. Rotating `SECRET_KEY` makes stored secrets unreadable, so they must be re-entered.
