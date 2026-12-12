@@ -1,17 +1,17 @@
 from datetime import date, timedelta
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 from sqlalchemy import func
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, defer
 
-from . import config, cve, cvss, deadline, fixdate, gitlab, gitlab_vulns, jira
+from . import config, cve, cvss, deadline, enrich, fixdate, gitlab, gitlab_vulns, jira
 from . import findings as fnd
 from . import risk as meth
 from .auth import ACCEPTERS, SECURITY, WRITERS, audit, current_user, require
 from .consequence import app_context, consequence
 from .db import get_db
-from .models import (Application, Control, Decision, Finding, Remediation, Risk, RiskAssessment, RiskFinding, User,
+from .models import (Application, AuditEvent, Control, Decision, Finding, Remediation, Risk, RiskAssessment, RiskFinding, User,
                      Verification, now)
 
 router = APIRouter()
@@ -100,7 +100,7 @@ def _overlap_key(f: Finding):
 
 def _overlaps(db: Session) -> dict:
     idx: dict = {}
-    for f in db.query(Finding).filter(Finding.state == "open"):
+    for f in db.query(Finding).options(*LIGHT).filter(Finding.state == "open"):
         k = _overlap_key(f)
         if k:
             idx.setdefault(k, set()).add(f.source)
@@ -124,10 +124,16 @@ def _is_duplicate(f: Finding, also: list[str]) -> bool:
     return any(rank(s) < rank(f.source) for s in also)
 
 
-@router.get("/findings")
-def list_findings(application_id: int | None = None, product: str = "", kind: str = "", source: str = "", severity: str = "", state: str = "", kev: bool = False, q: str = "", repositories: str = "", risk_state: str = "", due: str = "",
-                  db: Session = Depends(get_db), _: User = Depends(current_user)):
+LIGHT = (defer(Finding.detail), defer(Finding.kev_detail), defer(Finding.vuln_ids), defer(Finding.manifest_paths))  # the big JSON columns, not needed to filter and sort
+
+
+def _find(db: Session, offset: int = 0, limit: int = 2000, hide_duplicates: bool = False, application_id: int | None = None, product: str = "", kind: str = "",
+          source: str = "", severity: str = "", state: str = "", kev: bool = False, q: str = "", repositories: str = "", risk_state: str = "", due: str = "") -> tuple[int, list[dict]]:
+    """(total matching, the rows from offset). Filtering and ordering use only the light columns over every match; the heavy work (clocks, JSON) is done for the page alone,
+    except when filtering by deadline, which needs the clock of every match."""
     st = db.query(Finding, Application.name).join(Application)
+    if not due:
+        st = st.options(*LIGHT)
     if application_id:
         st = st.filter(Finding.application_id == application_id)
     if kind:
@@ -147,27 +153,50 @@ def list_findings(application_id: int | None = None, product: str = "", kind: st
         st = st.filter(Finding.source_id.ilike(like) | Finding.component.ilike(like) | Finding.title.ilike(like) | Finding.location.ilike(like))
     # Worst first: severity bucket (CVSS, or the tool's label when there is no CVSS), then known-exploited, then CVSS, then id.
     rank = {"critical": 0, "high": 1, "medium": 2, "low": 3, "unrated": 4}
-    rows = sorted(st, key=lambda r: (rank.get(bucket(r[0]), 5), not r[0].kev, -(r[0].cvss_score or 0), r[0].source_id))
-    want = {s for s in severity.lower().split(",") if s}  # severity is derived, so it is filtered here, before the row cap
-    ck = clocks(db, [f for f, _ in rows])
-    run, soon = ("overdue", "due_7", "due_14", "later"), ("overdue", "due_7", "due_14")  # due: running = a clock is counting; soon = due within 14 days or already overdue
-    picked = [(f, n) for f, n in rows if (not want or bucket(f) in want)
-              and (not due or ck[f.id]["state"] in {"running": run, "soon": soon, "overdue": ("overdue",)}.get(due, ()))][:2000]
-    idx = _overlaps(db)
+    rows = sorted(st, key=lambda r: (rank.get(bucket(r[0]), 5), not r[0].kev, -(r[0].cvss_score or 0), r[0].source_id, r[0].id))
+    want = {s for s in severity.lower().split(",") if s}  # severity is derived, so it is filtered here, before paging
+    if want:
+        rows = [r for r in rows if bucket(r[0]) in want]
+    if due:  # running = a clock is counting; soon = due within 14 days or already overdue
+        ck = clocks(db, [f for f, _ in rows])
+        ok = {"running": ("overdue", "due_7", "due_14", "later"), "soon": ("overdue", "due_7", "due_14"), "overdue": ("overdue",)}.get(due, ())
+        rows = [r for r in rows if ck[r[0].id]["state"] in ok]
     mine: dict[int, list[dict]] = {}  # finding id -> the risks it sits in, for the Risk column
     acc = {d.risk_id: d.expires_on for d in db.query(Decision).filter_by(option="accept").order_by(Decision.id)}  # latest acceptance wins
     for fid, r in db.query(RiskFinding.finding_id, Risk).join(Risk, Risk.id == RiskFinding.risk_id):
         exp = acc.get(r.id) if r.status == "accepted" else None
         mine.setdefault(fid, []).append({"id": r.id, "title": r.title, "status": r.status, "expires_on": exp,
                                          "expired": bool(exp and exp < date.today())})
-    out = [{**finding_out(f, n), "also_found_by": _also(idx, f), "duplicate": _is_duplicate(f, _also(idx, f)), "in_risks": mine.get(f.id, []), "clock": ck[f.id]} for f, n in picked]
     if risk_state == "none":
-        out = [f for f in out if not f["in_risks"]]
+        rows = [r for r in rows if r[0].id not in mine]
     elif risk_state == "any":
-        out = [f for f in out if f["in_risks"]]
+        rows = [r for r in rows if r[0].id in mine]
     elif risk_state == "accepted":
-        out = [f for f in out if any(r["status"] == "accepted" for r in f["in_risks"])]
-    return out
+        rows = [r for r in rows if any(x["status"] == "accepted" for x in mine.get(r[0].id, []))]
+    idx = _overlaps(db)
+    if hide_duplicates:
+        rows = [r for r in rows if not _is_duplicate(r[0], _also(idx, r[0]))]
+    total = len(rows)
+    page = rows[offset:offset + limit]
+    full = {f.id: f for f in db.query(Finding).filter(Finding.id.in_([f.id for f, _ in page]))} if page else {}  # the heavy columns, for this page only
+    ck = clocks(db, list(full.values()))
+    return total, [{**finding_out(full[f.id], n), "also_found_by": _also(idx, f), "duplicate": _is_duplicate(f, _also(idx, f)), "in_risks": mine.get(f.id, []), "clock": ck[f.id]} for f, n in page]
+
+
+@router.get("/findings")
+def list_findings(application_id: int | None = None, product: str = "", kind: str = "", source: str = "", severity: str = "", state: str = "", kev: bool = False, q: str = "", repositories: str = "", risk_state: str = "", due: str = "",
+                  db: Session = Depends(get_db), _: User = Depends(current_user)):
+    """Everything that matches, worst first, to a cap of 2000. Used by the pickers; the Findings screen uses /findings/page."""
+    return _find(db, 0, 2000, False, application_id, product, kind, source, severity, state, kev, q, repositories, risk_state, due)[1]
+
+
+@router.get("/findings/page")
+def findings_page(page: int = 0, size: int = Query(25, ge=1, le=200), hide_duplicates: bool = False, application_id: int | None = None, product: str = "", kind: str = "", source: str = "",
+                  severity: str = "", state: str = "", kev: bool = False, q: str = "", repositories: str = "", risk_state: str = "", due: str = "",
+                  db: Session = Depends(get_db), _: User = Depends(current_user)):
+    """One page of findings plus the total that match, so the screen can show page numbers."""
+    total, rows = _find(db, max(page, 0) * size, size, hide_duplicates, application_id, product, kind, source, severity, state, kev, q, repositories, risk_state, due)
+    return {"total": total, "page": max(page, 0), "size": size, "rows": rows}
 
 
 def consequence_for(f: Finding) -> dict:
@@ -177,6 +206,25 @@ def consequence_for(f: Finding) -> dict:
         v2, c2 = cve.osv_facts((f.cve_id, *f.vuln_ids))
         vec, cwes = vec or v2, cwes + [c for c in c2 if c not in cwes]
     return consequence(vec, cwes, f.kev_detail if f.kev else None, f.kind, f.severity_label, (f.detail or {}).get("description") or f.title)
+
+
+FRESH = {"gitlab.sync": "inventory_sync", "findings.import_gitlab": "gitlab_import", "findings.refresh": "refresh"}
+
+
+@router.get("/findings/freshness")
+def findings_freshness(application_id: int | None = None, product: str = "", db: Session = Depends(get_db), _: User = Depends(current_user)):
+    """When each application in the selection last had its GitLab inventory synced, its GitLab findings imported and its findings refreshed (from the audit log). None = never."""
+    q = db.query(Application)
+    if application_id:
+        q = q.filter(Application.id == application_id)
+    if product:
+        q = q.filter(func.lower(Application.product) == product.lower())
+    apps = q.order_by(Application.name).all()
+    last: dict[tuple, object] = {}
+    for ent, act, at in db.query(AuditEvent.entity, AuditEvent.action, func.max(AuditEvent.at)).filter(
+            AuditEvent.action.in_(list(FRESH)), AuditEvent.entity.in_([f"application:{a.id}" for a in apps])).group_by(AuditEvent.entity, AuditEvent.action):
+        last[(ent, act)] = at
+    return [{"id": a.id, "name": a.name, **{k: last.get((f"application:{a.id}", act)) for act, k in FRESH.items()}} for a in apps]
 
 
 @router.get("/findings/{finding_id}")
@@ -243,6 +291,7 @@ def import_gitlab_findings(app_id: int, db: Session = Depends(get_db), user: Use
     audit(db, user, "findings.import_gitlab", f"application:{app.id}", summary)
     db.commit()
     fixdate.start()
+    enrich.start()  # rates what GitLab left unrated, in the background
     return summary
 
 

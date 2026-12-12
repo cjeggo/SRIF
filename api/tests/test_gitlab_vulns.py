@@ -29,5 +29,14 @@ def test_merge_same_cve_in_two_manifests():
     assert len(m) == 1 and m[0]["manifest_paths"] == ["pom.xml", "sub/pom.xml"] and m[0]["location"] == "pom.xml, sub/pom.xml"
 
 
+def test_ecosystem_from_manifest():
+    gradle = {**DEP, "scanner": {"name": "GitLab SBoM Vulnerability Scanner"}, "location": {"file": "build.gradle.kts", "dependency": {"package": {"name": "io.netty/netty-handler"}, "version": "4.1.138.Final"}}}
+    it = to_item(gradle)
+    assert (it["ecosystem"], it["component"]) == ("Maven", "io.netty:netty-handler")  # same key as the pom.xml and SRIF's own match
+    pnpm = {**DEP, "scanner": {"name": "Gemnasium"}, "location": {"file": "pnpm-lock.yaml", "dependency": {"package": {"name": "@scope/pkg"}, "version": "1"}}}
+    assert (to_item(pnpm)["ecosystem"], to_item(pnpm)["component"]) == ("npm", "@scope/pkg")  # the slash in an npm scope is not a Maven group separator
+    assert to_item({**gradle, "location": {"file": "weird.lock", "dependency": {"package": {"name": "a"}, "version": "1"}}})["ecosystem"] == "dependency"
+
+
 if __name__ == "__main__":
-    test_dependency(); test_code_container_and_unknown(); test_merge_same_cve_in_two_manifests(); print("ok")
+    test_dependency(); test_code_container_and_unknown(); test_merge_same_cve_in_two_manifests(); test_ecosystem_from_manifest(); print("ok")

@@ -30,12 +30,19 @@ export default function Findings({ me, onOpenRisk }: { me: Me; onOpenRisk: (id: 
   const [sevs, setSevs] = useState<Set<string>>(new Set());
   const [q, setQ] = useState("");
   const [rows, setRows] = useState<Finding[]>([]);
+  const [total, setTotal] = useState(0);
+  const [page, setPage] = useState(0);
   const [msg, setMsg] = useState("");
   const [openId, setOpenId] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
 
-  const load = () => {
-    const p = new URLSearchParams({ state, q });
+  const [fresh, setFresh] = useState<Fresh[]>([]);
+  const [tick, setTick] = useState(0);  // bumped to reload the current page after a refresh or an edit
+  const load = () => setTick((t) => t + 1);
+  useEffect(() => {
+    let live = true;  // a slow answer for an old filter must not overwrite a newer one
+    const p = new URLSearchParams({ state, q, page: String(page), size: String(PAGE) });
+    if (hideDupes) p.set("hide_duplicates", "true");
     if (appId) p.set("application_id", appId);
     if (product) p.set("product", product);
     if (kind) p.set("kind", kind);
@@ -44,12 +51,20 @@ export default function Findings({ me, onOpenRisk }: { me: Me; onOpenRisk: (id: 
     if (riskState) p.set("risk_state", riskState);
     if (due) p.set("due", due);
     if (sevs.size) p.set("severity", [...sevs].join(","));
-    api<Finding[]>(`/findings?${p}`).then(setRows);
-  };
+    api<{ total: number; rows: Finding[] }>(`/findings/page?${p}`).then((r) => { if (live) { setRows(r.rows); setTotal(r.total); } });
+    return () => { live = false; };
+  }, [appId, product, kind, source, state, kevOnly, q, sevs, riskState, due, hideDupes, page, tick]);
   useEffect(() => { api<Application[]>("/applications").then(setApps); }, []);
-  useEffect(load, [appId, product, kind, source, state, kevOnly, q, sevs, riskState, due]);
+  useEffect(() => {  // when each application was last synced and refreshed; only asked once a product or application is picked
+    if (!product && !appId) { setFresh([]); return; }
+    const p = new URLSearchParams(appId ? { application_id: appId } : { product });
+    api<Fresh[]>(`/findings/freshness?${p}`).then(setFresh).catch(() => setFresh([]));
+  }, [product, appId, tick]);
+  useEffect(() => setPage(0), [appId, product, kind, source, state, kevOnly, q, sevs, riskState, due, hideDupes]);
 
+  const needApp = () => { setMsg("Pick a product and an application first (the filters at the top), then try again."); return !appId; };
   const refresh = async () => {
+    if (needApp()) return;
     setBusy(true); setMsg("Matching components against OSV and the CISA KEV list…");
     try {
       const s = await api<RefreshSummary>(`/applications/${appId}/findings/refresh`, "POST");
@@ -59,10 +74,11 @@ export default function Findings({ me, onOpenRisk }: { me: Me; onOpenRisk: (id: 
     setBusy(false);
   };
 
-  const hidden = rows.filter((r) => r.duplicate).length;
-  const shown = hideDupes ? rows.filter((r) => !r.duplicate) : rows;
+  const shown = rows;
+  const pages = Math.max(1, Math.ceil(total / PAGE));
 
   const importGitlab = async () => {
+    if (needApp()) return;
     setBusy(true); setMsg("Reading GitLab's vulnerability report (open and confirmed records only)…");
     try {
       const s = await api<{ created: number; updated: number; no_longer_detected: number; fetched: number; repositories: number }>(`/applications/${appId}/findings/import-gitlab`, "POST");
@@ -99,12 +115,13 @@ export default function Findings({ me, onOpenRisk }: { me: Me; onOpenRisk: (id: 
               onClick={() => setSevs((s) => { const t = new Set(s); t.has(k) ? t.delete(k) : t.add(k); return t; })}>{l}</button>
           ))}
         </span>
-        <label className="inline" title="Where two sources report the same issue, show one copy. Dependencies keep SRIF (OSV + KEV); code, secrets and misconfiguration keep GitLab, then Semgrep, then Trivy. The other copy stays visible on the card as 'also reported by'."><input type="checkbox" checked={hideDupes} onChange={(e) => setHideDupes(e.target.checked)} /> Hide duplicates{hideDupes && hidden > 0 ? ` (${hidden} hidden)` : ""}</label>
+        <label className="inline" title="Where two sources report the same issue, show one copy. Dependencies keep SRIF (OSV + KEV); code, secrets and misconfiguration keep GitLab, then Semgrep, then Trivy. The other copy stays visible on the card as 'also reported by'."><input type="checkbox" checked={hideDupes} onChange={(e) => setHideDupes(e.target.checked)} /> Hide duplicates</label>
         <label className="inline"><input type="checkbox" checked={kevOnly} onChange={(e) => setKevOnly(e.target.checked)} /> Exploited in the wild only</label>
         <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="CVE, component or text" />
-        {me.can_cve && <button disabled={!appId || busy} title={appId ? "" : "Pick an application first"} onClick={refresh}>Refresh findings</button>}
-        {me.can_cve && <button disabled={!appId || busy} title={appId ? "Pull the open vulnerabilities GitLab has recorded (Ultimate vulnerability report)" : "Pick an application first"} onClick={importGitlab}>Import from GitLab</button>}
+        {me.can_cve && <button disabled={busy} title={appId ? "Match this application's components against OSV and the CISA KEV list" : "Pick a product and an application first"} onClick={refresh}>Refresh findings</button>}
+        {me.can_cve && <button disabled={busy} title={appId ? "Pull the open vulnerabilities GitLab has recorded (Ultimate vulnerability report)" : "Pick a product and an application first"} onClick={importGitlab}>Import from GitLab</button>}
       </div>
+      {fresh.length > 0 && <Freshness rows={fresh} />}
       {msg && <p className="muted small">{msg}</p>}
       <details open className="card small">
         <summary><b>Where do findings come from?</b></summary>
@@ -146,13 +163,20 @@ export default function Findings({ me, onOpenRisk }: { me: Me; onOpenRisk: (id: 
           ))}
         </tbody>
       </table>
-      {shown.length === 0 && <p className="muted">No findings. Pick an application and choose Refresh findings.</p>}
+      {shown.length === 0
+        ? <p className="muted">No findings. Pick an application and choose Refresh findings.</p>
+        : <div className="row">
+            <button disabled={page === 0} onClick={() => setPage(page - 1)}>Previous</button>
+            <span className="small">{page * PAGE + 1}–{Math.min(total, page * PAGE + PAGE)} of {total}, worst first</span>
+            <button disabled={page >= pages - 1} onClick={() => setPage(page + 1)}>Next</button>
+          </div>}
       {openId && <FindingCard canWrite={me.can_write} onChanged={load} id={openId} onClose={() => setOpenId(null)} onOpenRisk={(id) => { setOpenId(null); onOpenRisk(id); }}
         typeLabel={TYPE[rows.find((r) => r.id === openId)?.kind ?? ""] ?? ""} sourceLabel={SOURCE[rows.find((r) => r.id === openId)?.source ?? ""]?.[0] ?? ""} />}
     </>
   );
 }
 
+const PAGE = 25;
 // Where a finding came from. Dependency findings are SRIF's own matching of the GitLab inventory against advisories.
 const SEVS: [string, string][] = [["critical", "Critical"], ["high", "High"], ["medium", "Medium"], ["low", "Low"], ["unrated", "Unrated"]];
 const LABEL: Record<string, string> = { CRITICAL: "lvl-Critical", HIGH: "lvl-High", MEDIUM: "lvl-Medium", MODERATE: "lvl-Medium", LOW: "lvl-Low" };
@@ -161,7 +185,7 @@ const TYPE: Record<string, string> = { dependency: "Vulnerable dependency", cont
 // [name, short line for the table, what it is and where it comes from (shown in the legend)]
 const SOURCE: Record<string, [string, string, string]> = {
   "srif-osv": ["SRIF (OSV + KEV)", "dependency match", "SRIF's own check. It reads the packages and versions declared in each repository's build files (pom.xml, package-lock.json, requirements.txt) and matches them against the OSV advisory database, then flags anything on the CISA known-exploited list. It means: a declared component has a known vulnerability."],
-  gitlab: ["GitLab", "vulnerability report", "Imported from GitLab's own vulnerability report, which comes from the scanners in your GitLab pipelines (dependency, container image, code and secret scanning). SRIF brings in only what GitLab still has open. It means: GitLab's scanners found this, and GitLab decides when it is resolved."],
+  gitlab: ["GitLab", "vulnerability report", "Imported from GitLab's own vulnerability report, which comes from the scanners in your GitLab pipelines (dependency, container image, code and secret scanning). SRIF brings in only what GitLab still has open. It means: GitLab's scanners found this, and GitLab decides when it is resolved. A GitLab finding with no SRIF twin is normal: GitLab and OSV do not carry the same advisories (OSV has nothing for some old libraries such as c3p0, and is slower on very recent CVEs)."],
   semgrep: ["Semgrep", "code scan", "SRIF's on-demand code scan (Assessments). It reads a repository's source for insecure patterns. It means: the code contains a risky pattern at this file and line."],
   trivy: ["Trivy", "secrets / config scan", "SRIF's on-demand scan for committed secrets and Dockerfile or infrastructure misconfiguration (Assessments). It means: a credential or an insecure setting is in the repository."],
   strix: ["Strix", "AI penetration test", "AI-driven penetration test of a running application. Not live yet: it is a stub until it is approved."],
@@ -169,3 +193,31 @@ const SOURCE: Record<string, [string, string, string]> = {
 
 const day = (d?: string) => (d ? new Date(d).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }) : "n/a");
 const sev = (s: number) => (s >= 9 ? "lvl-Critical" : s >= 7 ? "lvl-High" : s >= 4 ? "lvl-Medium" : "lvl-Low");
+
+type Fresh = { id: number; name: string; inventory_sync: string | null; gitlab_import: string | null; refresh: string | null };
+const STALE_DAYS = 7;
+const age = (at: string | null) => (at ? Math.floor((Date.now() - new Date(at).getTime()) / 86400000) : null);
+const isStale = (at: string | null) => (age(at) ?? Infinity) > STALE_DAYS;
+const ago = (at: string | null) => (at ? `${day(at)} (${age(at) === 0 ? "today" : `${age(at)}d ago`})` : "never");
+
+// Per application under the filters: when the data behind the findings was last brought up to date, each on its own line, and what to do if it is old.
+function Freshness({ rows }: { rows: Fresh[] }) {
+  const parts: [keyof Fresh, string, string][] = [["inventory_sync", "Inventory synced", "press Sync from GitLab on the Applications screen"],
+    ["gitlab_import", "GitLab findings imported", "choose Import from GitLab"], ["refresh", "Findings refreshed", "choose Refresh findings"]];
+  const shown = rows.slice(0, 8);
+  return (
+    <div className="small card">
+      {shown.map((r) => {
+        const old = parts.filter(([k]) => isStale(r[k] as string | null));
+        return (
+          <div key={r.id} style={{ marginBottom: 6 }}>
+            <b>{r.name}</b>
+            {parts.map(([k, label]) => <div key={k} className="muted">{label}: <span className={isStale(r[k] as string | null) ? "pill stale" : ""}>{ago(r[k] as string | null)}</span></div>)}
+            {old.length > 0 && <div><b>Out of date (over {STALE_DAYS} days or never).</b> To bring it up to date: {old.map(([, , todo]) => todo).join(", then ")}.</div>}
+          </div>
+        );
+      })}
+      {rows.length > shown.length && <div className="muted">…and {rows.length - shown.length} more applications in this product. Pick one to see it.</div>}
+    </div>
+  );
+}

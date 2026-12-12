@@ -15,6 +15,17 @@ from .scans import _clean, ingest
 SOURCE = "gitlab"
 KIND = {"DEPENDENCY_SCANNING": "dependency", "CONTAINER_SCANNING": "container", "SAST": "code", "SECRET_DETECTION": "secret"}
 ECOSYSTEM = {"gemnasium-maven": "Maven", "gemnasium-python": "PyPI", "gemnasium": "npm"}
+# GitLab's newer scanners ("Gemnasium", "GitLab SBoM Vulnerability Scanner") name no ecosystem, so it is read from the manifest file instead.
+MANIFEST = {"Maven": ("pom.xml", ".gradle", ".gradle.kts", "gradle.lockfile"), "npm": ("package-lock.json", "yarn.lock", "pnpm-lock.yaml", "package.json", "npm-shrinkwrap.json"),
+            "PyPI": ("requirements.txt", "pipfile.lock", "poetry.lock", "uv.lock", "pdm.lock"), "Go": ("go.sum", "go.mod"), "RubyGems": ("gemfile.lock",), "NuGet": ("packages.lock.json", ".csproj")}
+
+
+def ecosystem_for(scanner: str, file: str) -> str:
+    """The package ecosystem: the old per-ecosystem scanners say so by name, the others by the manifest they read. 'dependency' when neither does."""
+    if scanner in ECOSYSTEM and scanner != "gemnasium":
+        return ECOSYSTEM[scanner]
+    f = file.lower()
+    return next((e for e, ends in MANIFEST.items() if f.endswith(ends)), ECOSYSTEM.get(scanner, "dependency"))
 NODE = """id title description solution severity reportType webUrl scanner{name} project{fullPath} identifiers{externalType externalId}
   location{ __typename
     ... on VulnerabilityLocationDependencyScanning{ file dependency{ package{name} version } }
@@ -43,7 +54,7 @@ def to_item(n: dict) -> dict | None:
     if kind in ("dependency", "container"):
         dep = loc.get("dependency") or {}
         pkg = (dep.get("package") or {}).get("name", "")
-        eco = ECOSYSTEM.get((n.get("scanner") or {}).get("name", ""), "dependency") if kind == "dependency" else "container"
+        eco = ecosystem_for((n.get("scanner") or {}).get("name", ""), loc.get("file", "")) if kind == "dependency" else "container"
         if eco == "Maven" and "/" in pkg:
             pkg = pkg.replace("/", ":", 1)  # GitLab writes group/artifact, SRIF writes group:artifact
         where = loc.get("file", "") if kind == "dependency" else loc.get("image", "")

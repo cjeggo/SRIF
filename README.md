@@ -31,6 +31,21 @@ Integrations and policy are set by an admin in the UI (Admin page). The order of
 
 Secret settings are encrypted at rest with a key derived from `SECRET_KEY`. Rotating `SECRET_KEY` makes stored secrets unreadable, so they must be re-entered.
 
+## Keys and secrets
+
+Values live only in `.env` files (mode 600, never committed, never rsynced) and in Admin > Settings.
+
+| Key | Where | Generate |
+|---|---|---|
+| `SECRET_KEY` | SRIF VM `.env` | `openssl rand -hex 32` (32+ chars). Signs login tokens and derives the key that encrypts Admin secrets. Keep it with DB backups; changing it makes stored secrets unreadable |
+| `POSTGRES_PASSWORD` | SRIF VM `.env` | `openssl rand -hex 24`. Set before the first start; the DB volume keeps the old value |
+| `DEMO_PASSWORD` | SRIF VM `.env` | `openssl rand -base64 18` (10+ chars). Shared password for the seeded demo users |
+| `EXEC_TOKEN` | Execution VM `.env` **and** Admin > Settings > Dynamic assessment | `openssl rand -hex 32` (32+ chars). Bearer token for the executor on port 8090; compose refuses to start without it |
+| SSH key | Admin Mac `~/.ssh/srif_vm`; public half in `authorized_keys` on both VMs | `ssh-keygen -t ed25519 -C srif-claude -f ~/.ssh/srif_vm -N ""`, then `ssh-copy-id -i ~/.ssh/srif_vm.pub srif@<vm-ip>` for each VM. Passphrase-less so deploys run unattended |
+| GitLab token | Admin > Settings only | Fine-grained, read-only, created in GitLab |
+
+Rotate `EXEC_TOKEN` by updating the execution VM `.env`, restarting the executor and pasting the new value in Admin. Do not copy `.env` between the two VMs. Full detail is in the vault note `SRIF - VM Runbook`, section "Keys and secrets".
+
 ## Tests
 
 ```sh
