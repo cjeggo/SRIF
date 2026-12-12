@@ -18,7 +18,7 @@ from urllib.parse import quote, urlparse
 
 import httpx
 
-from . import autosync, config, gateway, modelprep
+from . import autosync, config, gateway, modelprep, scope
 from .db import SessionLocal
 from . import compute, plan as planlib, prepare, scans
 from .models import Application, Assessment, EvidenceArtifact, ImageSubstitution, Observation, RegistryConnection, now
@@ -412,7 +412,9 @@ def run_dynamic(db, a: Assessment):
         log(db, a, "Build may reach (HTTPS, through the executor's proxy): " + ", ".join(regs))
         log(db, a, "Base images allowed: " + (", ".join(bases) or "none"))
         carry = {"logs": ""}
+        used = 1
         for n in range(1, attempts + 1):
+            used = n
             try:
                 p, sib_archives = ensure_siblings(db, a, p, work, base, token, bases, subs, set(siblings), sib_cache)
                 st = run_sandbox(db, a, ex, p, archive, regs, bases, creds, end, n, carry, sib_archives)
@@ -431,6 +433,9 @@ def run_dynamic(db, a: Assessment):
             log(db, a, f"{'PASS' if r['passed'] else 'FAIL'} {r['name']}: " + (r["body_excerpt"] if r.get("type") == "process" else f"{r['method']} {r['path']} -> {r['status']}"))
         a.summary = f"{passed} of {len(results)} probes passed"
         log(db, a, f"{a.summary}.")
+        text = scope.statement(a.target, sha, p, analysis, sib_cache, entry.name if entry else "", used, attempts, len(p.get("unknowns", [])), results)
+        a.config = {**a.config, "scope": text}  # a new dict: the column is JSON and an in-place change would not be saved
+        keep(db, a, "scope-statement.txt", text)
         a.status, a.finished_at = "completed", now()
         db.commit()
     finally:

@@ -100,6 +100,10 @@ function Dynamic({ me }: { me: Me }) {
         <div className="card">
           <div className="row"><h3>Dynamic assessment #{open.id}</h3><button onClick={() => setOpen(null)}>Close</button></div>
           <p><span className={`pill st-${open.status}`}>{open.status.replace("_", " ")}</span> {open.summary}</p>
+          {typeof open.config?.scope === "string" && (
+            <div className="small"><b>Scope of this result</b> <span className="muted">(what was real, what was a stand-in, what was not assessed; visible to everyone)</span>
+              <pre style={{ whiteSpace: "pre-wrap", margin: "4px 0 10px" }}>{open.config.scope}</pre></div>
+          )}
           {me.can_cve
             ? <><pre className="log">{open.log || "No output yet."}</pre><Evidence id={open.id} status={open.status} /></>
             : <p className="muted small">The run log and evidence are visible to the security, CISO/CTO and admin roles.</p>}

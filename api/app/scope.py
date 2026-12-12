@@ -1,0 +1,30 @@
+"""The scope statement every DSARI result carries (Decision 28): what was real, what was a stand-in, what was absent, and what a result does and does not mean.
+
+Built only from what the run recorded, never from what the model claims, so it can be relied on when a conclusion is read later.
+"""
+import re
+
+
+def _commit(path_or_sha: str) -> str:
+    """A 12-character commit from a checkout folder name ('<project>-<branch>-<sha>') or a bare sha; '' if there is none."""
+    last = (path_or_sha or "").rstrip("/").rsplit("/", 1)[-1].rsplit("-", 1)[-1]
+    return last[:12] if re.fullmatch(r"[0-9a-f]{40}", last) or re.fullmatch(r"[0-9a-f]{7,40}", path_or_sha or "") else ""
+
+
+def statement(target: str, sha: str, plan: dict, analysis: dict | None, sibling_paths: dict, planner: str, attempt: int, attempts: int, unknowns: int, results: list) -> str:
+    sibs = plan.get("siblings") or []
+    svcs = plan.get("services") or []
+    external = (analysis or {}).get("needs", {}).get("external") or []
+    built = [f"{s['name']} ({s['repository']}" + (f" at {_commit(sibling_paths.get(s['repository'], ''))}" if _commit(sibling_paths.get(s['repository'], '')) else "") + ")" for s in sibs]
+    passed = sum(1 for r in results if r.get("passed"))
+    lines = [
+        f"Tested: {target} at commit {sha[:12] or 'unknown'}, built from source and run in a disposable sandbox with synthetic configuration. No live system was touched.",
+        "Real in the sandbox: the application itself" + (f"; sibling services built from source from their own repositories: {', '.join(built)}" if built else "; no other repository of the application was built") + ".",
+        "Stand-ins: " + (", ".join(f"{s['name']} ({s['image']})" for s in svcs) + ", all with made-up credentials and no real data" if svcs else "none") + ".",
+        "Not present: " + ("; ".join(external) + ". Anything that needs them was not exercised or will have failed" if external else "no missing system was identified by the analysis") + ".",
+        f"Plan: {'prepared by ' + planner + (f', attempt {attempt} of {attempts}' if attempts > 1 else '') if planner else 'worked out by SRIF without a model'}; {unknowns} assumption{'s' if unknowns != 1 else ''} recorded in the plan (see the run log).",
+        f"Result: {passed} of {len(results)} probes passed. A pass shows the application started and answered those probes here; it says nothing about the systems around it.",
+        "Not assessed: protection by a WAF, API gateway or authentication in front of the application; network segmentation; other services that validate or filter input first; production configuration or versions that differ from this sandbox.",
+        "Reading a conclusion: 'confirmed' or 'demonstrated prevented' in this sandbox is strong for the application itself; 'not reproduced' is weak and is never proof of safety.",
+    ]
+    return "\n".join(lines)

@@ -19,6 +19,10 @@ docker compose up -d --build
 
 Open http://localhost:8080. On an empty database, one demo user per role is seeded with `DEMO_PASSWORD`. Roles: `admin`, `security`, `cto_ciso`, `product_owner`, `eng_manager`.
 
+## Dynamic assessment (DSARI)
+
+The DSARI tab builds a repository on a separate execution VM, starts it with its supporting services in a disposable sandbox that has no way out, probes it, keeps the evidence and destroys it. Packages and images come from GitLab (private packages, a Maven proxy for public libraries, the container registry) through the executor's proxy; nothing is fetched from the internet directly. Before building, a model set in Admin > Models analyses the repository (what it needs, whether it can start alone) and writes the plan, which is checked by a deterministic controller and revised from the real failure up to three times. Other repositories of the same application are built beside it when needed. Every result carries a scope statement saying what was real and what was not. Setup: execution VM and executor (`docker-compose.executor.yml`, token in `EXEC_TOKEN`), registry connections in Admin > Registries, models in Admin > Models. Details: the vault notes `SRIF - Architecture (As Built)` section 8.1 and `SRIF - VM Runbook`.
+
 ## Configuration
 
 Integrations and policy are set by an admin in the UI (Admin page). The order of precedence is UI, then environment variable, then default.
@@ -27,7 +31,7 @@ Integrations and policy are set by an admin in the UI (Admin page). The order of
 - Jira: base URL, email, token, default project, issue type, risk-register project.
 - Remediation policy: days to fix by severity, for PCI-scope and other applications.
 - Dynamic assessment: executor URL and token (same value as `EXEC_TOKEN` on the execution VM), and the internet package registries builds may reach (the GitLab host is always allowed).
-- Strix: LLM model and key, concurrency, and budget and time caps per profile.
+- Models: credentials (one key per provider account), model entries with their approval, which model does which task, and the per-assessment budget (Admin > Models). Strix concurrency and its budget and time caps are at the bottom of that tab.
 - Automatic sync: on by default. Once a day the worker syncs each application with GitLab (inventory, GitLab findings, OSV refresh), one application at a time and at least 10 minutes apart, in a window starting at 01:00 UTC (6 hours). Start hour, window length and on/off are in Admin.
 
 Secret settings are encrypted at rest with a key derived from `SECRET_KEY`. Rotating `SECRET_KEY` makes stored secrets unreadable, so they must be re-entered.
