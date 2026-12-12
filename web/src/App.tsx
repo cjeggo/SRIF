@@ -6,7 +6,7 @@ import Dsari from "./Dsari";
 import Findings from "./Findings";
 import Graph from "./Graph";
 import { AppDashboard, Portfolio } from "./Dashboard";
-import ProductApp from "./ProductApp";
+import ProductApp, { productsOf, sameProduct } from "./ProductApp";
 import Risks from "./Risks";
 
 type Page = "dashboard" | "applications" | "inventory" | "cve" | "findings" | "risks" | "graph" | "assessments" | "dsari" | "admin" | "profile";
@@ -203,6 +203,8 @@ function Applications({ me, onOpenApp }: { me: Me; onOpenApp: (id: number) => vo
   const [apps, setApps] = useState<Application[]>([]);
   const [editing, setEditing] = useState<(Omit<Application, "id"> & { id?: number }) | null>(null);
   const [err, setErr] = useState("");
+  const [newProduct, setNewProduct] = useState(false);  // the Product field is typing a name that is not in the list yet
+  useEffect(() => setNewProduct(false), [editing === null, editing?.id]);
   const [syncMsg, setSyncMsg] = useState<Record<number, string>>({});
   const load = () => api<Application[]>("/applications").then(setApps);
   useEffect(() => { load(); }, []);
@@ -233,10 +235,27 @@ function Applications({ me, onOpenApp }: { me: Me; onOpenApp: (id: number) => vo
       </div>
       {editing && (
         <form className="card grid" onSubmit={save}>
-          {([["name", "Application"], ["business_owner", "Business owner"], ["engineering_owner", "Engineering owner"], ["cost_centre", "Cost centre"], ["jira_project", "Jira project key"], ["product", "Product (e.g. product-a)"]] as const).map(([k, l]) => (
-            <label key={k}>{l}<input value={editing[k]} list={k === "product" ? "products" : undefined} onChange={(e) => set(k, e.target.value)} required={k === "name"} /></label>
-          ))}
-          <datalist id="products">{[...new Set(apps.map((a) => a.product).filter(Boolean))].map((p) => <option key={p} value={p} />)}</datalist>
+          <div className="wide two">
+            <label>Product
+              {(() => {
+                const known = productsOf(apps), isNew = newProduct || (!!editing.product && !known.some((p) => sameProduct(p, editing.product)));
+                return <>
+                  <select value={isNew ? "__new" : editing.product} onChange={(e) => { const v = e.target.value; setNewProduct(v === "__new"); set("product", v === "__new" ? "" : v); }}>
+                    <option value="">No product</option>
+                    {known.map((p) => <option key={p} value={p}>{p}</option>)}
+                    <option value="__new">New product…</option>
+                  </select>
+                  {isNew && <input autoFocus placeholder="Name of the new product (e.g. product-a)" value={editing.product} onChange={(e) => set("product", e.target.value)} />}
+                </>;
+              })()}
+            </label>
+            <label>Application<input value={editing.name} onChange={(e) => set("name", e.target.value)} required /></label>
+          </div>
+          <div className="wide owners">
+            {([["business_owner", "Business owner"], ["engineering_owner", "Engineering owner"], ["cost_centre", "Cost centre"], ["jira_project", "Jira project key"]] as const).map(([k, l]) => (
+              <label key={k}>{l}<input value={editing[k]} onChange={(e) => set(k, e.target.value)} /></label>
+            ))}
+          </div>
           <div className="wide grid4">
             <label>Criticality
               <select value={editing.criticality} onChange={(e) => set("criticality", e.target.value)}>
