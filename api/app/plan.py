@@ -27,7 +27,7 @@ METHODS = {"GET", "HEAD", "POST", "PUT", "DELETE", "OPTIONS", "PATCH"}
 RESERVED = {"app", "probe"}
 
 # Supporting-service images the controller will pull. Prefix match on the repository part (before the tag).
-DEFAULT_ALLOWED_IMAGES = ("postgres", "mysql", "mariadb", "mongo", "redis", "rabbitmq", "memcached", "bitnami/kafka", "apache/kafka", "apachepulsar/pulsar", "apache/pulsar",
+DEFAULT_ALLOWED_IMAGES = ("postgres", "mysql", "mariadb", "mongo", "redis", "rabbitmq", "memcached", "bitnami/kafka", "apache/kafka", "apachepulsar/pulsar",
                           "mcr.microsoft.com/mssql/server", "minio/minio", "quay.io/keycloak/keycloak")
 DEFAULT_HEALTH = {"postgres": ["pg_isready"], "mysql": ["mysqladmin", "ping", "-h", "localhost"], "mariadb": ["healthcheck.sh", "--connect"],
                   "redis": ["redis-cli", "ping"], "mongo": ["mongosh", "--quiet", "--eval", "db.runCommand({ping:1})"],

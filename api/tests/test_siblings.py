@@ -2,7 +2,7 @@ import os
 import tempfile
 
 from app import worker
-from app.executor import Env, build_spec, compose_file, failed_service, prepare_build
+from app.executor import Env, build_spec, compose_file, failed_service, prepare_build, useful_lines
 from app.modelprep import build_messages, gather
 from app.plan import validate
 
@@ -101,6 +101,24 @@ def test_a_failed_start_names_the_service_that_is_unhealthy_or_has_stopped():
         executor._run = real
 
 
+def test_a_logged_stack_trace_is_reduced_to_its_message_and_root_cause():
+    line = ('{"@version":"1","message":"Application run failed","logger_name":"org.springframework.boot.SpringApplication","level":"ERROR",'
+            '"stack_trace":"java.lang.IllegalStateException: Error processing condition on X.y\\n\\tat a.b.C(C.java:1)\\nCaused by: org.springframework.util.PlaceholderResolutionException: Could not resolve placeholder \'OTEL_EXPORTER_OTLP_ENDPOINT\' in value \\"${OTEL_EXPORTER_OTLP_ENDPOINT}/v1/logs\\"\\n\\tat d.e.F(F.java:2)"}')
+    got = useful_lines("app-1  | 2026-12-12T18:55:53Z " + line)
+    assert len(got) == 1 and got[0].startswith("error: Application run failed | java.lang.IllegalStateException") and "root cause:" in got[0] and "OTEL_EXPORTER_OTLP_ENDPOINT" in got[0]
+    assert "at a.b.C" not in got[0]
+
+
+def test_span_noise_is_dropped_and_exceptions_are_kept():
+    span = '{"@version":"1","message":"span","logger_name":"otel.span.export","span":{"name":"query","attributes":{"jdbc.query[0]":"select 1"}}}'
+    boom = '{"@version":"1","logger_name":"otel.span.export","span":{"events":[{"name":"exception","attributes":{"exception.type":"org.postgresql.util.PSQLException","exception.message":"ERROR: schema \\"read_model\\" does not exist\\n  Position: 20","exception.stacktrace":"long"}}]}}'
+    logs = f"app-1  | 2026-12-12T18:00:00Z {span}\napp-1  | 2026-12-12T18:00:01Z plain line\n{span}\n{boom}\n{boom}\nWARN no appenders"
+    got = useful_lines(logs)
+    assert any(l.startswith("exception: org.postgresql.util.PSQLException: ERROR: schema") and "read_model" in l for l in got)
+    assert not any("select 1" in l for l in got) and "WARN no appenders" in got and sum(1 for l in got if l.startswith("exception:")) == 1  # the same exception is shown once
+    assert useful_lines("") == []
+
+
 if __name__ == "__main__":
     test_sibling_validation(); test_partial_plans_may_omit_build_and_port_but_complete_ones_may_not(); test_compose_builds_siblings_from_their_own_source_and_publishes_nothing()
-    test_executor_prepares_each_build_context(); test_worker_fills_a_sibling_from_its_repository_and_packs_it(); test_model_sees_the_siblings_key_files_but_only_those_asked_for(); test_a_failed_start_names_the_service_that_is_unhealthy_or_has_stopped(); print("ok")
+    test_executor_prepares_each_build_context(); test_worker_fills_a_sibling_from_its_repository_and_packs_it(); test_model_sees_the_siblings_key_files_but_only_those_asked_for(); test_a_failed_start_names_the_service_that_is_unhealthy_or_has_stopped(); test_span_noise_is_dropped_and_exceptions_are_kept(); test_a_logged_stack_trace_is_reduced_to_its_message_and_root_cause(); print("ok")

@@ -477,15 +477,40 @@ def failed_service(env: Env) -> tuple[str, str] | None:
     return None
 
 
+def useful_lines(logs: str) -> list[str]:
+    """Output lines worth showing. Many applications log OpenTelemetry spans as JSON on stdout: those are noise, except spans that carry an exception, which are reduced to its type and message."""
+    out, seen = [], set()
+    for l in logs.splitlines():
+        l = l.split("|", 1)[-1].strip() if l[:1] != "{" and "|" in l[:40] else l.strip()
+        if not l:
+            continue
+        if '"stack_trace"' in l:  # a structured log line with a stack trace: keep the message, the first line of the trace and the root cause, not the whole trace
+            m = re.search(r'"message":"((?:[^"\\]|\\.)*)"', l)
+            st = re.search(r'"stack_trace":"((?:[^"\\]|\\.)*)"', l)
+            trace = st.group(1).replace("\\n", "\n").replace("\\t", " ") if st else ""
+            causes = re.findall(r"Caused by: ([^\n]{0,400})", trace)
+            first = trace.split("\n", 1)[0][:300]
+            l = "error: " + (m.group(1)[:200] if m else "") + (f" | {first}" if first else "") + (f" | root cause: {causes[-1]}" if causes else "")
+        elif "otel.span.export" in l:
+            t, m = re.search(r'"exception\.type":"((?:[^"\\]|\\.)*)"', l), re.search(r'"exception\.message":"((?:[^"\\]|\\.)*)"', l)
+            if not (t or m):
+                continue
+            l = "exception: " + (t.group(1) + ": " if t else "") + (m.group(1).replace("\\n", " ")[:400] if m else "")
+        if l not in seen:
+            seen.add(l)
+            out.append(l)
+    return out
+
+
 def exit_detail(env: Env, service: str = "app") -> str:
     """Why the application stopped, as far as Docker knows: exit code, killed for memory, Docker's own error, and the last output of the application container alone
     (not the services around it). An application that wrote nothing is said to have written nothing: a silent exit is itself the finding."""
     _, cid = _run(env, _dc(env, "ps", "-aq", service), 30, keep=False)
     _, st = _run(env, ["docker", "inspect", "-f", "exit {{.State.ExitCode}}, out-of-memory killed {{.State.OOMKilled}}, docker error '{{.State.Error}}', started {{.State.StartedAt}}, finished {{.State.FinishedAt}}", cid.strip().split()[0]], 30, keep=False) if cid.strip() else (0, "no container found")
-    _, logs = _run(env, _dc(env, "logs", "--no-color", "--tail", "60", service), 60, keep=False)
-    lines = [l.split("|", 1)[-1].strip() for l in logs.splitlines() if l.strip()]
+    _, logs = _run(env, _dc(env, "logs", "--no-color", "--tail", "300", service), 60, keep=False)
+    lines = useful_lines(logs)
     what = "the application" if service == "app" else f"service {service}"
-    text = f"State of {what}: {st.strip()}\nLast output of {what} ({len(lines)} lines):\n" + ("\n".join(l[:300] for l in lines[-40:]) if lines else f"(nothing: {what} wrote no output)")
+    text = f"State of {what}: {st.strip()}\nLast output of {what} ({len(lines)} lines):\n" + ("\n".join(l[:500] for l in lines[-40:]) if lines else f"(nothing: {what} wrote no output)")
     env.artifacts["app-exit.txt" if service == "app" else f"exit-{service}.txt"] = text
     return text
 
