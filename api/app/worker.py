@@ -227,12 +227,14 @@ def run_dynamic(db, a: Assessment):
             t.add(src, arcname=".")
         regs = planlib.hosts([urlparse(base).hostname or ""] + planlib.hosts(config.get("dsari.registries"))[0]
                              + [urlparse(c.url).hostname or "" for c in conns if c.purpose in ("packages", "both")])[0]
-        if any(c.token for c in conns):
-            log(db, a, "Registry connections in scope: " + ", ".join(c.name for c in conns) + ". Their credentials are not passed to builds yet (Decision 31).")
+        creds = [{"name": c.name, "kind": c.kind, "host": urlparse(c.url).hostname or "", "purpose": c.purpose, "username": c.username, "token": config.decrypt(c.token)}
+                 for c in sorted(conns, key=lambda c: c.product == "") if c.token]  # this product's own first, then shared
+        if creds:
+            log(db, a, "Registry credentials passed to this sandbox (build stages and image pulls only, never the running app): " + ", ".join(c["name"] for c in creds) + ".")
         log(db, a, "Build may reach (HTTPS, through the executor's proxy): " + ", ".join(regs))
         log(db, a, "Base images allowed: " + (", ".join(bases) or "none"))
         try:
-            env_id = ex.provision(p, f"assessment-{a.id}", regs, bases)["id"]
+            env_id = ex.provision(p, f"assessment-{a.id}", regs, bases, creds)["id"]
             log(db, a, f"Sandbox {env_id} provisioned on the executor.")
             ex.upload(env_id, archive)
             for name, step in (("building", "build"), ("deploying", "deploy"), ("deploying", "setup"), ("assessing", "test")):

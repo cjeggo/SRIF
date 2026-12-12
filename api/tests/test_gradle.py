@@ -1,7 +1,10 @@
 import os
 import tempfile
 
-from app.executor import gradle_properties, inject_gradle
+import base64
+import json
+
+from app.executor import Env, gradle_in_last_stage, gradle_properties, image_login, inject_gradle, package_credential
 from app.prepare import cannot_build, prepare
 from app.plan import dockerfile_images
 
@@ -59,6 +62,24 @@ def test_properties():
     assert "systemProp.https.proxyHost=172.17.0.1" in p and "systemProp.https.proxyPassword=s3cret" in p and "systemProp.http.proxyPort=3128" in p
 
 
+def test_credentials_stay_out_of_the_running_image():
+    two = "FROM gradle:8 AS build\nRUN gradle build\nFROM eclipse-temurin:21-jre\nCOPY --from=build /a.jar /a.jar\n"
+    one = "FROM gradle:8\nRUN gradle build\nENTRYPOINT [\"java\"]\n"
+    assert not gradle_in_last_stage(two) and gradle_in_last_stage(one)
+    assert "gitlabToken=glpat-x" in gradle_properties("h", 1, "u", "s", "glpat-x") and "gitlabToken" not in gradle_properties("h", 1, "u", "s")
+
+
+def test_credential_choice_and_image_login():
+    pkg = {"name": "ProductB packages", "kind": "gitlab", "host": "gitlab.com", "purpose": "packages", "username": "u1", "token": "tok-p"}
+    img = {"name": "ProductB Images", "kind": "gitlab", "host": "registry.gitlab.com", "purpose": "images", "username": "u2", "token": "tok-i"}
+    e = Env(id="x", label="", plan={}, credentials=[img, pkg])
+    assert package_credential(e) == pkg
+    assert image_login(Env(id="y", label="", plan={}, credentials=[pkg]), "registry.gitlab.com/my-org/a:1") is None  # the package token is not an image login
+    assert image_login(Env(id="z", label="", plan={}, credentials=[img]), "eclipse-temurin:21-jre") is None  # Docker Hub: no credential, none sent
+    e.say("token is tok-i and tok-p")
+    assert "tok-" not in e.log and e.log.count("***") == 2
+
+
 if __name__ == "__main__":
     test_comment_naming_gradle_is_not_a_gradle_build(); test_generated_for_spring_boot_gradle_project(); test_multi_project_is_left_alone()
-    test_inject_into_gradle_stages_only(); test_properties(); print("ok")
+    test_inject_into_gradle_stages_only(); test_properties(); test_credentials_stay_out_of_the_running_image(); test_credential_choice_and_image_login(); print("ok")

@@ -27,6 +27,8 @@ def _maven(c: httpx.Client, component: str, version: str) -> tuple[date | None, 
     g, _, a = component.partition(":")
     for v in (version, f"{version}.RELEASE") if g.startswith("org.springframework") else (version,):  # older Spring artifacts carry a .RELEASE suffix OSV omits
         r = c.head(f"{CENTRAL}/{g.replace('.', '/')}/{a}/{v}/{a}-{v}.pom", follow_redirects=True)
+        if r.headers.get("retry-after") or r.status_code in (403, 429):  # Central is throttling us (it answers 404 with Retry-After): not "no such version", try again later
+            raise RuntimeError("Maven Central is rate limiting this address")
         if r.status_code == 404:
             continue
         r.raise_for_status()

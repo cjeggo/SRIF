@@ -106,6 +106,14 @@ def _fernet() -> Fernet:
     return Fernet(base64.urlsafe_b64encode(hashlib.sha256(os.environ["SECRET_KEY"].encode()).digest()))
 
 
+def decrypt(value: str) -> str:
+    """Plain text of a value stored with the secret-settings key (registry connection tokens). '' if it cannot be read."""
+    try:
+        return _fernet().decrypt(value.encode()).decode() if value else ""
+    except InvalidToken:
+        return ""
+
+
 def _db_value(key: str) -> str | None:
     with SessionLocal() as db:
         row = db.get(Setting, key)

@@ -28,8 +28,9 @@ class Executor:
             raise ProviderError(f"Executor refused {method} {path} ({r.status_code}): {r.text[:1500]}")
         return r.json()
 
-    def provision(self, plan: dict, label: str, registries: list[str], base_images: list[str]) -> dict:
-        return self._call("POST", "/environments", json={"plan": plan, "label": label, "registries": registries, "base_images": base_images})
+    def provision(self, plan: dict, label: str, registries: list[str], base_images: list[str], credentials: list[dict] | None = None) -> dict:
+        """credentials: registry logins in scope for this product (name, kind, host, purpose, username, token). Held by the executor in memory for this sandbox only."""
+        return self._call("POST", "/environments", json={"plan": plan, "label": label, "registries": registries, "base_images": base_images, "credentials": credentials or []})
 
     def upload(self, env_id: str, archive_path: str) -> dict:
         with open(archive_path, "rb") as fh:

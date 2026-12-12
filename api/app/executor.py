@@ -78,6 +78,8 @@ class Env:
     egress: dict = field(default_factory=dict)  # host -> {"allowed": n, "denied": n}, kept as evidence
     base_images: list = field(default_factory=list)  # allow-list for images the daemon pulls (FROM, COPY --from, app image)
     pulled: list = field(default_factory=list)  # images pulled for this sandbox, removed when it is destroyed
+    credentials: list = field(default_factory=list)  # registry logins for this sandbox, in memory only: never in artifacts, logs or the image
+    used: list = field(default_factory=list)  # which credential was used for what (names only), kept as evidence
 
     @property
     def dir(self) -> str:
@@ -88,6 +90,8 @@ class Env:
         return f"srif-{self.id}"
 
     def say(self, line: str):
+        for c in self.credentials:  # a tool that echoes a credential must not leave it in the log
+            line = line.replace(c["token"], "***")
         self.log = (self.log + f"[{time.strftime('%H:%M:%S')}] {line}\n")[-LOG_KEEP:]
 
 
@@ -122,9 +126,10 @@ def compose_file(p: dict, env_id: str, policy: dict = POLICY, proxy_url: str = "
     return {"name": f"srif-{env_id}", "services": services, "networks": {"sbx": {"internal": True, "labels": labels}}}
 
 
-def _run(env: Env, cmd: list[str], timeout: int, keep: bool = True, stoppable: bool = True) -> tuple[int, str]:
+def _run(env: Env, cmd: list[str], timeout: int, keep: bool = True, stoppable: bool = True, extra_env: dict | None = None) -> tuple[int, str]:
     """Run a docker command, enforcing the time limit and (if stoppable) an environment destroy in progress."""
-    p = subprocess.Popen(cmd, cwd=env.dir, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+    p = subprocess.Popen(cmd, cwd=env.dir, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace",
+                         env={**os.environ, **extra_env} if extra_env else None)
     out: list[str] = []
     reader = threading.Thread(target=lambda: out.extend(p.stdout), daemon=True)
     reader.start()
@@ -184,10 +189,20 @@ def inject_maven(dockerfile: str) -> tuple[str, int]:
 GRADLE_PROPS = ".srif-gradle.properties"
 
 
-def gradle_properties(host: str, port: int, user: str, secret: str) -> str:
+def gradle_properties(host: str, port: int, user: str, secret: str, gitlab_token: str = "") -> str:
     """Gradle ignores HTTPS_PROXY too: the egress proxy goes in as JVM system properties (HTTPS only, as the proxy is CONNECT only)."""
     return "".join(f"systemProp.{p}.{k}={v}\n" for p in ("https", "http") for k, v in (("proxyHost", host), ("proxyPort", port), ("proxyUser", user), ("proxyPassword", secret))) + \
-        "systemProp.http.nonProxyHosts=localhost|127.0.0.1\norg.gradle.daemon=false\n"
+        "systemProp.http.nonProxyHosts=localhost|127.0.0.1\norg.gradle.daemon=false\n" + (f"gitlabToken={gitlab_token}\n" if gitlab_token else "")
+
+
+def gradle_in_last_stage(dockerfile: str) -> bool:
+    """True when the stage that becomes the running image also runs Gradle: a credential placed there would be readable by the application."""
+    last = re.split(r"(?im)^(?=[ \t]*FROM[ \t])", dockerfile)[-1]
+    return bool(re.search(r"(?im)^[ \t]*RUN\b[^\n]*\bgradlew?\b", last.partition("\n")[2]))
+
+
+def package_credential(env: Env) -> dict | None:
+    return next((c for c in env.credentials if c["kind"] == "gitlab" and c["purpose"] in ("packages", "both")), None)
 
 
 def inject_gradle(dockerfile: str) -> tuple[str, int]:
@@ -222,8 +237,16 @@ def prepare_build(env: Env):
         env.say(f"Maven: proxy settings added to {n} build stage(s).")
     text, g = inject_gradle(text)
     if g:
+        cred = package_credential(env)
+        if cred and gradle_in_last_stage(text):
+            env.say(f"Not passing {cred['name']} to the build: this Dockerfile runs Gradle in the same stage as the running application, which could read it. Private packages will fail to resolve.")
+            cred = None
+        elif cred:
+            env.used.append({"credential": cred["name"], "host": cred["host"], "used_for": "Gradle build stages (gitlabToken property)"})
+            env.say(f"Registry credential {cred['name']} given to the Gradle build stage(s) only.")
         with open(os.path.join(src, GRADLE_PROPS), "w") as fh:
-            fh.write(gradle_properties(POLICY["proxy_host"], POLICY["proxy_port"], env.id, env.proxy_secret))
+            fh.write(gradle_properties(POLICY["proxy_host"], POLICY["proxy_port"], env.id, env.proxy_secret, cred["token"] if cred else ""))
+        os.chmod(os.path.join(src, GRADLE_PROPS), 0o600)
         ignore = os.path.join(src, ".dockerignore")
         if os.path.isfile(ignore):
             with open(ignore, "a") as fh:
@@ -235,6 +258,22 @@ def prepare_build(env: Env):
     return text
 
 
+def image_login(env: Env, image: str) -> dict | None:
+    """DOCKER_CONFIG for pulling one image: a config of this sandbox's own that holds only the credential for that image's registry. None when there is none."""
+    first = image.split("/")[0]
+    host = first if ("." in first or ":" in first) and "/" in image else "docker.io"
+    c = next((c for c in env.credentials if c["host"] == host and c["purpose"] in ("images", "both")), None)
+    if not c:
+        return None
+    d = os.path.join(env.dir, ".docker-login")
+    os.makedirs(d, mode=0o700, exist_ok=True)
+    with open(os.path.join(d, "config.json"), "w") as fh:
+        json.dump({"auths": {host: {"auth": base64.b64encode(f"{c['username']}:{c['token']}".encode()).decode()}}}, fh)
+    os.chmod(os.path.join(d, "config.json"), 0o600)
+    env.used.append({"credential": c["name"], "host": host, "used_for": f"pull of {image}"})
+    return {"DOCKER_CONFIG": d}
+
+
 def pull_images(env: Env, images: list[str], t: int):
     """Pull every image the build needs, after checking it against this sandbox's base-image allow-list, and keep their digests.
     The build then runs without pulling, so the daemon fetches nothing the allow-list has not passed."""
@@ -244,7 +283,11 @@ def pull_images(env: Env, images: list[str], t: int):
     record = []
     for img in images:
         env.say(f"Pulling {img}.")
-        rc, _ = _run(env, ["docker", "pull", "-q", img], t)
+        login = image_login(env, img)
+        try:
+            rc, _ = _run(env, ["docker", "pull", "-q", img], t, extra_env=login)
+        finally:
+            shutil.rmtree(os.path.join(env.dir, ".docker-login"), ignore_errors=True)  # the login lives only as long as the pull
         if rc:
             raise RuntimeError(f"could not pull {img} (exit {rc})")
         if img not in env.pulled:
@@ -484,12 +527,20 @@ def create(body: dict):
         errs += [f"base_images: {b} is above this executor's ceiling (EXEC_BASE_IMAGE_CEILING)" for b in bases if not planlib.pattern_within(b, POLICY["base_image_ceiling"])]
     if POLICY["registry_ceiling"]:
         errs += [f"registries: {h} is above this executor's ceiling (EXEC_REGISTRY_CEILING)" for h in regs if not planlib.host_allowed(h, POLICY["registry_ceiling"])]
+    creds = []
+    for c in (body.get("credentials") or [])[:10]:
+        h, herrs = planlib.hosts([str(c.get("host", ""))])
+        if herrs or not h or not c.get("token") or c.get("purpose") not in ("images", "packages", "both"):
+            errs.append(f"credentials: {str(c.get('name', '?'))[:40]} is not usable (host, token and purpose are required)")
+            continue
+        creds.append({"name": str(c.get("name", ""))[:60], "kind": str(c.get("kind", ""))[:20], "host": h[0], "purpose": c["purpose"],
+                      "username": str(c.get("username", ""))[:200], "token": str(c["token"])[:500]})
     if errs:
         raise HTTPException(422, {"errors": errs})
     with LOCK:
         if len(ENVS) >= POLICY["max_envs"]:
             raise HTTPException(429, f"executor is at its limit of {POLICY['max_envs']} environments")
-        env = Env(id=uuid.uuid4().hex[:12], label=str(body.get("label", ""))[:80], plan=p, registries=regs, base_images=bases)
+        env = Env(id=uuid.uuid4().hex[:12], label=str(body.get("label", ""))[:80], plan=p, registries=regs, base_images=bases, credentials=creds)
         ENVS[env.id] = env
     os.makedirs(env.dir)
     proxy = f"http://{env.id}:{env.proxy_secret}@{POLICY['proxy_host']}:{POLICY['proxy_port']}"
@@ -553,7 +604,8 @@ def read(env_id: str):
 def artifacts(env_id: str):
     env = get(env_id)
     return {**env.artifacts, "executor-log.txt": env.log, "test-results.json": json.dumps(env.results, indent=1),
-            "egress.json": json.dumps({"allowed_registries": env.registries, "requests": env.egress}, indent=1)}
+            "egress.json": json.dumps({"allowed_registries": env.registries, "requests": env.egress}, indent=1),
+            "credentials-used.json": json.dumps({"in_scope": [{"credential": c["name"], "host": c["host"], "purpose": c["purpose"]} for c in env.credentials], "used": env.used}, indent=1)}
 
 
 @app.delete("/environments/{env_id}", dependencies=[Depends(auth)])
