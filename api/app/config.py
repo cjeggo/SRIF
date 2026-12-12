@@ -38,11 +38,11 @@ REGISTRY = {
     "executor.token": dict(group="Dynamic assessment", label="Executor token", secret=True, required=True, hint="Same value as EXEC_TOKEN on the execution VM."),
     "dsari.registries": dict(group="Registry allow-lists", label="Allowed internet package registries", secret=False, default="",
                              hint="Builds use the GitLab package registry first (its host is always allowed). List any other registry builds may reach, "
-                                  "separated by commas: e.g. repo.maven.apache.org (Maven Central), registry.npmjs.org, pypi.org, files.pythonhosted.org. *.example.com allows subdomains. "
+                                  "separated by spaces or commas (the Registries screen shows one per row), e.g. repo.maven.apache.org (Maven Central), registry.npmjs.org, pypi.org, files.pythonhosted.org. *.example.com allows subdomains. "
                                   "HTTPS only; everything else is refused and logged."),
     "dsari.base_images": dict(group="Registry allow-lists", label="Allowed base images", secret=False, default="docker.io/library/*",
                               hint="Images a build may start from (FROM, COPY --from) or run as a prebuilt app. The executor pulls only these, then builds without pulling. "
-                                   "Full registry paths, separated by commas: docker.io/library/* (Docker official images, the default), registry.example.com/group/* "
+                                   "Full registry paths, separated by spaces or commas (the Registries screen shows one per row): docker.io/library/* (Docker official images, the default), registry.example.com/group/* "
                                    "or one image such as docker.io/bitnami/kafka. Private registries need credentials, which are not supported yet."),
     "strix.llm_api_key": dict(group="Strix", label="LLM API key", secret=True, required=True, hint="Not used yet: the assessment runner is a stub."),
     "strix.llm_model": dict(group="Strix", label="LLM model", secret=False),

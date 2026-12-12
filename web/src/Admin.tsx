@@ -103,7 +103,7 @@ function Registries() {
         )}
       </div>
 
-      <Settings only={[ALLOW_LISTS]} />
+      <AllowLists />
 
       <div className="card">
         <h3>Base image substitutions</h3>
@@ -272,5 +272,70 @@ function Audit() {
         </tbody>
       </table>
     </>
+  );
+}
+
+// What the common entries are, so a list of host names reads as a list of things.
+const KNOWN: Record<string, string> = {
+  "repo.maven.apache.org": "Maven Central (Java libraries)", "repo1.maven.org": "Maven Central (Java libraries)", "plugins.gradle.org": "Gradle plugin portal",
+  "registry.npmjs.org": "npm (JavaScript packages)", "pypi.org": "PyPI (Python packages, index)", "files.pythonhosted.org": "PyPI (Python packages, files)",
+  "dl-cdn.alpinelinux.org": "Alpine Linux packages", "docker.io/library/*": "Docker official images",
+};
+
+/** The two allow-lists, one entry per row like Connections. Stored as one setting each (space separated); the server validates every entry. */
+function AllowLists() {
+  const [rows, setRows] = useState<SettingRow[]>([]);
+  const load = () => api<{ settings: SettingRow[] }>("/admin/settings").then((d) => setRows(d.settings));
+  useEffect(() => { load(); }, []);
+  const get = (k: string) => rows.find((r) => r.key === k);
+  const lists: { key: string; title: string; intro: string; example: string; fixed?: [string, string][] }[] = [
+    { key: "dsari.registries", title: "Internet package registries builds may reach",
+      intro: "Where a sandbox's build may download packages from, through the execution VM's proxy. HTTPS only. Everything not listed is refused, and each run keeps a record of what it asked for and what was refused. Enter one host name per row; *.example.com allows subdomains.",
+      example: "e.g. pypi.org", fixed: [["The GitLab host (from the GitLab settings)", "Always allowed: the GitLab package registry is where builds look first."]] },
+    { key: "dsari.base_images", title: "Base images builds may start from",
+      intro: "Images a Dockerfile may start from (FROM, COPY --from) or run as a prebuilt app. The executor pulls only these, then builds without pulling. Enter one full registry path per row: docker.io/library/* means all Docker official images, registry.example.com/group/* a whole group, docker.io/bitnami/kafka a single image. Private registries need credentials, which builds do not get yet.",
+      example: "e.g. registry.example.com/group/*" },
+  ];
+  return (
+    <div className="card">
+      <h3>Allow-lists</h3>
+      {lists.map((l) => get(l.key) && <AllowList key={l.key} title={l.title} intro={l.intro} example={l.example} fixed={l.fixed} row={get(l.key)!} reload={load} />)}
+    </div>
+  );
+}
+
+function AllowList({ row, title, intro, example, fixed = [], reload }: { row: SettingRow; title: string; intro: string; example: string; fixed?: [string, string][]; reload: () => void }) {
+  const [entry, setEntry] = useState("");
+  const [err, setErr] = useState("");
+  const items = (row.source === "default" ? row.default : row.value).split(/[\s,]+/).filter(Boolean);
+  const save = async (next: string[]) => {
+    setErr("");
+    try {
+      if (next.length) await api(`/admin/settings/${row.key}`, "PUT", { value: next.join(" ") });
+      else await api(`/admin/settings/${row.key}`, "DELETE");  // an empty list goes back to the default
+      setEntry(""); reload();
+    } catch (x) { setErr((x as Error).message); }
+  };
+  return (
+    <div style={{ marginTop: 14 }}>
+      <h4 style={{ margin: "0 0 4px" }}>{title}</h4>
+      <p className="muted small">{intro}</p>
+      <table>
+        <thead><tr><th>Entry</th><th>What it is</th><th /></tr></thead>
+        <tbody>
+          {fixed.map(([a, b]) => <tr key={a} className="dim"><td>{a}</td><td className="small">{b}</td><td className="small muted">built in</td></tr>)}
+          {items.map((h) => (
+            <tr key={h}><td><code>{h}</code></td><td className="small">{KNOWN[h] ?? ""}{row.source === "default" ? <span className="muted"> (default)</span> : null}</td>
+              <td><button onClick={() => save(items.filter((x) => x !== h))}>Remove</button></td></tr>
+          ))}
+          {items.length === 0 && fixed.length === 0 && <tr><td colSpan={3} className="muted small">Nothing allowed.</td></tr>}
+        </tbody>
+      </table>
+      <form className="row" onSubmit={(e) => { e.preventDefault(); if (entry.trim()) save([...new Set([...items, ...entry.trim().split(/[\s,]+/)])]); }}>
+        <input className="grow" placeholder={example} value={entry} onChange={(e) => setEntry(e.target.value)} />
+        <button className="primary">Add</button>
+      </form>
+      {err && <p className="error">{err}</p>}
+    </div>
   );
 }
