@@ -274,6 +274,49 @@ def image_login(env: Env, image: str) -> dict | None:
     return {"DOCKER_CONFIG": d}
 
 
+DP_MARK = "/dependency_proxy/containers"
+
+
+def proxy_credential(env: Env) -> dict | None:
+    """The GitLab dependency proxy for container images (a connection whose URL is https://gitlab.com/<group>/dependency_proxy/containers), if one is in scope."""
+    return next((c for c in env.credentials if c["purpose"] in ("images", "both") and DP_MARK in c.get("url", "")), None)
+
+
+def proxy_ref(image: str, prefix: str) -> str | None:
+    """Where the GitLab dependency proxy serves a Docker Hub image: prefix/name:tag (official images drop 'library/'). None for any other registry."""
+    ref = planlib.image_ref(image)
+    if not ref.startswith("docker.io/"):
+        return None
+    name = ref[len("docker.io/"):].removeprefix("library/")
+    last = image.rsplit("/", 1)[-1]
+    tail = "@" + image.split("@", 1)[1] if "@" in image else (":" + last.rsplit(":", 1)[1] if ":" in last else ":latest")
+    return f"{prefix.rstrip('/')}/{name}{tail}"
+
+
+def pull_one(env: Env, img: str, t: int) -> tuple[int, str]:
+    """Pull one allowed image. Docker Hub images go through the GitLab dependency proxy first (it caches, so Docker Hub's pull limit is not spent per build)
+    and are tagged back to their own name, so the Dockerfile builds unchanged. Only if the proxy fails does it fall back to Docker Hub, and the log says so."""
+    px = proxy_credential(env)
+    via = proxy_ref(img, px["url"].split("://", 1)[-1]) if px else None
+    if via:
+        login = image_login(env, via)
+        try:
+            rc, out = _run(env, ["docker", "pull", "-q", via], t, extra_env=login)
+            if rc == 0:
+                _run(env, ["docker", "tag", via, img], 60, keep=False)
+                env.pulled.append(via) if via not in env.pulled else None
+                env.used.append({"credential": px["name"], "host": px["host"], "used_for": f"pull of {img} through the GitLab dependency proxy"})
+                return 0, out
+            env.say(f"GitLab dependency proxy could not serve {img} (exit {rc}); falling back to Docker Hub directly.")
+        finally:
+            shutil.rmtree(os.path.join(env.dir, ".docker-login"), ignore_errors=True)
+    login = image_login(env, img)
+    try:
+        return _run(env, ["docker", "pull", "-q", img], t, extra_env=login)
+    finally:
+        shutil.rmtree(os.path.join(env.dir, ".docker-login"), ignore_errors=True)  # the login lives only as long as the pull
+
+
 def pull_images(env: Env, images: list[str], t: int):
     """Pull every image the build needs, after checking it against this sandbox's base-image allow-list, and keep their digests.
     The build then runs without pulling, so the daemon fetches nothing the allow-list has not passed."""
@@ -283,11 +326,7 @@ def pull_images(env: Env, images: list[str], t: int):
     record = []
     for img in images:
         env.say(f"Pulling {img}.")
-        login = image_login(env, img)
-        try:
-            rc, _ = _run(env, ["docker", "pull", "-q", img], t, extra_env=login)
-        finally:
-            shutil.rmtree(os.path.join(env.dir, ".docker-login"), ignore_errors=True)  # the login lives only as long as the pull
+        rc, _ = pull_one(env, img, t)
         if rc:
             raise RuntimeError(f"could not pull {img} (exit {rc})")
         if img not in env.pulled:
@@ -533,7 +572,7 @@ def create(body: dict):
         if herrs or not h or not c.get("token") or c.get("purpose") not in ("images", "packages", "both"):
             errs.append(f"credentials: {str(c.get('name', '?'))[:40]} is not usable (host, token and purpose are required)")
             continue
-        creds.append({"name": str(c.get("name", ""))[:60], "kind": str(c.get("kind", ""))[:20], "host": h[0], "purpose": c["purpose"],
+        creds.append({"name": str(c.get("name", ""))[:60], "kind": str(c.get("kind", ""))[:20], "host": h[0], "purpose": c["purpose"], "url": str(c.get("url", ""))[:500],
                       "username": str(c.get("username", ""))[:200], "token": str(c["token"])[:500]})
     if errs:
         raise HTTPException(422, {"errors": errs})

@@ -4,7 +4,7 @@ import tempfile
 import base64
 import json
 
-from app.executor import Env, gradle_in_last_stage, gradle_properties, image_login, inject_gradle, package_credential
+from app.executor import Env, proxy_credential, proxy_ref, gradle_in_last_stage, gradle_properties, image_login, inject_gradle, package_credential
 from app.prepare import cannot_build, prepare
 from app.plan import dockerfile_images
 
@@ -80,6 +80,18 @@ def test_credential_choice_and_image_login():
     assert "tok-" not in e.log and e.log.count("***") == 2
 
 
+def test_dependency_proxy_routing():
+    px = "gitlab.com/my-org/dependency_proxy/containers"
+    assert proxy_ref("eclipse-temurin:21-jre", px) == px + "/eclipse-temurin:21-jre"
+    assert proxy_ref("docker.io/library/node", px) == px + "/node:latest"
+    assert proxy_ref("bitnami/kafka:3.7", px + "/") == px + "/bitnami/kafka:3.7"
+    assert proxy_ref("node@sha256:abc", px) == px + "/node@sha256:abc"
+    assert proxy_ref("registry.gitlab.com/my-org/product-a/app:1", px) is None  # only Docker Hub goes through the proxy
+    conn = {"name": "GitLab dependency proxy", "kind": "gitlab", "host": "gitlab.com", "purpose": "images", "url": "https://" + px, "username": "u", "token": "t"}
+    other = {"name": "Product-A Images", "kind": "gitlab", "host": "registry.gitlab.com", "purpose": "images", "url": "https://registry.gitlab.com", "username": "u", "token": "t2"}
+    assert proxy_credential(Env(id="a", label="", plan={}, credentials=[other, conn])) == conn and proxy_credential(Env(id="b", label="", plan={}, credentials=[other])) is None
+
+
 if __name__ == "__main__":
     test_comment_naming_gradle_is_not_a_gradle_build(); test_generated_for_spring_boot_gradle_project(); test_multi_project_is_left_alone()
-    test_inject_into_gradle_stages_only(); test_properties(); test_credentials_stay_out_of_the_running_image(); test_credential_choice_and_image_login(); print("ok")
+    test_inject_into_gradle_stages_only(); test_properties(); test_credentials_stay_out_of_the_running_image(); test_credential_choice_and_image_login(); test_dependency_proxy_routing(); print("ok")

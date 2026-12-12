@@ -211,7 +211,7 @@ def run_dynamic(db, a: Assessment):
         conns = [c for c in db.query(RegistryConnection) if c.product in ("", product)]
         for c in conns:  # a registry connection in scope for this product joins the allow-lists for this run
             host = urlparse(c.url).netloc.lower()
-            if c.purpose in ("images", "both") and f"{host}/*" not in bases:
+            if c.purpose in ("images", "both") and "/dependency_proxy/containers" not in c.url and f"{host}/*" not in bases:  # the dependency proxy is a route to Docker Hub images, not a grant to pull anything at gitlab.com
                 bases.append(f"{host}/*")
         subs = {s.source: s.target for s in db.query(ImageSubstitution)}
         proposed, basis = prepare.prepare(src, bases, subs)
@@ -227,7 +227,7 @@ def run_dynamic(db, a: Assessment):
             t.add(src, arcname=".")
         regs = planlib.hosts([urlparse(base).hostname or ""] + planlib.hosts(config.get("dsari.registries"))[0]
                              + [urlparse(c.url).hostname or "" for c in conns if c.purpose in ("packages", "both")])[0]
-        creds = [{"name": c.name, "kind": c.kind, "host": urlparse(c.url).hostname or "", "purpose": c.purpose, "username": c.username, "token": config.decrypt(c.token)}
+        creds = [{"name": c.name, "kind": c.kind, "host": urlparse(c.url).hostname or "", "url": c.url, "purpose": c.purpose, "username": c.username, "token": config.decrypt(c.token)}
                  for c in sorted(conns, key=lambda c: c.product == "") if c.token]  # this product's own first, then shared
         if creds:
             log(db, a, "Registry credentials passed to this sandbox (build stages and image pulls only, never the running app): " + ", ".join(c["name"] for c in creds) + ".")
