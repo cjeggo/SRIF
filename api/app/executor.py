@@ -181,6 +181,28 @@ def inject_maven(dockerfile: str) -> tuple[str, int]:
     return "".join(out), n
 
 
+GRADLE_PROPS = ".srif-gradle.properties"
+
+
+def gradle_properties(host: str, port: int, user: str, secret: str) -> str:
+    """Gradle ignores HTTPS_PROXY too: the egress proxy goes in as JVM system properties (HTTPS only, as the proxy is CONNECT only)."""
+    return "".join(f"systemProp.{p}.{k}={v}\n" for p in ("https", "http") for k, v in (("proxyHost", host), ("proxyPort", port), ("proxyUser", user), ("proxyPassword", secret))) + \
+        "systemProp.http.nonProxyHosts=localhost|127.0.0.1\norg.gradle.daemon=false\n"
+
+
+def inject_gradle(dockerfile: str) -> tuple[str, int]:
+    """Give every build stage that runs Gradle (the gradle command or the wrapper) SRIF's gradle.properties, in a Gradle home of its own that the stage's user must be able
+    to write (root, as in SRIF's generated Dockerfiles). The FROM line does not count: only RUN commands do. Returns (Dockerfile, stages changed)."""
+    out, n = [], 0
+    for st in re.split(r"(?im)^(?=[ \t]*FROM[ \t])", dockerfile):
+        first, nl, rest = st.partition("\n")
+        if re.match(r"(?i)[ \t]*FROM[ \t]", first) and re.search(r"(?im)^[ \t]*RUN\b[^\n]*\bgradlew?\b", rest):
+            st = f"{first}\nENV GRADLE_USER_HOME=/srif-gradle\nCOPY {GRADLE_PROPS} /srif-gradle/gradle.properties\n{rest}"
+            n += 1
+        out.append(st)
+    return "".join(out), n
+
+
 def prepare_build(env: Env):
     """Write the Dockerfile SRIF builds from, adding build settings for package managers that ignore the proxy variables."""
     src = os.path.join(env.dir, "src")
@@ -198,6 +220,15 @@ def prepare_build(env: Env):
             with open(ignore, "a") as fh:
                 fh.write(f"\n!{MAVEN_SETTINGS}\n")
         env.say(f"Maven: proxy settings added to {n} build stage(s).")
+    text, g = inject_gradle(text)
+    if g:
+        with open(os.path.join(src, GRADLE_PROPS), "w") as fh:
+            fh.write(gradle_properties(POLICY["proxy_host"], POLICY["proxy_port"], env.id, env.proxy_secret))
+        ignore = os.path.join(src, ".dockerignore")
+        if os.path.isfile(ignore):
+            with open(ignore, "a") as fh:
+                fh.write(f"\n!{GRADLE_PROPS}\n")
+        env.say(f"Gradle: proxy settings added to {g} build stage(s).")
     with open(os.path.join(src, BUILD_DOCKERFILE), "w") as fh:
         fh.write(text)
     env.artifacts["build-dockerfile.txt"] = text
