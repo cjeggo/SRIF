@@ -22,6 +22,11 @@ REGISTRY = {
     "jira.issue_type": dict(group="Jira", label="Issue type", secret=False, default="Task"),
     "jira.risk_register_project": dict(group="Jira", label="Company Risk Register Project", secret=False,
                                        hint="Jira project key of the company risk register. SRIF's 'Add to company risk register' button creates the risk issue here. Blank in stub mode uses RISKREG."),
+    "sync.enabled": dict(group="Automatic sync", label="Daily automatic sync (on or off)", secret=False, default="on",
+                         hint="Once a day each application gets a GitLab inventory sync, a GitLab findings import and an OSV refresh. Applications are spread over the window below, never all at once."),
+    "sync.start_hour_utc": dict(group="Automatic sync", label="Window start (hour, UTC, 1 to 23)", secret=False, default="1", number=True),
+    "sync.window_hours": dict(group="Automatic sync", label="Window length (hours)", secret=False, default="6", number=True,
+                              hint="Applications are spaced evenly across this window, at least 10 minutes apart."),
     "policy.pci_critical_days": dict(group="Remediation policy", label="PCI scope: Critical, days from fix release", secret=False, default="30",
                                      hint="PCI SSC FAQ 1597: critical vulnerabilities are resolved within one month of the fix being released."),
     "policy.pci_high_days": dict(group="Remediation policy", label="PCI scope: High, days from fix release", secret=False, default="60",
@@ -70,6 +75,10 @@ def validate(key: str, value: str) -> str | None:
         from .plan import image_patterns
         errs = image_patterns(value)[1]
         return "; ".join(errs) if errs else None
+    if key == "sync.enabled":
+        return None if value.lower() in ("on", "off") else "must be on or off"
+    if key == "sync.start_hour_utc" and value.replace(".", "", 1).isdigit() and not 1 <= float(value) <= 23:
+        return "must be between 1 and 23"
     if not REGISTRY[key].get("number"):
         return None
     try:

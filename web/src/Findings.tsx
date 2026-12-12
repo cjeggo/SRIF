@@ -194,7 +194,7 @@ const SOURCE: Record<string, [string, string, string]> = {
 const day = (d?: string) => (d ? new Date(d).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }) : "n/a");
 const sev = (s: number) => (s >= 9 ? "lvl-Critical" : s >= 7 ? "lvl-High" : s >= 4 ? "lvl-Medium" : "lvl-Low");
 
-type Fresh = { id: number; name: string; inventory_sync: string | null; gitlab_import: string | null; refresh: string | null };
+type Fresh = { id: number; name: string; inventory_sync: string | null; gitlab_import: string | null; refresh: string | null; auto_failed: { at: string; error: string } | null };
 const STALE_DAYS = 7;
 const age = (at: string | null) => (at ? Math.floor((Date.now() - new Date(at).getTime()) / 86400000) : null);
 const isStale = (at: string | null) => (age(at) ?? Infinity) > STALE_DAYS;
@@ -213,6 +213,7 @@ function Freshness({ rows }: { rows: Fresh[] }) {
           <div key={r.id} style={{ marginBottom: 6 }}>
             <b>{r.name}</b>
             {parts.map(([k, label]) => <div key={k} className="muted">{label}: <span className={isStale(r[k] as string | null) ? "pill stale" : ""}>{ago(r[k] as string | null)}</span></div>)}
+            {r.auto_failed && <div><span className="pill lvl-High">Automatic sync failed</span> {day(r.auto_failed.at)}: {r.auto_failed.error}. It retries every hour; the manual buttons still work.</div>}
             {old.length > 0 && <div><b>Out of date (over {STALE_DAYS} days or never).</b> To bring it up to date: {old.map(([, , todo]) => todo).join(", then ")}.</div>}
           </div>
         );

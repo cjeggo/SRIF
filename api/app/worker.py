@@ -18,7 +18,7 @@ from urllib.parse import quote, urlparse
 
 import httpx
 
-from . import config
+from . import autosync, config
 from .db import SessionLocal
 from . import compute, plan as planlib, prepare, scans
 from .models import Application, Assessment, EvidenceArtifact, ImageSubstitution, RegistryConnection, now
@@ -305,6 +305,10 @@ def main():
                         a.status, a.finished_at = "failed", now()
                         log(db, a, "Runner error:\n" + traceback.format_exc(limit=3))
                     continue
+        except Exception:
+            traceback.print_exc()
+        try:
+            autosync.tick()  # idle: the daily sync of one application, if one is due
         except Exception:
             traceback.print_exc()
         time.sleep(POLL_SECONDS)

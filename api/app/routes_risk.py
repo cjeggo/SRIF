@@ -224,7 +224,13 @@ def findings_freshness(application_id: int | None = None, product: str = "", db:
     for ent, act, at in db.query(AuditEvent.entity, AuditEvent.action, func.max(AuditEvent.at)).filter(
             AuditEvent.action.in_(list(FRESH)), AuditEvent.entity.in_([f"application:{a.id}" for a in apps])).group_by(AuditEvent.entity, AuditEvent.action):
         last[(ent, act)] = at
-    return [{"id": a.id, "name": a.name, **{k: last.get((f"application:{a.id}", act)) for act, k in FRESH.items()}} for a in apps]
+    fails = {e: (at, d) for e, at, d in db.query(AuditEvent.entity, AuditEvent.at, AuditEvent.detail).filter(AuditEvent.action == "sync.auto_failed", AuditEvent.entity.in_([f"application:{a.id}" for a in apps])).order_by(AuditEvent.id)}
+    oks = {e: at for e, at in db.query(AuditEvent.entity, func.max(AuditEvent.at)).filter(AuditEvent.action == "sync.auto").group_by(AuditEvent.entity)}
+
+    def failed(a):  # the automatic sync's latest attempt failed (and nothing succeeded since)
+        f = fails.get(f"application:{a.id}")
+        return {"at": f[0], "error": f[1].get("error", "")} if f and f[0] > (oks.get(f"application:{a.id}") or f[0] - timedelta(seconds=1)) else None
+    return [{"id": a.id, "name": a.name, **{k: last.get((f"application:{a.id}", act)) for act, k in FRESH.items()}, "auto_failed": failed(a)} for a in apps]
 
 
 @router.get("/findings/{finding_id}")
