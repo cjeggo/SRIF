@@ -2,7 +2,7 @@ import os
 import tempfile
 
 from app import worker
-from app.executor import Env, build_spec, compose_file, failed_service, prepare_build, useful_lines
+from app.executor import Env, StrixRun, build_spec, compose_file, egress_check, failed_service, prepare_build, useful_lines
 from app.modelprep import build_messages, gather
 from app.plan import validate
 
@@ -119,6 +119,17 @@ def test_span_noise_is_dropped_and_exceptions_are_kept():
     assert useful_lines("") == []
 
 
+def test_strix_run_has_its_own_proxy_identity_and_allow_list():
+    r1, r2 = StrixRun(id="a", label="", llm_env={}, scan_mode="quick", max_budget=1), StrixRun(id="b", label="", llm_env={}, scan_mode="quick", max_budget=1)
+    assert r1.proxy_secret and r1.proxy_secret != r2.proxy_secret  # each run gets its own, never shared or guessable from another
+    assert r1.registries == [] and r1.egress == {}
+    r1.registries = ["openrouter.ai"]
+    why, addr = egress_check(r1, "openrouter.ai", 443)
+    assert why == "" and addr
+    assert egress_check(r1, "evil.example.com", 443)[0] == "not on the registry allow-list"
+    assert egress_check(r1, "openrouter.ai", 80)[0] == "HTTPS (port 443) only"
+
+
 if __name__ == "__main__":
     test_sibling_validation(); test_partial_plans_may_omit_build_and_port_but_complete_ones_may_not(); test_compose_builds_siblings_from_their_own_source_and_publishes_nothing()
-    test_executor_prepares_each_build_context(); test_worker_fills_a_sibling_from_its_repository_and_packs_it(); test_model_sees_the_siblings_key_files_but_only_those_asked_for(); test_a_failed_start_names_the_service_that_is_unhealthy_or_has_stopped(); test_span_noise_is_dropped_and_exceptions_are_kept(); test_a_logged_stack_trace_is_reduced_to_its_message_and_root_cause(); print("ok")
+    test_executor_prepares_each_build_context(); test_worker_fills_a_sibling_from_its_repository_and_packs_it(); test_model_sees_the_siblings_key_files_but_only_those_asked_for(); test_a_failed_start_names_the_service_that_is_unhealthy_or_has_stopped(); test_span_noise_is_dropped_and_exceptions_are_kept(); test_a_logged_stack_trace_is_reduced_to_its_message_and_root_cause(); test_strix_run_has_its_own_proxy_identity_and_allow_list(); print("ok")

@@ -383,8 +383,10 @@ def run_exploit(db, a: Assessment):
         archive = os.path.join(work, "src.tar.gz")
         with tarfile.open(archive, "w:gz") as t:
             t.add(src, arcname=".")
-        run_id = ex.strix_create(f"finding-{f.id}", gateway.strix_env(entry), scan_mode, max_budget, timeout_min, bases)["id"]
-        log(db, a, f"Strix run {run_id} provisioned (scan mode {scan_mode}, max budget ${max_budget:.2f}, {timeout_min} min limit).")
+        llm_host = gateway.llm_host(entry)
+        run_id = ex.strix_create(f"finding-{f.id}", gateway.strix_env(entry), scan_mode, max_budget, timeout_min, bases,
+                                  registries=[llm_host] if llm_host else [])["id"]
+        log(db, a, f"Strix run {run_id} provisioned (scan mode {scan_mode}, max budget ${max_budget:.2f}, {timeout_min} min limit, may reach {llm_host or 'nothing'} for its model).")
         ex.strix_upload(run_id, archive)
         ex.strix_start(run_id, brief_text)
         end = time.time() + timeout_min * 60 + 120

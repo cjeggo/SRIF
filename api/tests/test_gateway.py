@@ -57,6 +57,13 @@ def test_strix_env_and_anthropic_request(monkeypatch=None):
     assert url.endswith("/v1/messages") and headers["x-api-key"] == "sk-test" and "system" not in body and "provider" not in body
 
 
+def test_llm_host():
+    assert gateway.llm_host(entry(route="openrouter")) == "openrouter.ai"
+    assert gateway.llm_host(entry(route="anthropic", endpoint="")) == "api.anthropic.com"
+    assert gateway.llm_host(entry(route="local", endpoint="http://10.0.0.5:8000/v1")) == "10.0.0.5"
+    assert gateway.llm_host(entry(route="local", endpoint="")) == ""
+
+
 def test_parse_and_host_match():
     e = entry()
     out = gateway.parse(e, {"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 5, "completion_tokens": 1}, "provider": "Mistral"})
@@ -67,4 +74,4 @@ def test_parse_and_host_match():
 
 
 if __name__ == "__main__":
-    test_validation(); test_status_and_usable(); test_openrouter_request_always_carries_the_conditions(); test_strix_env_and_anthropic_request(); test_parse_and_host_match(); print("ok")
+    test_validation(); test_status_and_usable(); test_openrouter_request_always_carries_the_conditions(); test_strix_env_and_anthropic_request(); test_llm_host(); test_parse_and_host_match(); print("ok")

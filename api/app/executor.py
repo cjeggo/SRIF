@@ -126,6 +126,9 @@ class StrixRun:
     report: dict = field(default_factory=dict)
     instruction: str = ""
     destroyed: bool = False
+    registries: list = field(default_factory=list)  # hosts this run may reach through the proxy (its configured LLM provider, nothing else)
+    proxy_secret: str = field(default_factory=lambda: secrets.token_urlsafe(24))
+    egress: dict = field(default_factory=dict)
 
     @property
     def dir(self) -> str:
@@ -736,7 +739,11 @@ def _record(env: Env, host: str, why: str):
 
 
 class Proxy(socketserver.BaseRequestHandler):
-    """Allow-listing HTTPS proxy for builds (CONNECT only). Each sandbox authenticates with its own credentials, so each sees only its own allow-list."""
+    """Allow-listing HTTPS proxy for builds AND for Strix's own LLM traffic (CONNECT only). Each sandbox or Strix run authenticates
+    with its own credentials, so each sees only its own allow-list: a Strix run's is exactly its one configured model-provider host,
+    nothing else, same mechanism as a build's package registries. No firewall rule was added for this: the execution VM's firewall
+    already lets a Docker network reach only this proxy (see the VM Runbook, "Execution VM"), so routing Strix's egress through it
+    needed no new hole, however narrow."""
 
     def reply(self, code: str, extra: str = ""):
         self.request.sendall(f"HTTP/1.1 {code}\r\n{extra}Content-Length: 0\r\nConnection: close\r\n\r\n".encode())
@@ -756,7 +763,7 @@ class Proxy(socketserver.BaseRequestHandler):
             user, _, pw = base64.b64decode(auth.split(" ", 1)[1]).decode().partition(":") if auth.lower().startswith("basic ") else ("", "", "")
         except (ValueError, IndexError):
             user = pw = ""
-        env = ENVS.get(user)
+        env = ENVS.get(user) or STRIX_RUNS.get(user)  # a build sandbox or a Strix run: same proxy, each sees only its own allow-list
         if not env or env.destroyed or not hmac.compare_digest(pw.encode(), env.proxy_secret.encode()):
             return self.reply("407 Proxy Authentication Required", 'Proxy-Authenticate: Basic realm="srif"\r\n')
         host, _, port = target.rpartition(":")
@@ -989,13 +996,20 @@ def strix_create(body: dict):
     timeout_minutes = int(body.get("timeout_minutes") or 20)
     if timeout_minutes <= 0:
         raise HTTPException(422, "timeout_minutes must be greater than zero")
+    regs, rerrs = planlib.hosts(body.get("registries") or [])
+    if rerrs:
+        raise HTTPException(422, {"errors": rerrs})
+    if POLICY["registry_ceiling"] and any(not planlib.host_allowed(h, POLICY["registry_ceiling"]) for h in regs):
+        raise HTTPException(422, "registries: above this executor's ceiling (EXEC_REGISTRY_CEILING)")
     with LOCK:
         if sum(1 for r in STRIX_RUNS.values() if not r.destroyed and r.state == "running") >= POLICY["strix_max_runs"]:
             raise HTTPException(429, f"executor is at its limit of {POLICY['strix_max_runs']} concurrent Strix run(s)")
-        run = StrixRun(id=uuid.uuid4().hex[:12], label=str(body.get("label", ""))[:80], llm_env=llm_env, scan_mode=scan_mode, max_budget=max_budget, timeout_minutes=timeout_minutes)
+        run = StrixRun(id=uuid.uuid4().hex[:12], label=str(body.get("label", ""))[:80], llm_env=llm_env, scan_mode=scan_mode, max_budget=max_budget,
+                       timeout_minutes=timeout_minutes, registries=regs)
         STRIX_RUNS[run.id] = run
     os.makedirs(run.dir)
     run.say(f"Strix run provisioned ({image}, scan mode {scan_mode}, max budget ${max_budget:.2f}).")
+    run.say("May reach through the proxy (HTTPS only, its model provider and nothing else): " + (", ".join(regs) or "nothing (no host allowed)") + ".")
     return strix_status(run)
 
 
@@ -1034,11 +1048,15 @@ def _run_strix_subprocess(run: StrixRun, instr_path: str, t: int):
     container = f"srif-strix-{run.id}"
     outdir = os.path.join(run.dir, "run")
     os.makedirs(outdir, exist_ok=True)
+    proxy = f"http://{run.id}:{run.proxy_secret}@{POLICY['proxy_host']}:{POLICY['proxy_port']}"
     cmd = ["docker", "run", "--rm", "--name", container, "-v", "/var/run/docker.sock:/var/run/docker.sock",
            "-v", f"{os.path.join(run.dir, 'src')}:/workspace/target", "-v", f"{instr_path}:/workspace/instruction.txt:ro",
            "-v", f"{outdir}:/workspace/run", "-w", "/workspace/run"]
     for k, v in run.llm_env.items():
         cmd += ["-e", f"{k}={v}"]
+    if run.registries:  # its one configured model-provider host, through the same build proxy; nothing to set when there is nothing to allow
+        for var in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"):
+            cmd += ["-e", f"{var}={proxy}"]
     cmd += ["-e", f"STRIX_IMAGE={POLICY['strix_image']}", "-e", "STRIX_TELEMETRY=0",
             STRIX_RUNNER_IMAGE, "-n", "--target", "/workspace/target", "--instruction-file", "/workspace/instruction.txt",
             "--scan-mode", run.scan_mode, "--max-budget", str(run.max_budget), "--max-turns", "150"]
@@ -1109,7 +1127,7 @@ def strix_read(run_id: str):
 @app.get("/strix-runs/{run_id}/report", dependencies=[Depends(auth)])
 def strix_get_report(run_id: str):
     run = get_strix(run_id)
-    return {"report": run.report, "log": run.log}
+    return {"report": run.report, "log": run.log, "egress": {"allowed_registries": run.registries, "requests": run.egress}}
 
 
 @app.delete("/strix-runs/{run_id}", dependencies=[Depends(auth)])

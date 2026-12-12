@@ -56,9 +56,10 @@ class Executor:
         return self._call("POST", "/registry-check", json={"url": url, "username": username, "token": token, "images": images})
 
     # ---- Strix: targeted exploitability test ----
-    def strix_create(self, label: str, llm_env: dict, scan_mode: str, max_budget: float, timeout_minutes: int, base_images: list[str]) -> dict:
+    def strix_create(self, label: str, llm_env: dict, scan_mode: str, max_budget: float, timeout_minutes: int, base_images: list[str], registries: list[str] | None = None) -> dict:
+        """registries: the one host (its model provider) this run's own container may reach through the egress proxy; nothing when the provider needs no egress (e.g. local)."""
         return self._call("POST", "/strix-runs", json={"label": label, "llm_env": llm_env, "scan_mode": scan_mode, "max_budget": max_budget,
-                                                        "timeout_minutes": timeout_minutes, "base_images": base_images})
+                                                        "timeout_minutes": timeout_minutes, "base_images": base_images, "registries": registries or []})
 
     def strix_upload(self, run_id: str, archive_path: str) -> dict:
         with open(archive_path, "rb") as fh:

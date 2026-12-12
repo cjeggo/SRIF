@@ -111,6 +111,14 @@ def extra_body(e: ModelEntry) -> dict:
     return {"provider": {"only": [h["slug"] for h in e.hosts], "zdr": True, "data_collection": "deny", "allow_fallbacks": False}}
 
 
+def llm_host(e: ModelEntry) -> str:
+    """The hostname Strix's own container must reach for this entry's model provider (not the OpenRouter 'hosting provider'
+    slug, which is a routing hint, not a network destination: every OpenRouter call still goes to openrouter.ai)."""
+    from urllib.parse import urlparse
+    url = e.endpoint or ROUTES.get(e.route, "")
+    return urlparse(url).hostname or ""
+
+
 def strix_env(e: ModelEntry) -> dict:
     """The environment Strix is started with for this entry. LLM_EXTRA_BODY is the same provider block SRIF's own calls use."""
     require_usable(e)
