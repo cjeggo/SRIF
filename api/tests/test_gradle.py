@@ -4,7 +4,7 @@ import tempfile
 import base64
 import json
 
-from app.executor import Env, proxy_credential, proxy_ref, gradle_in_last_stage, gradle_properties, image_login, inject_gradle, package_credential
+from app.executor import Env, gradle_init, maven_in_last_stage, maven_settings, mirror_credential, proxy_credential, proxy_ref, gradle_in_last_stage, gradle_properties, image_login, inject_gradle, package_credential
 from app.prepare import cannot_build, prepare
 from app.plan import dockerfile_images
 
@@ -92,6 +92,22 @@ def test_dependency_proxy_routing():
     assert proxy_credential(Env(id="a", label="", plan={}, credentials=[other, conn])) == conn and proxy_credential(Env(id="b", label="", plan={}, credentials=[other])) is None
 
 
+def test_public_libraries_through_the_gitlab_maven_proxy():
+    mirror = {"name": "Maven Proxy", "kind": "gitlab", "host": "gitlab.com", "purpose": "packages", "url": "https://gitlab.com/api/v4/virtual_registries/packages/maven/2000586/", "username": "u", "token": "tok-m"}
+    internal = {"name": "ProductB packages", "kind": "gitlab", "host": "gitlab.com", "purpose": "packages", "url": "https://gitlab.com/api/v4/groups/1/-/packages/maven/", "username": "u", "token": "tok-p"}
+    e = Env(id="m", label="", plan={}, credentials=[internal, mirror])
+    assert mirror_credential(e) == mirror and package_credential(e) == internal  # two different jobs: public libraries, and the product's own packages
+    init = gradle_init(mirror["url"], "tok'm")
+    assert "virtual_registries/packages/maven/2000586/" in init and "Deploy-Token" in init and "gradlePluginPortal()" in init and "tok\\'m" in init
+    assert "repo.maven.apache.org" in init and "beforeSettings" in init
+    out, n = inject_gradle("FROM gradle:8 AS b\nRUN gradle build\nFROM eclipse-temurin:21\n", init=True)
+    assert n == 1 and "COPY .srif-gradle-init.gradle /srif-gradle/init.d/srif.gradle" in out
+    assert ".srif-gradle-init" not in inject_gradle("FROM gradle:8 AS b\nRUN gradle build\n")[0]
+    s = maven_settings("h", 1, "u", "p", (mirror["url"], "t<k"))
+    assert "<mirrorOf>central</mirrorOf>" in s and "<name>Deploy-Token</name><value>t&lt;k</value>" in s and "<mirror>" not in maven_settings("h", 1, "u", "p")
+    assert maven_in_last_stage("FROM maven:3\nRUN mvn package\n") and not maven_in_last_stage("FROM maven:3 AS b\nRUN mvn package\nFROM eclipse-temurin:21\n")
+
+
 if __name__ == "__main__":
     test_comment_naming_gradle_is_not_a_gradle_build(); test_generated_for_spring_boot_gradle_project(); test_multi_project_is_left_alone()
-    test_inject_into_gradle_stages_only(); test_properties(); test_credentials_stay_out_of_the_running_image(); test_credential_choice_and_image_login(); test_dependency_proxy_routing(); print("ok")
+    test_inject_into_gradle_stages_only(); test_properties(); test_credentials_stay_out_of_the_running_image(); test_credential_choice_and_image_login(); test_dependency_proxy_routing(); test_public_libraries_through_the_gitlab_maven_proxy(); print("ok")
