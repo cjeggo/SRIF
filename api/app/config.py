@@ -44,6 +44,8 @@ REGISTRY = {
                               hint="Images a build may start from (FROM, COPY --from) or run as a prebuilt app. The executor pulls only these, then builds without pulling. "
                                    "Full registry paths, separated by spaces or commas (the Registries screen shows one per row): docker.io/library/* (Docker official images, the default), registry.example.com/group/* "
                                    "or one image such as docker.io/bitnami/kafka. Private registries need credentials, which are not supported yet."),
+    "dsari.allow_notes": dict(group="Registry allow-lists", label="Descriptions of allow-list entries", secret=False, default="",
+                              hint="What each allow-list entry is, shown next to it in Admin > Registries. Kept as JSON: {\"entry\": \"description\"}."),
     "strix.llm_api_key": dict(group="Strix", label="LLM API key", secret=True, required=True, hint="Not used yet: the assessment runner is a stub."),
     "strix.llm_model": dict(group="Strix", label="LLM model", secret=False),
     "strix.max_concurrent": dict(group="Strix", label="Max concurrent assessments", secret=False, default="1", number=True),
@@ -75,6 +77,14 @@ def validate(key: str, value: str) -> str | None:
         from .plan import image_patterns
         errs = image_patterns(value)[1]
         return "; ".join(errs) if errs else None
+    if key == "dsari.allow_notes":
+        import json
+        try:
+            d = json.loads(value or "{}")
+        except ValueError:
+            return "must be JSON"
+        ok = isinstance(d, dict) and len(d) <= 200 and all(isinstance(k, str) and isinstance(v, str) and len(v) <= 200 for k, v in d.items())
+        return None if ok else "must be an object of entry to description (200 characters each)"
     if key == "sync.enabled":
         return None if value.lower() in ("on", "off") else "must be on or off"
     if key == "sync.start_hour_utc" and value.replace(".", "", 1).isdigit() and not 1 <= float(value) <= 23:

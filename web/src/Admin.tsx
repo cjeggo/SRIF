@@ -288,6 +288,11 @@ function AllowLists() {
   const load = () => api<{ settings: SettingRow[] }>("/admin/settings").then((d) => setRows(d.settings));
   useEffect(() => { load(); }, []);
   const get = (k: string) => rows.find((r) => r.key === k);
+  const notes: Record<string, string> = (() => { try { return JSON.parse(get("dsari.allow_notes")?.value || "{}"); } catch { return {}; } })();
+  const saveNotes = async (n: Record<string, string>) => {
+    if (Object.keys(n).length) await api("/admin/settings/dsari.allow_notes", "PUT", { value: JSON.stringify(n) });
+    else await api("/admin/settings/dsari.allow_notes", "DELETE");
+  };
   const lists: { key: string; title: string; intro: string; example: string; fixed?: [string, string][] }[] = [
     { key: "dsari.registries", title: "Internet package registries builds may reach",
       intro: "Where a sandbox's build may download packages from, through the execution VM's proxy. HTTPS only. Everything not listed is refused, and each run keeps a record of what it asked for and what was refused. Enter one host name per row; *.example.com allows subdomains.",
@@ -299,21 +304,25 @@ function AllowLists() {
   return (
     <div className="card">
       <h3>Allow-lists</h3>
-      {lists.map((l) => get(l.key) && <AllowList key={l.key} title={l.title} intro={l.intro} example={l.example} fixed={l.fixed} row={get(l.key)!} reload={load} />)}
+      {lists.map((l) => get(l.key) && <AllowList key={l.key} title={l.title} intro={l.intro} example={l.example} fixed={l.fixed} row={get(l.key)!} notes={notes} saveNotes={saveNotes} reload={load} />)}
     </div>
   );
 }
 
-function AllowList({ row, title, intro, example, fixed = [], reload }: { row: SettingRow; title: string; intro: string; example: string; fixed?: [string, string][]; reload: () => void }) {
+function AllowList({ row, title, intro, example, fixed = [], notes, saveNotes, reload }: { row: SettingRow; title: string; intro: string; example: string; fixed?: [string, string][]; notes: Record<string, string>; saveNotes: (n: Record<string, string>) => Promise<void>; reload: () => void }) {
   const [entry, setEntry] = useState("");
+  const [what, setWhat] = useState("");
   const [err, setErr] = useState("");
   const items = (row.source === "default" ? row.default : row.value).split(/[\s,]+/).filter(Boolean);
-  const save = async (next: string[]) => {
+  const save = async (next: string[], note?: Record<string, string>) => {
     setErr("");
     try {
       if (next.length) await api(`/admin/settings/${row.key}`, "PUT", { value: next.join(" ") });
       else await api(`/admin/settings/${row.key}`, "DELETE");  // an empty list goes back to the default
-      setEntry(""); reload();
+      const kept = Object.fromEntries(Object.entries(notes).filter(([h]) => next.includes(h) || !items.includes(h)));  // a removed entry's description goes with it
+      const merged = { ...kept, ...note };
+      if (JSON.stringify(merged) !== JSON.stringify(notes)) await saveNotes(merged);
+      setEntry(""); setWhat(""); reload();
     } catch (x) { setErr((x as Error).message); }
   };
   return (
@@ -325,14 +334,15 @@ function AllowList({ row, title, intro, example, fixed = [], reload }: { row: Se
         <tbody>
           {fixed.map(([a, b]) => <tr key={a} className="dim"><td>{a}</td><td className="small">{b}</td><td className="small muted">built in</td></tr>)}
           {items.map((h) => (
-            <tr key={h}><td><code>{h}</code></td><td className="small">{KNOWN[h] ?? ""}{row.source === "default" ? <span className="muted"> (default)</span> : null}</td>
+            <tr key={h}><td><code>{h}</code></td><td className="small">{notes[h] ?? KNOWN[h] ?? ""}{row.source === "default" ? <span className="muted"> (default)</span> : null}</td>
               <td><button onClick={() => save(items.filter((x) => x !== h))}>Remove</button></td></tr>
           ))}
           {items.length === 0 && fixed.length === 0 && <tr><td colSpan={3} className="muted small">Nothing allowed.</td></tr>}
         </tbody>
       </table>
-      <form className="row" onSubmit={(e) => { e.preventDefault(); if (entry.trim()) save([...new Set([...items, ...entry.trim().split(/[\s,]+/)])]); }}>
-        <input className="grow" placeholder={example} value={entry} onChange={(e) => setEntry(e.target.value)} />
+      <form className="row" onSubmit={(e) => { e.preventDefault(); const e1 = entry.trim().split(/[\s,]+/).filter(Boolean); if (e1.length) save([...new Set([...items, ...e1])], what.trim() && e1.length === 1 ? { [e1[0].toLowerCase()]: what.trim() } : undefined); }}>
+        <input placeholder={example} value={entry} onChange={(e) => setEntry(e.target.value)} />
+        <input className="grow" placeholder="What it is (optional), e.g. Gradle plugin files" maxLength={200} value={what} onChange={(e) => setWhat(e.target.value)} />
         <button className="primary">Add</button>
       </form>
       {err && <p className="error">{err}</p>}
