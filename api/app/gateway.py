@@ -44,6 +44,12 @@ def validate(route: str, model_id: str, endpoint: str, hosts: list, data_allowed
         errs.append(f"route must be one of {', '.join(ROUTES)}")
     if not model_id.strip() or len(model_id) > 120:
         errs.append("model id: 1 to 120 characters")
+    elif route == "openrouter":
+        mid = model_id.strip().lower()
+        if not re.match(r"^[a-z0-9][a-z0-9._-]*/[a-z0-9][a-z0-9._:-]*$", mid):
+            errs.append("model id: an OpenRouter model id is vendor/model, for example qwen/qwen4-35b-a3b (the host, such as modal/fp8, goes under Allowed hosting providers)")
+        elif mid in {str(h.get("slug", "")).strip().lower() for h in hosts}:
+            errs.append(f"model id '{mid}' is a hosting provider slug: put it under Allowed hosting providers and enter the model's own id (vendor/model) here")
     if endpoint and not (endpoint.startswith("https://") or (route == "local" and endpoint.startswith("http://"))):
         errs.append("endpoint must be https:// (http:// only for a local model)")
     if route == "local" and not endpoint:

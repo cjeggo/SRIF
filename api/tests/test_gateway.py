@@ -13,15 +13,19 @@ def entry(**kw):
 
 
 def test_validation():
-    ok = gateway.validate("openrouter", "m", "", OR_HOSTS, ["source"])
+    ok = gateway.validate("openrouter", "v/m", "", OR_HOSTS, ["source"])
     assert ok == []
-    assert any("at least one" in e for e in gateway.validate("openrouter", "m", "", [], []))
-    assert any("EU or US" in e for e in gateway.validate("openrouter", "m", "", [{"slug": "a/b", "region": "CN"}], []))
-    assert any("says EU" in e for e in gateway.validate("openrouter", "m", "", [{"slug": "mistral/nvfp4/eu", "region": "US"}], []))
-    assert any("not a provider slug" in e for e in gateway.validate("openrouter", "m", "", [{"slug": "Bad Slug!", "region": "EU"}], []))
+    assert any("at least one" in e for e in gateway.validate("openrouter", "v/m", "", [], []))
+    assert any("EU or US" in e for e in gateway.validate("openrouter", "v/m", "", [{"slug": "a/b", "region": "CN"}], []))
+    assert any("says EU" in e for e in gateway.validate("openrouter", "v/m", "", [{"slug": "mistral/nvfp4/eu", "region": "US"}], []))
+    assert any("not a provider slug" in e for e in gateway.validate("openrouter", "v/m", "", [{"slug": "Bad Slug!", "region": "EU"}], []))
     assert any("OpenRouter only" in e for e in gateway.validate("anthropic", "m", "", OR_HOSTS, []))
     assert any("https" in e for e in gateway.validate("anthropic", "m", "http://x", [], []))
     assert gateway.validate("local", "m", "http://10.0.0.5:8000/v1", [], []) == []
+    good = gateway.validate("openrouter", "qwen/qwen4-35b-a3b", "", [{"slug": "modal/fp8", "region": "US"}], ["source"])
+    assert good == []
+    assert any("vendor/model" in e for e in gateway.validate("openrouter", "fp8", "", [{"slug": "modal/fp8", "region": "US"}], []))  # the mistake made on 2026-12-12
+    assert any("hosting provider slug" in e for e in gateway.validate("openrouter", "modal/fp8", "", [{"slug": "modal/fp8", "region": "US"}], []))
 
 
 def test_status_and_usable():

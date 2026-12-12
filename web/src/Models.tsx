@@ -133,45 +133,65 @@ export default function Models() {
         </table>
 
         {form && (
-          <form className="grid" onSubmit={save} style={{ marginTop: 12 }}>
-            <h3 className="wide">{form.id ? "Edit model" : "Add model"}</h3>
-            <label>Name<input value={form.name} onChange={set("name")} required maxLength={60} placeholder="e.g. Claude Sonnet (company)" /></label>
-            <label>Route<select value={form.route} onChange={(e) => setForm({ ...form, route: e.target.value, hosts: e.target.value === "openrouter" ? (form.hosts.length ? form.hosts : [{ slug: "", region: "EU" }]) : [] })}>
-              {Object.entries(ROUTES).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
-            <label>Model id<input value={form.model_id} onChange={set("model_id")} required placeholder={form.route === "anthropic" ? "claude-sonnet-5-5" : "as the provider names it"} /></label>
-            <label>Credential (the key this model uses)<select value={form.credential_id ?? ""} onChange={(e) => setForm({ ...form, credential_id: e.target.value ? Number(e.target.value) : null })}>
-              <option value="">{form.route === "local" ? "None" : "Pick a credential"}</option>
-              {d.credentials.filter((c) => c.provider === form.route).map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select></label>
-            <label>Endpoint (optional)<input value={form.endpoint} onChange={set("endpoint")} placeholder={form.route === "local" ? "http://host:port/v1" : "the provider's standard address"} /></label>
-            <label>Price per million tokens, in / out (USD)
-              <span className="row" style={{ margin: 0 }}><input type="number" step="any" min="0" value={form.price_in} onChange={(e) => setForm({ ...form, price_in: Number(e.target.value) })} style={{ minWidth: 80 }} />
-                <input type="number" step="any" min="0" value={form.price_out} onChange={(e) => setForm({ ...form, price_out: Number(e.target.value) })} style={{ minWidth: 80 }} /></span></label>
+          <form onSubmit={save} style={{ marginTop: 12 }}>
+            <h3>{form.id ? "Edit model" : "Add model"}</h3>
+
+            <h4 className="sec">1. Which model</h4>
+            <div className="grid">
+              <label>Name (how SRIF lists it)<input value={form.name} onChange={set("name")} required maxLength={60} placeholder="e.g. Qwen 4-35B" /></label>
+              <label>Called through<select value={form.route} onChange={(e) => setForm({ ...form, route: e.target.value, credential_id: null, hosts: e.target.value === "openrouter" ? (form.hosts.length ? form.hosts : [{ slug: "", region: "EU" }]) : [] })}>
+                {Object.entries(ROUTES).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
+              <label>{form.route === "openrouter" ? "Model id on OpenRouter" : form.route === "local" ? "Model name your server uses" : "Model id"}
+                <input value={form.model_id} onChange={set("model_id")} required placeholder={form.route === "anthropic" ? "claude-sonnet-5-5" : form.route === "openrouter" ? "qwen/qwen4-35b-a3b" : "the name your server answers to"} /></label>
+            </div>
+            {form.route === "openrouter" && <p className="small muted">The model id is <b>vendor/model</b>, copied from the model's page on OpenRouter, for example <code>qwen/qwen4-35b-a3b</code>. It is not the host: the host (such as <code>modal/fp8</code>) goes in step 3.</p>}
+
+            <h4 className="sec">2. Which key</h4>
+            <div className="grid">
+              <label>Credential<select value={form.credential_id ?? ""} onChange={(e) => setForm({ ...form, credential_id: e.target.value ? Number(e.target.value) : null })}>
+                <option value="">{form.route === "local" ? "None" : "Pick a credential"}</option>
+                {d.credentials.filter((c) => c.provider === form.route).map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select></label>
+              <label>Endpoint (leave empty unless it is not the provider's standard address)<input value={form.endpoint} onChange={set("endpoint")} placeholder={form.route === "local" ? "http://host:port/v1" : "standard"} /></label>
+            </div>
+            <p className="small muted">Credentials are added in the panel above, one per provider account. Only credentials for this route are listed.</p>
+
             {form.route === "openrouter" && (
-              <div className="wide">
-                <b className="small">Allowed hosting providers</b> <span className="muted small">the only hosts a request may use; the slug as OpenRouter names it, with its region (EU or US only)</span>
+              <>
+                <h4 className="sec">3. Where it may run</h4>
+                <p className="small muted">OpenRouter can serve a model from several hosting companies. List the only ones SRIF may use, and say where each runs (EU or US only). Each row is the host's slug, <b>provider/variant</b>, as shown on the model's OpenRouter page under Providers, for example <code>modal/fp8</code> or <code>mistral/nvfp4/eu</code>.</p>
+                <div className="row small muted" style={{ margin: "4px 0" }}><span style={{ flex: 1 }}>Hosting provider slug</span><span style={{ width: 70 }}>Region</span><span style={{ width: 74 }} /></div>
                 {form.hosts.map((h, i) => (
                   <div className="row" key={i} style={{ margin: "4px 0" }}>
-                    <input className="grow" placeholder="e.g. mistral/nvfp4/eu" value={h.slug} onChange={(e) => setForm({ ...form, hosts: form.hosts.map((x, j) => (j === i ? { ...x, slug: e.target.value } : x)) })} />
+                    <input className="grow" placeholder="provider/variant, e.g. modal/fp8" value={h.slug} onChange={(e) => setForm({ ...form, hosts: form.hosts.map((x, j) => (j === i ? { ...x, slug: e.target.value } : x)) })} />
                     <select value={h.region} onChange={(e) => setForm({ ...form, hosts: form.hosts.map((x, j) => (j === i ? { ...x, region: e.target.value } : x)) })}><option>EU</option><option>US</option></select>
                     <button type="button" onClick={() => setForm({ ...form, hosts: form.hosts.filter((_, j) => j !== i) })}>Remove</button>
                   </div>
                 ))}
                 <button type="button" onClick={() => setForm({ ...form, hosts: [...form.hosts, { slug: "", region: "EU" }] })}>Add host</button>
-                <p className="small muted">Strix is started with <code>LLM_EXTRA_BODY</code> = <code>{preview}</code> (SRIF adds zero data retention and no data collection itself).</p>
-              </div>
+                <p className="small muted">What SRIF will send: model <code>{form.model_id || "…"}</code>, restricted to the hosts above. Strix is started with <code>STRIX_LLM=openrouter/{form.model_id || "…"}</code> and <code>LLM_EXTRA_BODY={preview}</code> (SRIF adds zero data retention and no data collection itself).</p>
+              </>
             )}
-            <div className="wide">
-              <b className="small">Data this model may receive</b>{" "}
+
+            <h4 className="sec">{form.route === "openrouter" ? "4" : "3"}. Price</h4>
+            <div className="row wrap">
+              <label className="inline">In (USD per million tokens) <input type="number" step="any" min="0" value={form.price_in} onChange={(e) => setForm({ ...form, price_in: Number(e.target.value) })} style={{ minWidth: 80, width: 90 }} /></label>
+              <label className="inline">Out <input type="number" step="any" min="0" value={form.price_out} onChange={(e) => setForm({ ...form, price_out: Number(e.target.value) })} style={{ minWidth: 80, width: 90 }} /></label>
+              <span className="small muted">From the model's page. Used for the cost shown in Recent calls and the per-assessment budget.</span>
+            </div>
+
+            <h4 className="sec">{form.route === "openrouter" ? "5" : "4"}. Data and approval</h4>
+            <div className="row wrap">
+              <b className="small">May receive</b>
               {[["source", "Source code"], ["findings", "Vulnerability findings and evidence"]].map(([k, l]) => (
                 <label key={k} className="inline"><input type="checkbox" checked={form.data_allowed.includes(k)} onChange={(e) => setForm({ ...form, data_allowed: e.target.checked ? [...form.data_allowed, k] : form.data_allowed.filter((x) => x !== k) })} /> {l}</label>
               ))}
             </div>
-            <div className="wide row">
+            <div className="row">
               <label className="inline"><input type="checkbox" checked={form.approve} onChange={(e) => setForm({ ...form, approve: e.target.checked })} /> Approve this entry (valid for a year)</label>
               {form.approve && <input className="grow" placeholder="Who signed it off and on what conditions, e.g. CTO and CISO: ZDR only, EU or US" value={form.approval_note} onChange={set("approval_note")} maxLength={300} />}
             </div>
-            <p className="small muted wide">Changing the model, its hosts or its credential cancels an existing approval: it has to be signed off again.</p>
-            <div className="wide row"><button className="primary">Save</button><button type="button" onClick={() => setForm(null)}>Cancel</button></div>
+            <p className="small muted">Changing the model, its hosts or its credential cancels an existing approval: it has to be signed off again.</p>
+            <div className="row"><button className="primary">Save</button><button type="button" onClick={() => setForm(null)}>Cancel</button></div>
           </form>
         )}
       </div>

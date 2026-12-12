@@ -33,23 +33,23 @@ def test_entry_needs_a_matching_credential_and_changing_it_voids_approval():
         a = ModelCredential(name="A", provider="anthropic", api_key="x"); o = ModelCredential(name="O", provider="openrouter", api_key="y")
         db.add_all([a, o]); db.commit()
         hosts = [{"slug": "mistral/nvfp4/eu", "region": "EU"}]
-        ok = ModelIn(name="Qwen", route="openrouter", model_id="q", credential_id=o.id, hosts=hosts)
+        ok = ModelIn(name="Qwen", route="openrouter", model_id="v/q", credential_id=o.id, hosts=hosts)
         assert _fields(ok, db, None)["credential_id"] == o.id
-        for bad, why in ((ModelIn(name="Qwen", route="openrouter", model_id="q", credential_id=a.id, hosts=hosts), "is for anthropic"),
-                         (ModelIn(name="Qwen", route="openrouter", model_id="q", hosts=hosts), "pick a credential")):
+        for bad, why in ((ModelIn(name="Qwen", route="openrouter", model_id="v/q", credential_id=a.id, hosts=hosts), "is for anthropic"),
+                         (ModelIn(name="Qwen", route="openrouter", model_id="v/q", hosts=hosts), "pick a credential")):
             try:
                 _fields(bad, db, None); assert False
             except HTTPException as x:
                 assert why in x.detail
-        e = ModelEntry(name="Qwen", route="openrouter", model_id="q", credential_id=o.id, hosts=hosts, approved_by="admin", data_allowed=["source"])
-        same = ModelIn(name="Qwen", route="openrouter", model_id="q", credential_id=o.id, hosts=hosts)
+        e = ModelEntry(name="Qwen", route="openrouter", model_id="v/q", credential_id=o.id, hosts=hosts, approved_by="admin", data_allowed=["source"])
+        same = ModelIn(name="Qwen", route="openrouter", model_id="v/q", credential_id=o.id, hosts=hosts)
         _approve(e, same, None)
         assert e.approved_by == "admin"  # nothing that matters changed
         o2 = ModelCredential(name="O2", provider="openrouter", api_key="z"); db.add(o2); db.commit()
-        _approve(e, ModelIn(name="Qwen", route="openrouter", model_id="q", credential_id=o2.id, hosts=hosts), None)
+        _approve(e, ModelIn(name="Qwen", route="openrouter", model_id="v/q", credential_id=o2.id, hosts=hosts), None)
         assert e.approved_by == ""  # another account: it must be signed off again
-        first = ModelEntry(name="New", route="openrouter", model_id="q", credential_id=None, hosts=hosts, approved_by="admin", data_allowed=["source"])
-        _approve(first, ModelIn(name="New", route="openrouter", model_id="q", credential_id=o.id, hosts=hosts), None)
+        first = ModelEntry(name="New", route="openrouter", model_id="v/q", credential_id=None, hosts=hosts, approved_by="admin", data_allowed=["source"])
+        _approve(first, ModelIn(name="New", route="openrouter", model_id="v/q", credential_id=o.id, hosts=hosts), None)
         assert first.approved_by == "admin"  # its first credential only completes the setup
 
 

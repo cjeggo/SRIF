@@ -99,3 +99,4 @@ nav.sub { display: flex; gap: 4px; margin: 10px 0 14px; } /* sub-tabs inside a p
 .two { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .owners { display: grid; grid-template-columns: 2fr 2fr 1fr 1fr; gap: 12px; }
 @media (max-width: 800px) { .two, .owners { grid-template-columns: 1fr 1fr; } }
+.sec { margin: 14px 0 4px; font-size: 14px; }
