@@ -71,11 +71,11 @@ function Registries() {
                 <td className="small">{c.has_token ? `${c.username || "token"} / ••••` : <span className="muted">none</span>}</td>
                 <td><span className={`pill ${STATUS_PILL[c.status] || "stale"}`}>{c.status.replace("_", " ")}</span>
                   <br /><span className="small muted">{c.status_detail}{c.checked_at ? ` (${new Date(c.checked_at).toLocaleString()})` : ""}</span></td>
-                <td className="row">
+                <td className="nw"><div className="row" style={{ margin: 0 }}>
                   <button disabled={busy === c.id} onClick={() => run(c.id, () => api(`/admin/registries/${c.id}/check`, "POST"))}>{busy === c.id ? "Checking…" : "Check"}</button>
                   <button onClick={() => setForm({ id: c.id, name: c.name, kind: c.kind, url: c.url, product: c.product, purpose: c.purpose, username: c.username, token: "" })}>Edit</button>
                   <button onClick={() => confirm(`Delete ${c.name}?`) && run(c.id, () => api(`/admin/registries/${c.id}`, "DELETE"))}>Delete</button>
-                </td>
+                </div></td>
               </tr>
             ))}
           </tbody>
