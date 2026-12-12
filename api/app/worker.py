@@ -18,7 +18,7 @@ from urllib.parse import quote, urlparse
 
 import httpx
 
-from . import autosync, config
+from . import autosync, config, gateway, modelprep
 from .db import SessionLocal
 from . import compute, plan as planlib, prepare, scans
 from .models import Application, Assessment, EvidenceArtifact, ImageSubstitution, RegistryConnection, now
@@ -186,6 +186,89 @@ def wait_step(db, a: Assessment, ex: compute.Executor, env_id: str, step: str, e
     return st
 
 
+MAX_ATTEMPTS = 3  # the deterministic plan, then up to two revisions by the model
+
+
+def retryable(s: "Stop") -> bool:
+    """A failed build, start or setup can be fixed by a better plan. A timeout, a cancel, an allow-list refusal or a plan refused by the controller cannot."""
+    return s.status == "failed" and any(f"Executor step {x} failed" in str(s) for x in ("build", "deploy", "setup"))
+
+
+def run_sandbox(db, a: Assessment, ex: compute.Executor, p: dict, archive: str, regs: list, bases: list, creds: list, end: float, n: int, carry: dict) -> dict:
+    """One sandbox for one plan: build, start, set up, test. Evidence is collected and the sandbox destroyed whatever happens; later attempts keep their evidence under attempt<n>/."""
+    env_id = ""
+    pre = "" if n == 1 else f"attempt{n}/"
+    try:
+        env_id = ex.provision(p, f"assessment-{a.id}" + ("" if n == 1 else f"-attempt{n}"), regs, bases, creds)["id"]
+        log(db, a, f"Sandbox {env_id} provisioned on the executor.")
+        ex.upload(env_id, archive)
+        for name, step in (("building", "build"), ("deploying", "deploy"), ("deploying", "setup"), ("assessing", "test")):
+            if step == "setup" and not p["setup"]:
+                continue
+            if a.stage != name:
+                stage(db, a, name)
+            st = wait_step(db, a, ex, env_id, step, end)
+        return st
+    except compute.ProviderError as e:
+        raise Stop(str(e))
+    finally:
+        if env_id:
+            if a.stage != "collecting_evidence":
+                db.rollback()
+                stage(db, a, "collecting_evidence")
+            try:
+                wait_step(db, a, ex, env_id, "collect", time.time() + 180)
+            except (Stop, compute.ProviderError) as e:
+                log(db, a, f"Container logs not collected: {e}")
+            try:
+                arts = ex.artifacts(env_id)
+                carry["logs"] = arts.get("container-logs.txt", "") or arts.get("executor-log.txt", "")
+                for name, content in arts.items():
+                    keep(db, a, pre + name, content)
+                log(db, a, "Evidence stored in SRIF.")
+            except compute.ProviderError as e:
+                log(db, a, f"Evidence not retrieved: {e}")
+            try:
+                ex.destroy(env_id)
+                log(db, a, f"Sandbox {env_id} destroyed.")
+            except compute.ProviderError as e:
+                log(db, a, f"WARNING: sandbox {env_id} not confirmed destroyed ({e}). The executor removes it at its time limit or restart.")
+
+
+def revise(db, a: Assessment, entry, src: str, prev: dict, failure: str, logs: str, n: int) -> dict:
+    """Ask the model for a revised plan after a failed attempt. Returns a validated plan or stops the assessment as 'requires intervention'."""
+    ctx = modelprep.gather(src)
+    log(db, a, f"Sending {len(ctx['files'])} key files ({ctx['bytes']} characters; {ctx['redactions']} secret-looking values replaced; {len(ctx['skipped'])} files withheld) to {entry.name}.")
+    record = {"model": entry.name, "attempt": n, "files_sent": [f["path"] for f in ctx["files"]], "withheld": ctx["skipped"], "redactions": ctx["redactions"]}
+    try:
+        reply = modelprep.propose(db, entry, ctx, prev, failure, logs, a.id)
+        record["outcome"], record["cost_usd"] = reply["outcome"], reply["cost_usd"]
+        if reply["outcome"] != "ok":
+            raise Stop(f"{entry.name} did not return a plan ({reply['outcome']}). Recorded as insufficient evidence, not as safe.", "requires_intervention")
+        record["reply"] = reply["text"][:8000]
+        proposed = modelprep.parse_plan(reply["text"])
+    except gateway.GatewayError as e:
+        keep(db, a, f"model-plan-attempt{n}.json", json.dumps({**record, "error": str(e)}, indent=1))
+        raise Stop(f"The model could not prepare a plan: {e}", "requires_intervention")
+    except ValueError as e:
+        keep(db, a, f"model-plan-attempt{n}.json", json.dumps({**record, "error": str(e)}, indent=1))
+        raise Stop(f"The model's reply could not be used: {e}", "requires_intervention")
+    except Stop:
+        keep(db, a, f"model-plan-attempt{n}.json", json.dumps(record, indent=1))
+        raise
+    p, errs = planlib.validate(proposed)
+    df = (p.get("app", {}).get("build") or {}).get("dockerfile")
+    if not errs and df and not os.path.isfile(os.path.join(src, df)):
+        errs.append(f"app.build.dockerfile {df} does not exist in the repository")
+    keep(db, a, f"model-plan-attempt{n}.json", json.dumps({**record, "validated": p, "errors": errs}, indent=1))
+    if errs:
+        raise Stop("The model's plan was refused by the execution controller:\n- " + "\n- ".join(errs), "requires_intervention")
+    log(db, a, f"Plan revised by {entry.name} (cost ${reply['cost_usd']:.4f}).")
+    for u in p.get("unknowns", []):
+        log(db, a, f"Unknown: {u}")
+    return p
+
+
 def run_dynamic(db, a: Assessment):
     """Repository -> plan -> controlled build -> disposable deployment -> probe -> evidence -> sandbox destroyed (MVP Phase 2, slice 1).
 
@@ -201,7 +284,6 @@ def run_dynamic(db, a: Assessment):
         raise Stop(str(e), "requires_intervention")
     end = time.time() + int(a.config.get("max_minutes", 60)) * 60
     work = tempfile.mkdtemp(prefix="srif-dyn-")
-    env_id = ""
     try:
         stage(db, a, "preparing")
         src, sha = fetch_repo(db, a, work, base, token)
@@ -225,6 +307,8 @@ def run_dynamic(db, a: Assessment):
         archive = os.path.join(work, "src.tar.gz")
         with tarfile.open(archive, "w:gz") as t:
             t.add(src, arcname=".")
+        entry = gateway.entry_for(db, "srif_standard", "source")
+        attempts = MAX_ATTEMPTS if entry else 1
         regs = planlib.hosts([urlparse(base).hostname or ""] + planlib.hosts(config.get("dsari.registries"))[0]
                              + [urlparse(c.url).hostname or "" for c in conns if c.purpose in ("packages", "both")])[0]
         creds = [{"name": c.name, "kind": c.kind, "host": urlparse(c.url).hostname or "", "url": c.url, "purpose": c.purpose, "username": c.username, "token": config.decrypt(c.token)}
@@ -233,44 +317,25 @@ def run_dynamic(db, a: Assessment):
             log(db, a, "Registry credentials passed to this sandbox (build stages and image pulls only, never the running app): " + ", ".join(c["name"] for c in creds) + ".")
         log(db, a, "Build may reach (HTTPS, through the executor's proxy): " + ", ".join(regs))
         log(db, a, "Base images allowed: " + (", ".join(bases) or "none"))
-        try:
-            env_id = ex.provision(p, f"assessment-{a.id}", regs, bases, creds)["id"]
-            log(db, a, f"Sandbox {env_id} provisioned on the executor.")
-            ex.upload(env_id, archive)
-            for name, step in (("building", "build"), ("deploying", "deploy"), ("deploying", "setup"), ("assessing", "test")):
-                if step == "setup" and not p["setup"]:
-                    continue
-                if a.stage != name:
-                    stage(db, a, name)
-                st = wait_step(db, a, ex, env_id, step, end)
-            results = st["results"]
-            passed = sum(r["passed"] for r in results)
-            for r in results:
-                log(db, a, f"{'PASS' if r['passed'] else 'FAIL'} {r['name']}: {r['method']} {r['path']} -> {r['status']}")
-            a.summary = f"{passed} of {len(results)} probes passed"
-            log(db, a, f"{a.summary}.")
-        except compute.ProviderError as e:
-            raise Stop(str(e))
-        finally:
-            if env_id:
-                if a.stage != "collecting_evidence":
-                    db.rollback()
-                    stage(db, a, "collecting_evidence")
-                try:
-                    wait_step(db, a, ex, env_id, "collect", time.time() + 180)
-                except (Stop, compute.ProviderError) as e:
-                    log(db, a, f"Container logs not collected: {e}")
-                try:
-                    for name, content in ex.artifacts(env_id).items():
-                        keep(db, a, name, content)
-                    log(db, a, "Evidence stored in SRIF.")
-                except compute.ProviderError as e:
-                    log(db, a, f"Evidence not retrieved: {e}")
-                try:
-                    ex.destroy(env_id)
-                    log(db, a, f"Sandbox {env_id} destroyed.")
-                except compute.ProviderError as e:
-                    log(db, a, f"WARNING: sandbox {env_id} not confirmed destroyed ({e}). The executor removes it at its time limit or restart.")
+        carry = {"logs": ""}
+        for n in range(1, attempts + 1):
+            try:
+                st = run_sandbox(db, a, ex, p, archive, regs, bases, creds, end, n, carry)
+                break
+            except Stop as s:
+                db.refresh(a)
+                if n == attempts or a.cancel_requested or not retryable(s):
+                    if not entry and retryable(s):
+                        log(db, a, "No approved model is set for build plans (Admin > Models), so the plan was not revised.")
+                    raise
+                log(db, a, f"Attempt {n} failed. Asking {entry.name} to revise the plan (attempt {n + 1} of {attempts}).")
+                p = revise(db, a, entry, src, p, str(s), carry["logs"], n + 1)
+        results = st["results"]
+        passed = sum(r["passed"] for r in results)
+        for r in results:
+            log(db, a, f"{'PASS' if r['passed'] else 'FAIL'} {r['name']}: {r['method']} {r['path']} -> {r['status']}")
+        a.summary = f"{passed} of {len(results)} probes passed"
+        log(db, a, f"{a.summary}.")
         a.status, a.finished_at = "completed", now()
         db.commit()
     finally:
