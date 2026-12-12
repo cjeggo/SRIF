@@ -296,3 +296,43 @@ class ImageSubstitution(Base):
     note: Mapped[str] = mapped_column(Text, default="")
     created_by: Mapped[str] = mapped_column(String(64), default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class ModelEntry(Base):
+    """An AI model SRIF may call (Admin > Models). The key is encrypted like other secrets and never returned. Only an approved, unexpired entry can be used (Decision 33)."""
+
+    __tablename__ = "model_entries"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(60), unique=True)
+    route: Mapped[str] = mapped_column(String(12))  # anthropic | openrouter | local
+    model_id: Mapped[str] = mapped_column(String(120))
+    endpoint: Mapped[str] = mapped_column(String(300), default="")
+    api_key: Mapped[str] = mapped_column(Text, default="")  # Fernet-encrypted
+    hosts: Mapped[list] = mapped_column(JSON, default=list)  # OpenRouter: [{"slug": "mistral/nvfp4/eu", "region": "EU"}] - the only hosts a request may use
+    price_in: Mapped[float] = mapped_column(Float, default=0)  # per million tokens
+    price_out: Mapped[float] = mapped_column(Float, default=0)
+    approved_by: Mapped[str] = mapped_column(String(64), default="")
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    approval_note: Mapped[str] = mapped_column(String(300), default="")  # who signed it off, and on what conditions
+    data_allowed: Mapped[list] = mapped_column(JSON, default=list)  # source | findings
+    review_expires: Mapped[date | None] = mapped_column(Date, nullable=True)
+    created_by: Mapped[str] = mapped_column(String(64), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class ModelCall(Base):
+    """One model call, for audit and budgets. No prompt or reply text: only what is needed to account for it."""
+
+    __tablename__ = "model_calls"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    entry_id: Mapped[int | None] = mapped_column(ForeignKey("model_entries.id", ondelete="SET NULL"), nullable=True)
+    model: Mapped[str] = mapped_column(String(120), default="")
+    purpose: Mapped[str] = mapped_column(String(40), default="")
+    assessment_id: Mapped[int | None] = mapped_column(nullable=True)
+    host: Mapped[str] = mapped_column(String(120), default="")
+    tokens_in: Mapped[int] = mapped_column(default=0)
+    tokens_out: Mapped[int] = mapped_column(default=0)
+    cost_usd: Mapped[float] = mapped_column(Float, default=0)
+    outcome: Mapped[str] = mapped_column(String(20), default="ok")  # ok | refused | error
+    note: Mapped[str] = mapped_column(String(300), default="")

@@ -46,6 +46,10 @@ REGISTRY = {
                                    "or one image such as docker.io/bitnami/kafka. Private registries need credentials, which are not supported yet."),
     "dsari.allow_notes": dict(group="Registry allow-lists", label="Descriptions of allow-list entries", secret=False, default="",
                               hint="What each allow-list entry is, shown next to it in Admin > Registries. Kept as JSON: {\"entry\": \"description\"}."),
+    "models.uses": dict(group="Models", label="Which model does what", secret=False, default="", hint="JSON of task to model entry id. Set in Admin > Models."),
+    "models.budget_usd": dict(group="Models", label="Model budget per assessment (USD)", secret=False, default="5", number=True,
+                              hint="SRIF refuses further model calls for an assessment once its recorded cost reaches this."),
+    "models.budget_tokens": dict(group="Models", label="Model budget per assessment (tokens)", secret=False, default="400000", number=True),
     "strix.llm_api_key": dict(group="Strix", label="LLM API key", secret=True, required=True, hint="Not used yet: the assessment runner is a stub."),
     "strix.llm_model": dict(group="Strix", label="LLM model", secret=False),
     "strix.max_concurrent": dict(group="Strix", label="Max concurrent assessments", secret=False, default="1", number=True),
@@ -85,6 +89,12 @@ def validate(key: str, value: str) -> str | None:
             return "must be JSON"
         ok = isinstance(d, dict) and len(d) <= 200 and all(isinstance(k, str) and isinstance(v, str) and len(v) <= 200 for k, v in d.items())
         return None if ok else "must be an object of entry to description (200 characters each)"
+    if key == "models.uses":
+        import json
+        try:
+            return None if isinstance(json.loads(value or "{}"), dict) else "must be a JSON object"
+        except ValueError:
+            return "must be JSON"
     if key == "sync.enabled":
         return None if value.lower() in ("on", "off") else "must be on or off"
     if key == "sync.start_hour_utc" and value.replace(".", "", 1).isdigit() and not 1 <= float(value) <= 23:

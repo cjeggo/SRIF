@@ -45,6 +45,15 @@ Values live only in `.env` files (mode 600, never committed, never rsynced) and 
 | SSH key | Admin Mac `~/.ssh/srif_vm`; public half in `authorized_keys` on both VMs | `ssh-keygen -t ed25519 -C srif-claude -f ~/.ssh/srif_vm -N ""`, then `ssh-copy-id -i ~/.ssh/srif_vm.pub srif@<vm-ip>` for each VM. Passphrase-less so deploys run unattended |
 | GitLab token | Admin > Settings only | Fine-grained, read-only, created in GitLab |
 
+### Model API keys (Admin > Models)
+
+| Key | Who creates it | Notes |
+|---|---|---|
+| **Claude API key** (SRIF's own steps) | Whoever administers the company's Anthropic Console organisation | Must be an API key from a Console organisation under commercial terms; an Enterprise seat alone does not give an API key. Ask the account team about zero data retention for that organisation. Entry: route *Claude API*, model `claude-sonnet-5-5` |
+| **OpenRouter API key** (Strix and vulnerability work) | Whoever owns the company OpenRouter account | Set a spend limit on the key. In the account's privacy settings choose **ZDR only**, otherwise OpenRouter may still use its "Safety Retention" endpoints (CTO and CISO sign-off is conditional on zero data retention). One entry per model; list the hosting providers allowed for it (slug and EU or US), for example `mistral/nvfp4/eu` |
+
+SRIF adds zero data retention, no data collection and the allowed-hosts list to every OpenRouter request itself, and passes the same block to Strix as `LLM_EXTRA_BODY`. An entry must be approved (who signed it off, which data it may receive) before anything can use it; changing its model or hosts cancels the approval.
+
 ### GitLab tokens (four kinds)
 
 SRIF needs these from GitLab. Create each as described; all are read-only. Tokens go into SRIF's Admin screens (stored encrypted), never into `.env`, the repository or chat.

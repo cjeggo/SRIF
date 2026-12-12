@@ -1,0 +1,176 @@
+import { useEffect, useState } from "react";
+import { api } from "./api";
+
+type Host = { slug: string; region: string };
+type Entry = {
+  id: number; name: string; route: string; model_id: string; endpoint: string; has_key: boolean; hosts: Host[]; price_in: number; price_out: number;
+  status: string; approved_by: string; approved_at: string | null; approval_note: string; data_allowed: string[]; review_expires: string | null; strix_extra_body: string;
+};
+type Call = { at: string; entry: string; purpose: string; host: string; tokens: number; cost_usd: number; assessment_id: number | null; outcome: string; note: string };
+type Data = { entries: Entry[]; tasks: Record<string, string>; uses: Record<string, number>; budget: { usd: string; tokens: string }; calls: Call[] };
+type Form = { id?: number; name: string; route: string; model_id: string; endpoint: string; api_key: string; hosts: Host[]; price_in: number; price_out: number;
+  data_allowed: string[]; approve: boolean; approval_note: string };
+
+const BLANK: Form = { name: "", route: "openrouter", model_id: "", endpoint: "", api_key: "", hosts: [{ slug: "", region: "EU" }], price_in: 0, price_out: 0, data_allowed: [], approve: false, approval_note: "" };
+const ROUTES: Record<string, string> = { anthropic: "Claude API (company licence)", openrouter: "OpenRouter (ZDR, EU or US hosts only)", local: "Local inference" };
+const PILL: Record<string, string> = { approved: "lvl-Low", "not approved": "stale", "review expired": "lvl-High" };
+
+/** Admin > Models: which AI models SRIF may call, the conditions enforced on each, which one does what, and the call log (Decision 33). */
+export default function Models() {
+  const [d, setD] = useState<Data | null>(null);
+  const [form, setForm] = useState<Form | null>(null);
+  const [err, setErr] = useState("");
+  const [msg, setMsg] = useState<Record<number, string>>({});
+  const [uses, setUses] = useState<Record<string, number | null>>({});
+  const [budget, setBudget] = useState({ usd: "", tokens: "" });
+  const [saved, setSaved] = useState("");
+  const load = () => api<Data>("/admin/models").then((x) => { setD(x); setUses(x.uses); setBudget(x.budget); });
+  useEffect(() => { load(); }, []);
+
+  const save = async (e: React.FormEvent) => {
+    e.preventDefault(); setErr("");
+    try {
+      await api(form!.id ? `/admin/models/${form!.id}` : "/admin/models", form!.id ? "PUT" : "POST", form);
+      setForm(null); load();
+    } catch (x) { setErr((x as Error).message); }
+  };
+  const revoke = async (en: Entry) => {
+    try { await api(`/admin/models/${en.id}`, "PUT", { ...toForm(en), revoke: true }); load(); } catch (x) { setErr((x as Error).message); }
+  };
+  const test = async (en: Entry) => {
+    setMsg((m) => ({ ...m, [en.id]: "Testing…" }));
+    try {
+      const r = await api<{ ok: boolean; detail: string; reply?: string }>(`/admin/models/${en.id}/test`, "POST");
+      setMsg((m) => ({ ...m, [en.id]: (r.ok ? "OK: " : "Failed: ") + r.detail }));
+      load();
+    } catch (x) { setMsg((m) => ({ ...m, [en.id]: (x as Error).message })); }
+  };
+  const saveUses = async () => {
+    setErr(""); setSaved("");
+    try {
+      await api("/admin/models-uses", "PUT", { uses, budget_usd: Number(budget.usd), budget_tokens: Number(budget.tokens) });
+      setSaved("Saved"); load();
+    } catch (x) { setErr((x as Error).message); }
+  };
+
+  if (!d) return <p className="muted">Loading…</p>;
+  const approved = d.entries.filter((e) => e.status === "approved");
+  const set = (k: keyof Form) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => setForm({ ...form!, [k]: e.target.value });
+  const preview = form && form.route === "openrouter"
+    ? JSON.stringify({ provider: { only: form.hosts.map((h) => h.slug).filter(Boolean), zdr: true, data_collection: "deny", allow_fallbacks: false } }) : "";
+
+  return (
+    <>
+      <h2>Models</h2>
+      <p className="muted small">The AI models SRIF may call. Nothing is sent to a model unless its entry is approved. Claude (company licence) is for SRIF's own steps; OpenRouter is for Strix and vulnerability work and
+        is limited to the hosting providers listed on the entry, always with zero data retention and no data collection, in the EU or US only (sign-off: CTO and CISO). API keys are encrypted and never shown again.</p>
+      {err && <p className="error">{err}</p>}
+
+      <div className="card">
+        <div className="row"><h3>Entries</h3>{!form && <button className="primary" onClick={() => setForm({ ...BLANK, hosts: [{ slug: "", region: "EU" }] })}>Add model</button>}</div>
+        <table>
+          <thead><tr><th>Name</th><th>Route</th><th>Model</th><th>Allowed hosts</th><th>Key</th><th>Status</th><th /></tr></thead>
+          <tbody>
+            {d.entries.map((en) => (
+              <tr key={en.id}>
+                <td><b>{en.name}</b></td><td className="small">{ROUTES[en.route] ?? en.route}</td><td className="small"><code>{en.model_id}</code></td>
+                <td className="small">{en.hosts.length ? en.hosts.map((h) => <div key={h.slug}><code>{h.slug}</code> <span className="pill stale">{h.region}</span></div>) : <span className="muted">n/a</span>}</td>
+                <td>{en.has_key ? "set" : <span className="muted">none</span>}</td>
+                <td><span className={`pill ${PILL[en.status] ?? "stale"}`}>{en.status}</span>
+                  {en.approved_by && <div className="small muted">{en.approved_by}, {en.approval_note}{en.review_expires ? `; review by ${new Date(en.review_expires).toLocaleDateString()}` : ""}</div>}
+                  {msg[en.id] && <div className="small">{msg[en.id]}</div>}</td>
+                <td className="nw"><div className="row" style={{ margin: 0 }}>
+                  <button disabled={en.status !== "approved"} title={en.status === "approved" ? "Send one harmless request" : "Approve the entry first"} onClick={() => test(en)}>Test</button>
+                  <button onClick={() => setForm(toForm(en))}>Edit</button>
+                  {en.status !== "not approved" && <button onClick={() => confirm(`Revoke approval of ${en.name}? It will stop being usable.`) && revoke(en)}>Revoke</button>}
+                  <button onClick={() => confirm(`Delete ${en.name}?`) && api(`/admin/models/${en.id}`, "DELETE").then(load).catch((x) => setErr((x as Error).message))}>Delete</button>
+                </div></td>
+              </tr>
+            ))}
+            {d.entries.length === 0 && <tr><td colSpan={7} className="muted small">No models yet.</td></tr>}
+          </tbody>
+        </table>
+
+        {form && (
+          <form className="grid" onSubmit={save} style={{ marginTop: 12 }}>
+            <h3 className="wide">{form.id ? "Edit model" : "Add model"}</h3>
+            <label>Name<input value={form.name} onChange={set("name")} required maxLength={60} placeholder="e.g. Claude Sonnet (company)" /></label>
+            <label>Route<select value={form.route} onChange={(e) => setForm({ ...form, route: e.target.value, hosts: e.target.value === "openrouter" ? (form.hosts.length ? form.hosts : [{ slug: "", region: "EU" }]) : [] })}>
+              {Object.entries(ROUTES).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
+            <label>Model id<input value={form.model_id} onChange={set("model_id")} required placeholder={form.route === "anthropic" ? "claude-sonnet-5-5" : "as the provider names it"} /></label>
+            <label>API key<input type="password" value={form.api_key} onChange={set("api_key")} autoComplete="new-password" placeholder={form.id ? "leave empty to keep the stored key" : form.route === "local" ? "optional" : "required"} /></label>
+            <label>Endpoint (optional)<input value={form.endpoint} onChange={set("endpoint")} placeholder={form.route === "local" ? "http://host:port/v1" : "the provider's standard address"} /></label>
+            <label>Price per million tokens, in / out (USD)
+              <span className="row" style={{ margin: 0 }}><input type="number" step="any" min="0" value={form.price_in} onChange={(e) => setForm({ ...form, price_in: Number(e.target.value) })} style={{ minWidth: 80 }} />
+                <input type="number" step="any" min="0" value={form.price_out} onChange={(e) => setForm({ ...form, price_out: Number(e.target.value) })} style={{ minWidth: 80 }} /></span></label>
+            {form.route === "openrouter" && (
+              <div className="wide">
+                <b className="small">Allowed hosting providers</b> <span className="muted small">the only hosts a request may use; the slug as OpenRouter names it, with its region (EU or US only)</span>
+                {form.hosts.map((h, i) => (
+                  <div className="row" key={i} style={{ margin: "4px 0" }}>
+                    <input className="grow" placeholder="e.g. mistral/nvfp4/eu" value={h.slug} onChange={(e) => setForm({ ...form, hosts: form.hosts.map((x, j) => (j === i ? { ...x, slug: e.target.value } : x)) })} />
+                    <select value={h.region} onChange={(e) => setForm({ ...form, hosts: form.hosts.map((x, j) => (j === i ? { ...x, region: e.target.value } : x)) })}><option>EU</option><option>US</option></select>
+                    <button type="button" onClick={() => setForm({ ...form, hosts: form.hosts.filter((_, j) => j !== i) })}>Remove</button>
+                  </div>
+                ))}
+                <button type="button" onClick={() => setForm({ ...form, hosts: [...form.hosts, { slug: "", region: "EU" }] })}>Add host</button>
+                <p className="small muted">Strix is started with <code>LLM_EXTRA_BODY</code> = <code>{preview}</code> (SRIF adds zero data retention and no data collection itself).</p>
+              </div>
+            )}
+            <div className="wide">
+              <b className="small">Data this model may receive</b>{" "}
+              {[["source", "Source code"], ["findings", "Vulnerability findings and evidence"]].map(([k, l]) => (
+                <label key={k} className="inline"><input type="checkbox" checked={form.data_allowed.includes(k)} onChange={(e) => setForm({ ...form, data_allowed: e.target.checked ? [...form.data_allowed, k] : form.data_allowed.filter((x) => x !== k) })} /> {l}</label>
+              ))}
+            </div>
+            <div className="wide row">
+              <label className="inline"><input type="checkbox" checked={form.approve} onChange={(e) => setForm({ ...form, approve: e.target.checked })} /> Approve this entry (valid for a year)</label>
+              {form.approve && <input className="grow" placeholder="Who signed it off and on what conditions, e.g. CTO and CISO: ZDR only, EU or US" value={form.approval_note} onChange={set("approval_note")} maxLength={300} />}
+            </div>
+            <p className="small muted wide">Changing the model or its hosts cancels an existing approval: it has to be signed off again.</p>
+            <div className="wide row"><button className="primary">Save</button><button type="button" onClick={() => setForm(null)}>Cancel</button></div>
+          </form>
+        )}
+      </div>
+
+      <div className="card">
+        <h3>What each model does</h3>
+        <table>
+          <thead><tr><th>Task</th><th>Model</th></tr></thead>
+          <tbody>
+            {Object.entries(d.tasks).map(([task, label]) => (
+              <tr key={task}><td>{label}</td><td>
+                <select value={uses[task] ?? ""} onChange={(e) => setUses({ ...uses, [task]: e.target.value ? Number(e.target.value) : null })}>
+                  <option value="">Not set</option>{approved.map((en) => <option key={en.id} value={en.id}>{en.name}</option>)}
+                </select></td></tr>
+            ))}
+          </tbody>
+        </table>
+        <div className="row">
+          <label className="inline">Budget per assessment: $<input type="number" step="any" min="0" value={budget.usd} onChange={(e) => setBudget({ ...budget, usd: e.target.value })} style={{ minWidth: 80, width: 90 }} /></label>
+          <label className="inline"><input type="number" step="any" min="0" value={budget.tokens} onChange={(e) => setBudget({ ...budget, tokens: e.target.value })} style={{ minWidth: 100, width: 110 }} /> tokens</label>
+          <button className="primary" onClick={saveUses}>Save</button>{saved && <span className="muted small">{saved}</span>}
+        </div>
+      </div>
+
+      <div className="card">
+        <h3>Recent calls</h3>
+        <p className="muted small">What was called, by whom and what it cost. Prompts and replies are not kept here.</p>
+        <table>
+          <thead><tr><th>When</th><th>Model</th><th>Purpose</th><th>Host</th><th>Tokens</th><th>Cost</th><th>Result</th></tr></thead>
+          <tbody>
+            {d.calls.map((c, i) => (
+              <tr key={i}><td className="small nw">{new Date(c.at).toLocaleString()}</td><td>{c.entry}</td><td className="small">{c.purpose}{c.assessment_id ? ` #${c.assessment_id}` : ""}</td>
+                <td className="small">{c.host}</td><td className="small">{c.tokens}</td><td className="small">${c.cost_usd.toFixed(4)}</td>
+                <td className="small"><span className={`pill ${c.outcome === "ok" ? "lvl-Low" : "lvl-High"}`}>{c.outcome}</span>{c.note && <div className="muted">{c.note}</div>}</td></tr>
+            ))}
+            {d.calls.length === 0 && <tr><td colSpan={7} className="muted small">No calls yet.</td></tr>}
+          </tbody>
+        </table>
+      </div>
+    </>
+  );
+}
+
+const toForm = (e: Entry): Form => ({ id: e.id, name: e.name, route: e.route, model_id: e.model_id, endpoint: e.endpoint, api_key: "", hosts: e.hosts.length ? e.hosts : e.route === "openrouter" ? [{ slug: "", region: "EU" }] : [],
+  price_in: e.price_in, price_out: e.price_out, data_allowed: e.data_allowed, approve: false, approval_note: e.approval_note });

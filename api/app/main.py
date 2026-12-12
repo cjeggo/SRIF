@@ -6,7 +6,7 @@ from pydantic import BaseModel
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from . import cve, gitlab, routes_admin, routes_dashboard, routes_flow, routes_graph, routes_risk
+from . import cve, gitlab, routes_admin, routes_models, routes_dashboard, routes_flow, routes_graph, routes_risk
 from .auth import ACCEPTERS, COOKIE, SECURITY, WRITERS, audit, check_pw, current_user, hash_pw, make_token, require
 from .db import Base, SessionLocal, engine, get_db, migrate
 from .models import Application, AuditEvent, Environment, Observation, Repository, User, now
@@ -28,6 +28,7 @@ async def lifespan(_):
 app = FastAPI(lifespan=lifespan, root_path="/api")
 app.include_router(routes_risk.router)
 app.include_router(routes_admin.router)
+app.include_router(routes_models.router)
 app.include_router(routes_flow.router)
 app.include_router(routes_graph.router)
 app.include_router(routes_dashboard.router)

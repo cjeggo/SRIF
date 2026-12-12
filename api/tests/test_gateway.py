@@ -1,0 +1,66 @@
+import json
+from datetime import date, timedelta
+
+from app import gateway
+from app.models import ModelEntry
+
+OR_HOSTS = [{"slug": "mistral/nvfp4/eu", "region": "EU"}]
+
+
+def entry(**kw):
+    base = dict(id=1, name="x", route="openrouter", model_id="vendor/model", endpoint="", api_key="", hosts=OR_HOSTS, price_in=1.0, price_out=2.0, approved_by="admin", data_allowed=["source"], review_expires=None)
+    return ModelEntry(**{**base, **kw})
+
+
+def test_validation():
+    ok = gateway.validate("openrouter", "m", "", OR_HOSTS, ["source"])
+    assert ok == []
+    assert any("at least one" in e for e in gateway.validate("openrouter", "m", "", [], []))
+    assert any("EU or US" in e for e in gateway.validate("openrouter", "m", "", [{"slug": "a/b", "region": "CN"}], []))
+    assert any("says EU" in e for e in gateway.validate("openrouter", "m", "", [{"slug": "mistral/nvfp4/eu", "region": "US"}], []))
+    assert any("not a provider slug" in e for e in gateway.validate("openrouter", "m", "", [{"slug": "Bad Slug!", "region": "EU"}], []))
+    assert any("OpenRouter only" in e for e in gateway.validate("anthropic", "m", "", OR_HOSTS, []))
+    assert any("https" in e for e in gateway.validate("anthropic", "m", "http://x", [], []))
+    assert gateway.validate("local", "m", "http://10.0.0.5:8000/v1", [], []) == []
+
+
+def test_status_and_usable():
+    assert gateway.status(entry(approved_by="")) == "not approved"
+    assert gateway.status(entry(review_expires=date.today() - timedelta(days=1))) == "review expired"
+    assert gateway.status(entry(review_expires=date.today() + timedelta(days=1))) == "approved"
+    try:
+        gateway.require_usable(entry(approved_by=""))
+        assert False
+    except gateway.GatewayError as e:
+        assert "only approved entries" in str(e)
+
+
+def test_openrouter_request_always_carries_the_conditions():
+    e = entry()
+    _, _, body = gateway.build_request(e, "sys", "hi", 50)
+    assert body["provider"] == {"only": ["mistral/nvfp4/eu"], "zdr": True, "data_collection": "deny", "allow_fallbacks": False}
+    assert body["messages"][0] == {"role": "system", "content": "sys"} and body["max_tokens"] == 50
+
+
+def test_strix_env_and_anthropic_request(monkeypatch=None):
+    e = entry()
+    gateway.key_of = lambda _e: "sk-test"  # no database in this test
+    env = gateway.strix_env(e)
+    assert env["STRIX_LLM"] == "openrouter/vendor/model" and env["LLM_API_KEY"] == "sk-test"
+    assert json.loads(env["LLM_EXTRA_BODY"])["provider"]["only"] == ["mistral/nvfp4/eu"] and json.loads(env["LLM_EXTRA_BODY"])["provider"]["zdr"] is True
+    a = entry(route="anthropic", model_id="claude-sonnet-5-5", hosts=[])
+    url, headers, body = gateway.build_request(a, "", "hi", 10)
+    assert url.endswith("/v1/messages") and headers["x-api-key"] == "sk-test" and "system" not in body and "provider" not in body
+
+
+def test_parse_and_host_match():
+    e = entry()
+    out = gateway.parse(e, {"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 5, "completion_tokens": 1}, "provider": "Mistral"})
+    assert out == {"text": "ok", "tokens_in": 5, "tokens_out": 1, "host": "Mistral", "refused": False}
+    assert gateway.host_matches(e, "Mistral") and not gateway.host_matches(e, "SomeoneElse")
+    a = gateway.parse(entry(route="anthropic"), {"content": [{"type": "text", "text": "ok"}], "usage": {"input_tokens": 3, "output_tokens": 1}, "stop_reason": "refusal"})
+    assert a["refused"] and a["tokens_in"] == 3
+
+
+if __name__ == "__main__":
+    test_validation(); test_status_and_usable(); test_openrouter_request_always_carries_the_conditions(); test_strix_env_and_anthropic_request(); test_parse_and_host_match(); print("ok")

@@ -1,21 +1,24 @@
 import { useEffect, useState } from "react";
+import Models from "./Models";
 import { api, AuditRow, RegistryConnection, SettingRow, Substitution, UserRow } from "./api";
 
 const ROLES = ["admin", "security", "cto_ciso", "product_owner", "eng_manager"];
 
 const ALLOW_LISTS = "Registry allow-lists";
-type Tab = "users" | "registries" | "audit";
+const MODELS = "Models";
+type Tab = "users" | "registries" | "models" | "audit";
 
 export default function Admin({ meName }: { meName: string }) {
   const [tab, setTab] = useState<Tab>("users");
   return (
     <>
       <nav className="sub">
-        {([["users", "Users and settings"], ["registries", "Registries"], ["audit", "Audit"]] as [Tab, string][]).map(([t, l]) =>
+        {([["users", "Users and settings"], ["registries", "Registries"], ["models", "Models"], ["audit", "Audit"]] as [Tab, string][]).map(([t, l]) =>
           <button key={t} className={tab === t ? "active" : ""} onClick={() => setTab(t)}>{l}</button>)}
       </nav>
-      {tab === "users" && <><Users meName={meName} /><Settings hide={[ALLOW_LISTS]} /></>}
+      {tab === "users" && <><Users meName={meName} /><Settings hide={[ALLOW_LISTS, MODELS]} /></>}
       {tab === "registries" && <Registries />}
+      {tab === "models" && <Models />}
       {tab === "audit" && <Audit />}
     </>
   );
