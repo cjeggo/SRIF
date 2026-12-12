@@ -42,6 +42,7 @@ function Dynamic({ me }: { me: Me }) {
   const [repos, setRepos] = useState<string[]>([]);
   const [repo, setRepo] = useState("");
   const [err, setErr] = useState("");
+  const [tryAnyway, setTryAnyway] = useState(false);
 
   // ponytail: filtered client-side from the shared 200-row list; add a kind filter to /assessments if runs outgrow it
   const load = () => api<Assessment[]>("/assessments").then((r) => setRows(r.filter((a) => a.kind === "dynamic")));
@@ -57,7 +58,7 @@ function Dynamic({ me }: { me: Me }) {
   const run = async (e: React.FormEvent) => {
     e.preventDefault(); setErr("");
     try {
-      const a = await api<Assessment>(`/applications/${appId}/assessments`, "POST", { kind: "dynamic", target: repo });
+      const a = await api<Assessment>(`/applications/${appId}/assessments`, "POST", { kind: "dynamic", target: repo, try_anyway: tryAnyway });
       await load(); setOpen(await api<Assessment>(`/assessments/${a.id}`));
     } catch (x) { setErr((x as Error).message); }
   };
@@ -67,13 +68,14 @@ function Dynamic({ me }: { me: Me }) {
   return (
     <>
       <p className="small">Builds a repository on the separate execution VM, starts it with its supporting services on a network with no way out, probes it, keeps the evidence here and destroys the sandbox.
-        Touches no live system. The plan comes from the repository's <code>.srif/plan.json</code> or its Dockerfile; no AI model is used yet. Builds reach only GitLab and the registries allowed in Admin, over HTTPS through the executor's proxy; every host they try is kept as evidence (egress.json).</p>
+        Touches no live system. The plan comes from the repository's <code>.srif/plan.json</code> or its Dockerfile. When models are set up under Models in Admin, one first analyses the repository (what it needs, whether it can start alone) and prepares the plan, and revises it if a start fails; without one SRIF uses its own plan. Builds reach only GitLab and the registries allowed in Admin, over HTTPS through the executor's proxy; every host they try is kept as evidence (egress.json).</p>
       <form className="card row" onSubmit={run}>
         <ProductApp apps={apps} product={prod} appId={appId} onChange={(p, a) => { setProd(p); setAppId(a); }} />
         <select value={repo} onChange={(e) => setRepo(e.target.value)} required disabled={!appId}>
           <option value="">{appId ? "Repository…" : "Pick an application first"}</option>
           {repos.map((r) => <option key={r} value={r}>{r}</option>)}
         </select>
+        <label className="inline" title="Before building, a model analyses the repository. If it is confident the service cannot start on its own (it needs sibling services, for example), the run stops with the reason. Tick this to build it anyway."><input type="checkbox" checked={tryAnyway} onChange={(e) => setTryAnyway(e.target.checked)} /> Try anyway</label>
         {me.can_cve && <button className="primary" disabled={!appId || !repo}>Run</button>}
       </form>
       {err && <p className="error">{err}</p>}

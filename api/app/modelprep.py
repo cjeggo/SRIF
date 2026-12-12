@@ -99,21 +99,31 @@ Rules:
 """
 
 
-def build_messages(ctx: dict, prev_plan: dict | None, failure: str, logs: str) -> tuple[str, str]:
-    system = SYSTEM.replace("{images}", ", ".join(planlib.DEFAULT_ALLOWED_IMAGES))
+def _files_part(ctx: dict) -> list[str]:
     parts = ["## Files in the repository (first %d)\n%s" % (len(ctx["tree"]), "\n".join(ctx["tree"]))]
     for f in ctx["files"]:
         parts.append(f"## {f['path']}\n{f['text']}")
+    return parts
+
+
+def build_messages(ctx: dict, prev_plan: dict | None, failure: str, logs: str, analysis: dict | None = None, siblings: list | None = None) -> tuple[str, str]:
+    """The plan request. First plan (no failure yet): prev_plan is only a starting point SRIF worked out without a model. Revision: it is what was tried."""
+    system = SYSTEM.replace("{images}", ", ".join(planlib.DEFAULT_ALLOWED_IMAGES))
+    parts = _files_part(ctx)
+    if siblings:
+        parts.append("## Other repositories in the same application (names only)\n" + "\n".join(siblings))
+    if analysis:
+        parts.append("## Analysis made before building\n" + json.dumps(analysis, indent=1)[:4000])
     if prev_plan is not None:
-        parts.append("## Previous plan\n" + json.dumps(prev_plan, indent=1)[:8000])
+        parts.append(("## Previous plan\n" if failure else "## Starting point worked out without a model (may be wrong or incomplete)\n") + json.dumps(prev_plan, indent=1)[:8000])
     if failure:
         parts.append("## How it failed\n" + failure[-MAX_LOG:])
     if logs:
         parts.append("## Application and build log (end)\n" + logs[-MAX_LOG:])
-    return system, "\n\n".join(parts) + "\n\nReturn the revised plan as one JSON object."
+    return system, "\n\n".join(parts) + ("\n\nReturn the revised plan as one JSON object." if failure else "\n\nReturn the plan as one JSON object.")
 
 
-def parse_plan(text: str) -> dict:
+def parse_json(text: str) -> dict:
     """The JSON object in a model's reply (it may wrap it in a code fence or add a sentence)."""
     a, b = text.find("{"), text.rfind("}")
     if a < 0 or b <= a:
@@ -127,7 +137,61 @@ def parse_plan(text: str) -> dict:
     return plan
 
 
-def propose(db, entry, ctx: dict, prev_plan: dict | None, failure: str, logs: str, assessment_id: int) -> dict:
+def propose(db, entry, ctx: dict, prev_plan: dict | None, failure: str, logs: str, assessment_id: int, analysis: dict | None = None, siblings: list | None = None) -> dict:
     """One model call. Returns the gateway answer (text, cost, outcome). A refusal or empty answer comes back with outcome 'refused': it is never read as a plan."""
-    system, user = build_messages(ctx, prev_plan, failure, logs)
+    system, user = build_messages(ctx, prev_plan, failure, logs, analysis, siblings)
     return gateway.complete(db, entry, system, user, "plan", assessment_id, 4000)
+
+
+# ---- analysis before building: can this repository start on its own, and what does it need? ----
+ANALYSE_SYSTEM = """You assess a software repository BEFORE anyone tries to build it, to say what it needs in order to run in a disposable test environment.
+You are given its key files (secret values already removed) and the names of the other repositories in the same application.
+Reply with ONE JSON object only, no prose, exactly this shape:
+{"summary": "one or two sentences: what this service is",
+ "language": "java", "build_tool": "gradle", "port": 8080,
+ "needs": {"infrastructure": ["postgres"], "sibling_services": ["names from the repository list that this service needs running"], "external": ["other systems it calls that are not in the repository list"]},
+ "startable_alone": true or false,
+ "confidence": "high" or "medium" or "low",
+ "reasons": ["short sentences: why it can or cannot start on its own"]}
+Rules:
+- "infrastructure" means things a container can provide: databases, message brokers (kafka, pulsar, rabbitmq), caches, identity providers (keycloak).
+- Only name a sibling if the files show this service calls or depends on it at start-up. Use the names exactly as listed.
+- "startable_alone" is true only if the service can start and answer its health endpoint with just infrastructure and made-up configuration.
+What SRIF provides, so none of these is a reason for "startable_alone": false:
+- Infrastructure: {images} are started next to the service with made-up credentials, and a start command can be given.
+- Credentials for private GitLab package and image registries are supplied to the build, so a private dependency is not a blocker.
+- Anything the service calls only while handling a request, not while starting, does not stop it starting: say so in "reasons" and keep startable_alone true.
+What does make it false: it needs another service of this application running at start-up (a sibling), or an external system at start-up that is not infrastructure of the kinds above.
+- If you cannot tell, say so: confidence "low", never guess.
+"""
+
+
+def analyse_messages(ctx: dict, siblings: list, starting_point: dict | None) -> tuple[str, str]:
+    parts = _files_part(ctx)
+    parts.append("## Other repositories in the same application\n" + ("\n".join(siblings) if siblings else "(none)"))
+    if starting_point:
+        parts.append("## What SRIF's own preparer found without a model\n" + json.dumps({k: starting_point.get(k) for k in ("app", "unknowns")}, indent=1)[:3000])
+    return ANALYSE_SYSTEM.replace("{images}", ", ".join(planlib.DEFAULT_ALLOWED_IMAGES)), "\n\n".join(parts) + "\n\nReturn the analysis as one JSON object."
+
+
+def clean_analysis(raw: dict, siblings: list) -> dict:
+    """The analysis as SRIF will use it: only known fields, bounded, siblings limited to repositories that really exist in the application."""
+    def strs(v, n=12, w=200):
+        return [str(x)[:w] for x in v][:n] if isinstance(v, list) else []
+    needs = raw.get("needs") if isinstance(raw.get("needs"), dict) else {}
+    named = strs(needs.get("sibling_services"))
+    known = [s for s in named if s in siblings]
+    return {"summary": str(raw.get("summary", ""))[:400], "language": str(raw.get("language", ""))[:30], "build_tool": str(raw.get("build_tool", ""))[:30],
+            "port": raw.get("port") if isinstance(raw.get("port"), int) else None,
+            "needs": {"infrastructure": strs(needs.get("infrastructure")), "sibling_services": known,
+                      "external": strs(needs.get("external")) + [f"{s} (not a repository of this application)" for s in named if s not in siblings]},
+            "startable_alone": raw.get("startable_alone") is True,
+            "confidence": raw.get("confidence") if raw.get("confidence") in ("high", "medium", "low") else "low", "reasons": strs(raw.get("reasons"))}
+
+
+def analyse(db, entry, ctx: dict, siblings: list, starting_point: dict | None, assessment_id: int) -> dict:
+    system, user = analyse_messages(ctx, siblings, starting_point)
+    return gateway.complete(db, entry, system, user, "analyse", assessment_id, 2000)
+
+
+parse_plan = parse_json  # a plan and an analysis are both one JSON object in a reply

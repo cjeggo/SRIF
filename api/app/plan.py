@@ -7,7 +7,7 @@ Resource limits and timeouts are policy, set by the executor, and never read fro
 
 Plan shape:
   {"app": {"build": {"dockerfile": "Dockerfile"} | "image": "...", "port": 8080, "env": {...}, "health_path": "/", "depends_on": ["db"]},
-   "services": [{"name": "db", "image": "postgres:16", "env": {...}, "healthcheck": ["pg_isready", "-U", "app"]}],
+   "services": [{"name": "db", "image": "postgres:16", "env": {...}, "command": ["postgres", "-c", "fsync=off"], "healthcheck": ["pg_isready", "-U", "app"]}],
    "setup": [{"service": "app", "command": ["./migrate.sh"]}],
    "tests": [{"name": "home page", "method": "GET", "path": "/", "expect_status": 200}],
    "unknowns": ["what the preparer could not establish"]}
@@ -23,11 +23,11 @@ METHODS = {"GET", "HEAD", "POST", "PUT", "DELETE", "OPTIONS", "PATCH"}
 RESERVED = {"app", "probe"}
 
 # Supporting-service images the controller will pull. Prefix match on the repository part (before the tag).
-DEFAULT_ALLOWED_IMAGES = ("postgres", "mysql", "mariadb", "mongo", "redis", "rabbitmq", "memcached", "bitnami/kafka", "apache/kafka",
+DEFAULT_ALLOWED_IMAGES = ("postgres", "mysql", "mariadb", "mongo", "redis", "rabbitmq", "memcached", "bitnami/kafka", "apache/kafka", "apachepulsar/pulsar", "apache/pulsar",
                           "mcr.microsoft.com/mssql/server", "minio/minio", "quay.io/keycloak/keycloak")
 DEFAULT_HEALTH = {"postgres": ["pg_isready"], "mysql": ["mysqladmin", "ping", "-h", "localhost"], "mariadb": ["healthcheck.sh", "--connect"],
                   "redis": ["redis-cli", "ping"], "mongo": ["mongosh", "--quiet", "--eval", "db.runCommand({ping:1})"],
-                  "rabbitmq": ["rabbitmq-diagnostics", "-q", "ping"]}
+                  "rabbitmq": ["rabbitmq-diagnostics", "-q", "ping"], "pulsar": ["curl", "-sf", "http://localhost:8080/admin/v2/brokers/health"]}
 LIMITS = {"services": 6, "setup": 10, "tests": 30, "env": 50, "argv": 30, "arg_len": 1000, "env_len": 2000, "unknowns": 30}
 
 
@@ -92,7 +92,7 @@ def validate(plan, allowed_images=DEFAULT_ALLOWED_IMAGES) -> tuple[dict, list[st
     names = set()
     for i, s in enumerate(services):
         w = f"services[{i}]"
-        if not _keys(s, {"name", "image", "env", "healthcheck"}, w, errs):
+        if not _keys(s, {"name", "image", "env", "healthcheck", "command"}, w, errs):
             continue
         n, img = s.get("name", ""), s.get("image", "")
         if not isinstance(n, str) or not NAME.match(n) or n in RESERVED or n in names:
@@ -103,7 +103,8 @@ def validate(plan, allowed_images=DEFAULT_ALLOWED_IMAGES) -> tuple[dict, list[st
             errs.append(f"{w}.image {img} is not on the supporting-service allow-list")
         names.add(n)
         hc = _argv(s["healthcheck"], f"{w}.healthcheck", errs) if s.get("healthcheck") else default_health(str(img))
-        out["services"].append({"name": n, "image": img, "env": _env(s.get("env"), f"{w}.env", errs), "healthcheck": hc})
+        cmd = _argv(s["command"], f"{w}.command", errs) if s.get("command") else []
+        out["services"].append({"name": n, "image": img, "env": _env(s.get("env"), f"{w}.env", errs), "healthcheck": hc, "command": cmd})
 
     app = plan.get("app")
     if _keys(app, {"build", "image", "port", "env", "health_path", "depends_on"}, "app", errs):

@@ -107,6 +107,8 @@ def compose_file(p: dict, env_id: str, policy: dict = POLICY, proxy_url: str = "
     services = {}
     for s in p["services"]:
         svc = {"image": s["image"], "environment": s["env"], **limits}
+        if s.get("command"):
+            svc["command"] = s["command"]  # an argument list, validated by the controller
         if s["healthcheck"]:
             svc["healthcheck"] = {"test": ["CMD", *s["healthcheck"]], "interval": "3s", "timeout": "5s", "retries": 60}
         services[s["name"]] = svc

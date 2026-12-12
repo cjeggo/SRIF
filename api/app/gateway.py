@@ -22,6 +22,7 @@ REGIONS = ("EU", "US")
 DATA_CLASSES = ("source", "findings")
 # What each part of SRIF asks a model to do. SRIF's own steps and Strix's tiers are chosen separately (Admin > Models).
 TASKS = {
+    "srif_analyse": "SRIF repository analysis before building",
     "srif_standard": "SRIF build plans (Standard profile)",
     "srif_advanced": "SRIF test briefs (Advanced profile)",
     "srif_deep": "SRIF conclusions (Deep profile)",

@@ -214,6 +214,7 @@ class AssessmentIn(BaseModel):
     profile: str = ""
     kind: str = "strix"
     justification: str = ""
+    try_anyway: bool = False  # dynamic assessment: build even if the pre-build analysis says it cannot start alone
 
 
 @router.get("/assessment-kinds")
@@ -280,7 +281,7 @@ def launch(app_id: int, b: AssessmentIn, db: Session = Depends(get_db), user: Us
         # Read-only: the repository is cloned, scanned and deleted, so no production gate. Only repositories SRIF has seen for this application.
         if b.target not in scan_repositories(app.id, db):
             raise HTTPException(422, "target is not a repository synced for this application (run Sync from GitLab first)")
-        env_type, profile, cfg = "repository", "scan", {**base, "max_minutes": 60 if b.kind == "dynamic" else 20}
+        env_type, profile, cfg = "repository", "scan", {**base, "max_minutes": 60 if b.kind == "dynamic" else 20, **({"try_anyway": True} if b.try_anyway and b.kind == "dynamic" else {})}
     else:
         profs = config.profiles()
         if b.profile not in profs:

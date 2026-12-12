@@ -12,6 +12,14 @@ GOOD = {"app": {"build": {"dockerfile": "Dockerfile"}, "port": 8080, "env": {"DB
         "tests": [{"name": "home", "path": "/", "expect_status": 200}], "unknowns": ["seed data"]}
 
 
+def test_services_take_a_start_command_and_pulsar_is_allowed():
+    p, errs = validate({**GOOD, "app": {**GOOD["app"], "depends_on": []}, "services": [{"name": "mq", "image": "apachepulsar/pulsar:3.3.0", "command": ["bin/pulsar", "standalone"]}]})
+    assert errs == [] and p["services"][0]["command"] == ["bin/pulsar", "standalone"] and p["services"][0]["healthcheck"][0] == "curl"
+    assert validate({**GOOD, "app": {**GOOD["app"], "depends_on": []}, "services": [{"name": "mq", "image": "apachepulsar/pulsar", "command": "bin/pulsar standalone"}]})[1]  # a shell string is refused
+    c = compose_file(p, "e1")
+    assert c["services"]["mq"]["command"] == ["bin/pulsar", "standalone"]
+
+
 def test_good_plan():
     p, errs = validate(GOOD)
     assert errs == [], errs
@@ -154,4 +162,4 @@ RUN --mount=type=cache,target=/x,from=docker.io/library/alpine:3.20 true
 
 if __name__ == "__main__":
     test_good_plan(); test_refuses_escape_hatches(); test_image_allow_list(); test_compose_isolation(); test_registry_allow_list(); test_maven_injection(); test_preparer()
-    test_base_images(); print("ok")
+    test_base_images(); test_services_take_a_start_command_and_pulsar_is_allowed(); print("ok")

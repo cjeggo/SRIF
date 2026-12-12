@@ -21,7 +21,7 @@ import httpx
 from . import autosync, config, gateway, modelprep
 from .db import SessionLocal
 from . import compute, plan as planlib, prepare, scans
-from .models import Application, Assessment, EvidenceArtifact, ImageSubstitution, RegistryConnection, now
+from .models import Application, Assessment, EvidenceArtifact, ImageSubstitution, Observation, RegistryConnection, now
 
 POLL_SECONDS = 2
 STEP_SECONDS = 2
@@ -235,13 +235,44 @@ def run_sandbox(db, a: Assessment, ex: compute.Executor, p: dict, archive: str, 
                 log(db, a, f"WARNING: sandbox {env_id} not confirmed destroyed ({e}). The executor removes it at its time limit or restart.")
 
 
-def revise(db, a: Assessment, entry, src: str, prev: dict, failure: str, logs: str, n: int) -> dict:
-    """Ask the model for a revised plan after a failed attempt. Returns a validated plan or stops the assessment as 'requires intervention'."""
+def analyse_repo(db, a: Assessment, entry, src: str, siblings: list, starting: dict | None) -> dict | None:
+    """Before any build: ask a model what the repository needs to run and whether it can start on its own. Advisory: if the model fails, the run goes on without it.
+    Stops the run early (requires intervention) when the analysis is confident it cannot start alone, unless 'try anyway' was ticked at launch."""
+    stage(db, a, "analysing")
+    ctx = modelprep.gather(src)
+    log(db, a, f"Analysing with {entry.name}: {len(ctx['files'])} key files ({ctx['bytes']} characters; {ctx['redactions']} secret-looking values replaced; {len(ctx['skipped'])} withheld) and the names of {len(siblings)} other repositories.")
+    record = {"model": entry.name, "files_sent": [f["path"] for f in ctx["files"]], "withheld": ctx["skipped"], "redactions": ctx["redactions"], "sibling_names_sent": siblings}
+    try:
+        reply = modelprep.analyse(db, entry, ctx, siblings, starting, a.id)
+        record["outcome"], record["cost_usd"] = reply["outcome"], reply["cost_usd"]
+        if reply["outcome"] != "ok":
+            raise ValueError(f"the model returned no answer ({reply['outcome']})")
+        record["reply"] = reply["text"][:6000]
+        an = modelprep.clean_analysis(modelprep.parse_json(reply["text"]), siblings)
+    except (gateway.GatewayError, ValueError) as e:
+        keep(db, a, "analysis.json", json.dumps({**record, "error": str(e)}, indent=1))
+        log(db, a, f"Analysis not available ({e}). Going on without it.")
+        return None
+    keep(db, a, "analysis.json", json.dumps({**record, "analysis": an}, indent=1))
+    log(db, a, f"Analysis: {an['summary']}")
+    n = an["needs"]
+    log(db, a, f"Needs: infrastructure {', '.join(n['infrastructure']) or 'none'}; sibling services {', '.join(n['sibling_services']) or 'none'}; external {', '.join(n['external']) or 'none'}.")
+    log(db, a, f"Can start alone: {'yes' if an['startable_alone'] else 'no'} (confidence {an['confidence']}). " + " ".join(an["reasons"][:3]))
+    if not an["startable_alone"] and an["confidence"] in ("high", "medium") and not a.config.get("try_anyway"):
+        raise Stop("Stopped before building: the analysis says this service cannot start on its own"
+                   + (f", because it needs {', '.join(n['sibling_services'])}" if n["sibling_services"] else "")
+                   + (f" ({' '.join(an['reasons'][:2])})" if an["reasons"] else "")
+                   + ". SRIF builds one repository per sandbox for now. Launch again with 'Try anyway' to build it regardless.", "requires_intervention")
+    return an
+
+
+def revise(db, a: Assessment, entry, src: str, prev: dict | None, failure: str, logs: str, n: int, analysis: dict | None = None, siblings: list | None = None, first: bool = False) -> dict:
+    """Ask the model for a plan: the first one (first=True, prev is SRIF's own starting point) or a revision after a failed attempt. Returns a validated plan or stops as 'requires intervention'."""
     ctx = modelprep.gather(src)
     log(db, a, f"Sending {len(ctx['files'])} key files ({ctx['bytes']} characters; {ctx['redactions']} secret-looking values replaced; {len(ctx['skipped'])} files withheld) to {entry.name}.")
     record = {"model": entry.name, "attempt": n, "files_sent": [f["path"] for f in ctx["files"]], "withheld": ctx["skipped"], "redactions": ctx["redactions"]}
     try:
-        reply = modelprep.propose(db, entry, ctx, prev, failure, logs, a.id)
+        reply = modelprep.propose(db, entry, ctx, prev, failure, logs, a.id, analysis, siblings)
         record["outcome"], record["cost_usd"] = reply["outcome"], reply["cost_usd"]
         if reply["outcome"] != "ok":
             raise Stop(f"{entry.name} did not return a plan ({reply['outcome']}). Recorded as insufficient evidence, not as safe.", "requires_intervention")
@@ -263,7 +294,7 @@ def revise(db, a: Assessment, entry, src: str, prev: dict, failure: str, logs: s
     keep(db, a, f"model-plan-attempt{n}.json", json.dumps({**record, "validated": p, "errors": errs}, indent=1))
     if errs:
         raise Stop("The model's plan was refused by the execution controller:\n- " + "\n- ".join(errs), "requires_intervention")
-    log(db, a, f"Plan revised by {entry.name} (cost ${reply['cost_usd']:.4f}).")
+    log(db, a, f"Plan {'prepared' if first else 'revised'} by {entry.name} (cost ${reply['cost_usd']:.4f}).")
     for u in p.get("unknowns", []):
         log(db, a, f"Unknown: {u}")
     return p
@@ -302,12 +333,22 @@ def run_dynamic(db, a: Assessment):
         log(db, a, f"Plan from {basis}.")
         for u in p.get("unknowns", []):
             log(db, a, f"Unknown: {u}")
-        if errs:
+        entry = gateway.entry_for(db, "srif_standard", "source")
+        analyser = gateway.entry_for(db, "srif_analyse", "source")
+        siblings = sorted(r for (r,) in db.query(Observation.repository).filter_by(application_id=a.application_id).distinct() if r != a.target)  # the projects SRIF has seen for this application
+        analysis = analyse_repo(db, a, analyser, src, siblings, proposed) if analyser else None  # may stop the run early
+        if entry:
+            try:  # the model writes the first plan; SRIF's own plan is its starting point and the fallback
+                p = revise(db, a, entry, src, None if errs else p, "", "", 1, analysis, siblings, first=True)
+            except Stop as s:
+                if errs:
+                    raise
+                log(db, a, f"The model's plan was not used ({str(s).splitlines()[0]}). Using SRIF's own plan.")
+        elif errs:
             raise Stop("The plan was refused by the execution controller:\n- " + "\n- ".join(errs), "requires_intervention")
         archive = os.path.join(work, "src.tar.gz")
         with tarfile.open(archive, "w:gz") as t:
             t.add(src, arcname=".")
-        entry = gateway.entry_for(db, "srif_standard", "source")
         attempts = MAX_ATTEMPTS if entry else 1
         regs = planlib.hosts([urlparse(base).hostname or ""] + planlib.hosts(config.get("dsari.registries"))[0]
                              + [urlparse(c.url).hostname or "" for c in conns if c.purpose in ("packages", "both")])[0]
@@ -329,7 +370,7 @@ def run_dynamic(db, a: Assessment):
                         log(db, a, "No approved model is set for build plans (Admin > Models), so the plan was not revised.")
                     raise
                 log(db, a, f"Attempt {n} failed. Asking {entry.name} to revise the plan (attempt {n + 1} of {attempts}).")
-                p = revise(db, a, entry, src, p, str(s), carry["logs"], n + 1)
+                p = revise(db, a, entry, src, p, str(s), carry["logs"], n + 1, analysis, siblings)
         results = st["results"]
         passed = sum(r["passed"] for r in results)
         for r in results:

@@ -2,7 +2,7 @@ import json
 import os
 import tempfile
 
-from app.modelprep import build_messages, gather, parse_plan, redact
+from app.modelprep import analyse_messages, build_messages, clean_analysis, gather, parse_json, parse_plan, redact
 from app.plan import validate
 from app.worker import Stop, retryable
 
@@ -63,6 +63,31 @@ def test_only_start_and_build_failures_are_retried():
     assert not retryable(Stop("Cancelled on request."))
 
 
+def test_analysis_is_cleaned_and_siblings_must_exist():
+    sib = ["g/mp/portal-ui", "g/mp/decision-engine"]
+    raw = {"summary": "Backend for the portal", "language": "java", "build_tool": "gradle", "port": 8080,
+           "needs": {"infrastructure": ["postgres", "pulsar"], "sibling_services": ["g/mp/decision-engine", "g/other/invented"], "external": ["keycloak at localhost:8180"]},
+           "startable_alone": False, "confidence": "high", "reasons": ["calls the decision engine at start-up"], "extra": "dropped"}
+    an = clean_analysis(raw, sib)
+    assert an["needs"]["sibling_services"] == ["g/mp/decision-engine"]  # a name the model made up is not a sibling
+    assert any("g/other/invented" in e for e in an["needs"]["external"]) and "extra" not in an
+    assert an["startable_alone"] is False and an["confidence"] == "high"
+    junk = clean_analysis({"startable_alone": "yes", "confidence": "certain", "needs": "none"}, sib)
+    assert junk["startable_alone"] is False and junk["confidence"] == "low" and junk["needs"]["infrastructure"] == []  # only a real true counts; unknown confidence is low
+
+
+def test_messages_include_siblings_analysis_and_label_the_starting_point():
+    d = repo({"Dockerfile": "FROM x\n", "application.properties": "db.password=hunter2\n"})
+    ctx = gather(d)
+    sys1, user1 = analyse_messages(ctx, ["g/mp/portal-ui"], {"app": {"port": 8080}, "unknowns": ["x"]})
+    assert "g/mp/portal-ui" in user1 and "hunter2" not in user1 and "startable_alone" in sys1 and "without a model" in user1
+    _, first = build_messages(ctx, {"app": {"port": 8080}}, "", "", {"startable_alone": False}, ["g/mp/portal-ui"])
+    assert "Starting point worked out without a model" in first and "g/mp/portal-ui" in first and "startable_alone" in first and "How it failed" not in first
+    _, again = build_messages(ctx, {"app": {"port": 8080}}, "boom", "log tail")
+    assert "## Previous plan" in again and "How it failed" in again and "log tail" in again
+    assert parse_json('x {"a": 1} y') == {"a": 1}
+
+
 if __name__ == "__main__":
     test_redaction_keeps_placeholders_and_hides_values(); test_gather_sends_only_key_files_and_withholds_secrets(); test_messages_carry_failure_and_previous_plan_but_not_secrets()
-    test_parse_plan_and_controller_still_decides(); test_only_start_and_build_failures_are_retried(); print("ok")
+    test_parse_plan_and_controller_still_decides(); test_only_start_and_build_failures_are_retried(); test_analysis_is_cleaned_and_siblings_must_exist(); test_messages_include_siblings_analysis_and_label_the_starting_point(); print("ok")
