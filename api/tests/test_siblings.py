@@ -1,0 +1,106 @@
+import os
+import tempfile
+
+from app import worker
+from app.executor import Env, build_spec, compose_file, failed_service, prepare_build
+from app.modelprep import build_messages, gather
+from app.plan import validate
+
+APP = {"build": {"dockerfile": "Dockerfile"}, "port": 8080, "depends_on": ["db", "engine"]}
+SIB = {"name": "engine", "repository": "g/mp/engine", "build": {"dockerfile": "Dockerfile"}, "port": 8081, "health_path": "/health", "depends_on": ["db"], "env": {"A": "1"}}
+PLAN = {"app": APP, "services": [{"name": "db", "image": "postgres:16"}], "siblings": [SIB]}
+KNOWN = {"g/mp/engine", "g/mp/other"}
+
+
+def test_sibling_validation():
+    p, errs = validate(PLAN, repositories=KNOWN)
+    assert errs == [] and p["siblings"][0]["name"] == "engine" and p["app"]["depends_on"] == ["db", "engine"]  # the app may depend on a sibling
+    assert any("not a repository of this application" in e for e in validate({**PLAN, "siblings": [{**SIB, "repository": "g/other/x"}]}, repositories=KNOWN)[1])
+    assert validate({**PLAN, "siblings": [{**SIB, "name": "db"}]}, repositories=KNOWN)[1]  # the name is already a service
+    assert validate({**PLAN, "siblings": [{**SIB, "name": "app"}]}, repositories=KNOWN)[1]
+    assert validate({**PLAN, "siblings": [{**SIB, "repository": "../etc"}]}, repositories=KNOWN)[1]
+    assert validate({**PLAN, "siblings": [{**SIB, "image": "evil"}]}, repositories=KNOWN)[1]  # a sibling is built from source, never an arbitrary image
+    four = [{**SIB, "name": f"s{i}"} for i in range(4)]
+    assert any("at most 3" in e for e in validate({**PLAN, "app": {**APP, "depends_on": []}, "siblings": four}, repositories=KNOWN)[1])
+    assert validate({**PLAN, "siblings": [{**SIB, "depends_on": ["nope"]}]}, repositories=KNOWN)[1]
+
+
+def test_partial_plans_may_omit_build_and_port_but_complete_ones_may_not():
+    bare = {**PLAN, "siblings": [{"name": "engine", "repository": "g/mp/engine"}]}
+    assert validate(bare, repositories=KNOWN, partial=True)[1] == []
+    assert validate(bare, repositories=KNOWN)[1]  # what the executor sees must be complete
+
+
+def test_compose_builds_siblings_from_their_own_source_and_publishes_nothing():
+    p, _ = validate(PLAN, repositories=KNOWN)
+    c = compose_file(p, "e1", proxy_url="http://e1:s@172.17.0.1:3128")
+    e = c["services"]["engine"]
+    assert e["build"]["context"] == "./siblings/engine" and e["build"]["no_cache"] is True and e["networks"] == ["sbx"] and "ports" not in e
+    assert e["depends_on"] == {"db": {"condition": "service_started"}} or "db" in e["depends_on"]
+    assert c["services"]["app"]["depends_on"]["engine"] == {"condition": "service_started"}
+    assert c["networks"]["sbx"]["internal"] is True and e["build"]["args"]["HTTPS_PROXY"].startswith("http://e1:")
+
+
+def test_executor_prepares_each_build_context():
+    p, _ = validate(PLAN, repositories=KNOWN)
+    env = Env(id="t1", label="", plan=p)
+    from app import executor
+    executor.WORKDIR = tempfile.mkdtemp()
+    for ctx in ("src", os.path.join("siblings", "engine")):
+        os.makedirs(os.path.join(env.dir, ctx))
+        with open(os.path.join(env.dir, ctx, "Dockerfile"), "w") as fh:
+            fh.write("FROM eclipse-temurin:21-jre\nCOPY . /a\n")
+    assert build_spec(env, "engine")[1].endswith(os.path.join("siblings", "engine"))
+    prepare_build(env)
+    prepare_build(env, "engine")
+    assert os.path.isfile(os.path.join(env.dir, "siblings", "engine", ".srif.Dockerfile")) and os.path.isfile(os.path.join(env.dir, "src", ".srif.Dockerfile"))
+    assert "build-dockerfile.txt" in env.artifacts and "build-dockerfile-engine.txt" in env.artifacts
+
+
+def test_worker_fills_a_sibling_from_its_repository_and_packs_it():
+    work, src = tempfile.mkdtemp(), tempfile.mkdtemp()
+    with open(os.path.join(src, "Dockerfile"), "w") as fh:
+        fh.write("FROM eclipse-temurin:21-jre\nEXPOSE 9090\nCOPY . /a\n")
+    worker.log = lambda *a, **k: None
+    bare, errs = validate({**PLAN, "siblings": [{"name": "engine", "repository": "g/mp/engine"}]}, repositories=KNOWN, partial=True)
+    assert errs == []
+    cache = {"g/mp/engine": src}
+    p, archives = worker.ensure_siblings(None, None, bare, work, "", "", ["docker.io/library/*"], {}, KNOWN, cache)
+    assert p["siblings"][0]["build"] == {"dockerfile": "Dockerfile"} and p["siblings"][0]["port"] == 9090  # from its Dockerfile
+    assert os.path.isfile(archives["engine"]) and archives["engine"].endswith("sibling-engine.tar.gz")
+    assert worker.ensure_siblings(None, None, {"siblings": []}, work, "", "", [], {}, KNOWN, {}) == ({"siblings": []}, {})
+    nodef = tempfile.mkdtemp()
+    bare2, _ = validate({**PLAN, "siblings": [{"name": "engine", "repository": "g/mp/engine"}]}, repositories=KNOWN, partial=True)  # the first call filled `bare` in place
+    try:
+        worker.ensure_siblings(None, None, bare2, work, "", "", [], {}, KNOWN, {"g/mp/engine": nodef})
+        assert False
+    except worker.Stop as s:
+        assert "no build definition" in str(s) and s.status == "requires_intervention"
+
+
+def test_model_sees_the_siblings_key_files_but_only_those_asked_for():
+    d = tempfile.mkdtemp()
+    with open(os.path.join(d, "Dockerfile"), "w") as fh:
+        fh.write("FROM x\nEXPOSE 8081\n")
+    _, user = build_messages(gather(d), None, "", "", None, ["g/mp/engine", "g/mp/other"], {"g/mp/engine": gather(d)})
+    assert "## Sibling repository g/mp/engine (key files)" in user and "Sibling repository g/mp/other" not in user and "g/mp/other" in user  # names listed, files only for the one needed
+
+
+def test_a_failed_start_names_the_service_that_is_unhealthy_or_has_stopped():
+    from app import executor
+    env = Env(id="t2", label="", plan={})
+    real = executor._run
+    try:
+        executor._run = lambda e, cmd, t, **k: (0, "db|running|healthy|0\npulsar|running|unhealthy|0\nprobe|running||0")
+        assert failed_service(env) == ("pulsar", "unhealthy")
+        executor._run = lambda e, cmd, t, **k: (0, "db|running|healthy|0\nengine|exited||137\napp|created||0")
+        assert failed_service(env) == ("engine", "exited (code 137)")
+        executor._run = lambda e, cmd, t, **k: (0, "db|running|healthy|0\nprobe|exited||1")
+        assert failed_service(env) is None  # the probe container is not part of the plan
+    finally:
+        executor._run = real
+
+
+if __name__ == "__main__":
+    test_sibling_validation(); test_partial_plans_may_omit_build_and_port_but_complete_ones_may_not(); test_compose_builds_siblings_from_their_own_source_and_publishes_nothing()
+    test_executor_prepares_each_build_context(); test_worker_fills_a_sibling_from_its_repository_and_packs_it(); test_model_sees_the_siblings_key_files_but_only_those_asked_for(); test_a_failed_start_names_the_service_that_is_unhealthy_or_has_stopped(); print("ok")

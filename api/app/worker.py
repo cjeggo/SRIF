@@ -86,9 +86,9 @@ def run(db, a: Assessment, cmd: list[str], timeout: int, secret: str = "", **kw)
 MAX_ARCHIVE_MB = 500
 
 
-def fetch_repo(db, a: Assessment, work: str, base: str, token: str) -> tuple[str, str]:
+def fetch_repo(db, a: Assessment, work: str, base: str, token: str, target: str | None = None) -> tuple[str, str]:
     """Download the default branch as an archive over the same API the connector uses (read-only, no git, no token in any command line)."""
-    pid = quote(a.target, safe="")
+    pid = quote(target or a.target, safe="")
     with httpx.Client(base_url=f"{base}/api/v4", headers={"PRIVATE-TOKEN": token}, timeout=60, follow_redirects=True) as c:
         proj = c.get(f"/projects/{pid}")
         if proj.status_code != 200:
@@ -187,6 +187,41 @@ def wait_step(db, a: Assessment, ex: compute.Executor, env_id: str, step: str, e
 
 
 MAX_ATTEMPTS = 3  # the deterministic plan, then up to two revisions by the model
+MAX_SIBLINGS = 3  # other repositories of the application that one sandbox will build beside the one under test
+
+
+def ensure_siblings(db, a: Assessment, p: dict, work: str, base: str, token: str, bases: list, subs: dict, known: set, cache: dict) -> tuple[dict, dict]:
+    """For a plan that names sibling services: fetch each repository (once), give it the Dockerfile and port SRIF's own preparer finds unless the plan states them,
+    check the whole plan again as complete, and pack each source for the executor. Returns (plan, {sibling name: archive})."""
+    if not p.get("siblings"):
+        return p, {}
+    for sb in p["siblings"]:
+        repo = sb["repository"]
+        if repo not in cache:
+            d = os.path.join(work, f"sib{len(cache)}")
+            os.mkdir(d)
+            log(db, a, f"Fetching sibling repository {repo}.")
+            cache[repo] = fetch_repo(db, a, d, base, token, target=repo)[0]
+        if not sb.get("build") or (sb.get("http", True) and not sb.get("port")):
+            prop, _ = prepare.prepare(cache[repo], bases, subs)
+            found = prop.get("app")
+            if not found or "build" not in found:
+                raise Stop(f"Sibling {sb['name']} ({repo}) has no build definition SRIF can use. " + " ".join(prop.get("unknowns", [])[:2]), "requires_intervention")
+            if not sb.get("build"):
+                sb["build"] = found["build"]
+            if sb.get("http", True) and not sb.get("port"):
+                sb["port"] = found["port"]
+            log(db, a, f"Sibling {sb['name']}: built from {sb['build']['dockerfile']}, port {sb['port']}.")
+    p2, errs = planlib.validate(p, repositories=known)
+    if errs:
+        raise Stop("The plan with its siblings was refused by the execution controller:\n- " + "\n- ".join(errs), "requires_intervention")
+    archives = {}
+    for sb in p2["siblings"]:
+        path = os.path.join(work, f"sibling-{sb['name']}.tar.gz")
+        with tarfile.open(path, "w:gz") as t:
+            t.add(cache[sb["repository"]], arcname=".")
+        archives[sb["name"]] = path
+    return p2, archives
 
 
 def retryable(s: "Stop") -> bool:
@@ -194,7 +229,7 @@ def retryable(s: "Stop") -> bool:
     return s.status == "failed" and any(f"Executor step {x} failed" in str(s) for x in ("build", "deploy", "setup"))
 
 
-def run_sandbox(db, a: Assessment, ex: compute.Executor, p: dict, archive: str, regs: list, bases: list, creds: list, end: float, n: int, carry: dict) -> dict:
+def run_sandbox(db, a: Assessment, ex: compute.Executor, p: dict, archive: str, regs: list, bases: list, creds: list, end: float, n: int, carry: dict, sib_archives: dict | None = None) -> dict:
     """One sandbox for one plan: build, start, set up, test. Evidence is collected and the sandbox destroyed whatever happens; later attempts keep their evidence under attempt<n>/."""
     env_id = ""
     pre = "" if n == 1 else f"attempt{n}/"
@@ -202,6 +237,8 @@ def run_sandbox(db, a: Assessment, ex: compute.Executor, p: dict, archive: str, 
         env_id = ex.provision(p, f"assessment-{a.id}" + ("" if n == 1 else f"-attempt{n}"), regs, bases, creds)["id"]
         log(db, a, f"Sandbox {env_id} provisioned on the executor.")
         ex.upload(env_id, archive)
+        for sname, spath in (sib_archives or {}).items():
+            ex.upload_sibling(env_id, sname, spath)
         for name, step in (("building", "build"), ("deploying", "deploy"), ("deploying", "setup"), ("assessing", "test")):
             if step == "setup" and not p["setup"]:
                 continue
@@ -222,7 +259,8 @@ def run_sandbox(db, a: Assessment, ex: compute.Executor, p: dict, archive: str, 
                 log(db, a, f"Container logs not collected: {e}")
             try:
                 arts = ex.artifacts(env_id)
-                carry["logs"] = arts.get("container-logs.txt", "") or arts.get("executor-log.txt", "")
+                exits = "\n\n".join(f"[{k}]\n{v[-2500:]}" for k, v in arts.items() if k == "app-exit.txt" or k.startswith("exit-"))  # why a service stopped: the application, or a supporting or sibling service
+                carry["logs"] = (exits + "\n--- all containers (end) ---\n" + (arts.get("container-logs.txt", "") or arts.get("executor-log.txt", ""))[-3000:]).strip()
                 for name, content in arts.items():
                     keep(db, a, pre + name, content)
                 log(db, a, "Evidence stored in SRIF.")
@@ -235,7 +273,7 @@ def run_sandbox(db, a: Assessment, ex: compute.Executor, p: dict, archive: str, 
                 log(db, a, f"WARNING: sandbox {env_id} not confirmed destroyed ({e}). The executor removes it at its time limit or restart.")
 
 
-def analyse_repo(db, a: Assessment, entry, src: str, siblings: list, starting: dict | None) -> dict | None:
+def analyse_repo(db, a: Assessment, entry, src: str, siblings: list, starting: dict | None, can_build_siblings: bool = False) -> dict | None:
     """Before any build: ask a model what the repository needs to run and whether it can start on its own. Advisory: if the model fails, the run goes on without it.
     Stops the run early (requires intervention) when the analysis is confident it cannot start alone, unless 'try anyway' was ticked at launch."""
     stage(db, a, "analysing")
@@ -258,21 +296,26 @@ def analyse_repo(db, a: Assessment, entry, src: str, siblings: list, starting: d
     n = an["needs"]
     log(db, a, f"Needs: infrastructure {', '.join(n['infrastructure']) or 'none'}; sibling services {', '.join(n['sibling_services']) or 'none'}; external {', '.join(n['external']) or 'none'}.")
     log(db, a, f"Can start alone: {'yes' if an['startable_alone'] else 'no'} (confidence {an['confidence']}). " + " ".join(an["reasons"][:3]))
+    only_siblings = bool(n["sibling_services"]) and not n["external"] and len(n["sibling_services"]) <= MAX_SIBLINGS and can_build_siblings
     if not an["startable_alone"] and an["confidence"] in ("high", "medium") and not a.config.get("try_anyway"):
+        if only_siblings:  # SRIF can build these beside it
+            log(db, a, f"It needs {len(n['sibling_services'])} other repositories of this application ({', '.join(n['sibling_services'])}). SRIF will build them in the same sandbox.")
+            return an
         raise Stop("Stopped before building: the analysis says this service cannot start on its own"
                    + (f", because it needs {', '.join(n['sibling_services'])}" if n["sibling_services"] else "")
                    + (f" ({' '.join(an['reasons'][:2])})" if an["reasons"] else "")
-                   + ". SRIF builds one repository per sandbox for now. Launch again with 'Try anyway' to build it regardless.", "requires_intervention")
+                   + (f". More than {MAX_SIBLINGS} sibling services, or an external system, is more than one sandbox can provide" if n["sibling_services"] or n["external"] else "")
+                   + ". Launch again with 'Try anyway' to build it regardless.", "requires_intervention")
     return an
 
 
-def revise(db, a: Assessment, entry, src: str, prev: dict | None, failure: str, logs: str, n: int, analysis: dict | None = None, siblings: list | None = None, first: bool = False) -> dict:
+def revise(db, a: Assessment, entry, src: str, prev: dict | None, failure: str, logs: str, n: int, analysis: dict | None = None, siblings: list | None = None, first: bool = False, sibling_ctx: dict | None = None) -> dict:
     """Ask the model for a plan: the first one (first=True, prev is SRIF's own starting point) or a revision after a failed attempt. Returns a validated plan or stops as 'requires intervention'."""
     ctx = modelprep.gather(src)
     log(db, a, f"Sending {len(ctx['files'])} key files ({ctx['bytes']} characters; {ctx['redactions']} secret-looking values replaced; {len(ctx['skipped'])} files withheld) to {entry.name}.")
     record = {"model": entry.name, "attempt": n, "files_sent": [f["path"] for f in ctx["files"]], "withheld": ctx["skipped"], "redactions": ctx["redactions"]}
     try:
-        reply = modelprep.propose(db, entry, ctx, prev, failure, logs, a.id, analysis, siblings)
+        reply = modelprep.propose(db, entry, ctx, prev, failure, logs, a.id, analysis, siblings, sibling_ctx)
         record["outcome"], record["cost_usd"] = reply["outcome"], reply["cost_usd"]
         if reply["outcome"] != "ok":
             raise Stop(f"{entry.name} did not return a plan ({reply['outcome']}). Recorded as insufficient evidence, not as safe.", "requires_intervention")
@@ -287,7 +330,7 @@ def revise(db, a: Assessment, entry, src: str, prev: dict | None, failure: str, 
     except Stop:
         keep(db, a, f"model-plan-attempt{n}.json", json.dumps(record, indent=1))
         raise
-    p, errs = planlib.validate(proposed)
+    p, errs = planlib.validate(proposed, repositories=set(siblings or []), partial=True)  # a sibling's Dockerfile and port are filled in from its repository afterwards
     df = (p.get("app", {}).get("build") or {}).get("dockerfile")
     if not errs and df and not os.path.isfile(os.path.join(src, df)):
         errs.append(f"app.build.dockerfile {df} does not exist in the repository")
@@ -336,10 +379,20 @@ def run_dynamic(db, a: Assessment):
         entry = gateway.entry_for(db, "srif_standard", "source")
         analyser = gateway.entry_for(db, "srif_analyse", "source")
         siblings = sorted(r for (r,) in db.query(Observation.repository).filter_by(application_id=a.application_id).distinct() if r != a.target)  # the projects SRIF has seen for this application
-        analysis = analyse_repo(db, a, analyser, src, siblings, proposed) if analyser else None  # may stop the run early
+        analysis = analyse_repo(db, a, analyser, src, siblings, proposed, can_build_siblings=bool(entry)) if analyser else None  # may stop the run early
+        sib_cache: dict = {}  # sibling repository -> its checked-out source, fetched once per run
+        sib_ctx: dict = {}
+        for repo in ((analysis or {}).get("needs", {}).get("sibling_services") or [])[:MAX_SIBLINGS]:  # what the model needs to see to write their entries
+            try:
+                d = os.path.join(work, f"sib{len(sib_cache)}")
+                os.mkdir(d)
+                sib_cache[repo] = fetch_repo(db, a, d, base, token, target=repo)[0]
+                sib_ctx[repo] = modelprep.gather(sib_cache[repo])
+            except Stop as s:
+                log(db, a, f"Could not read sibling {repo} ({str(s).splitlines()[0]}).")
         if entry:
             try:  # the model writes the first plan; SRIF's own plan is its starting point and the fallback
-                p = revise(db, a, entry, src, None if errs else p, "", "", 1, analysis, siblings, first=True)
+                p = revise(db, a, entry, src, None if errs else p, "", "", 1, analysis, siblings, first=True, sibling_ctx=sib_ctx)
             except Stop as s:
                 if errs:
                     raise
@@ -361,7 +414,8 @@ def run_dynamic(db, a: Assessment):
         carry = {"logs": ""}
         for n in range(1, attempts + 1):
             try:
-                st = run_sandbox(db, a, ex, p, archive, regs, bases, creds, end, n, carry)
+                p, sib_archives = ensure_siblings(db, a, p, work, base, token, bases, subs, set(siblings), sib_cache)
+                st = run_sandbox(db, a, ex, p, archive, regs, bases, creds, end, n, carry, sib_archives)
                 break
             except Stop as s:
                 db.refresh(a)
@@ -370,11 +424,11 @@ def run_dynamic(db, a: Assessment):
                         log(db, a, "No approved model is set for build plans (Admin > Models), so the plan was not revised.")
                     raise
                 log(db, a, f"Attempt {n} failed. Asking {entry.name} to revise the plan (attempt {n + 1} of {attempts}).")
-                p = revise(db, a, entry, src, p, str(s), carry["logs"], n + 1, analysis, siblings)
+                p = revise(db, a, entry, src, p, str(s), carry["logs"], n + 1, analysis, siblings, sibling_ctx=sib_ctx)
         results = st["results"]
         passed = sum(r["passed"] for r in results)
         for r in results:
-            log(db, a, f"{'PASS' if r['passed'] else 'FAIL'} {r['name']}: {r['method']} {r['path']} -> {r['status']}")
+            log(db, a, f"{'PASS' if r['passed'] else 'FAIL'} {r['name']}: " + (r["body_excerpt"] if r.get("type") == "process" else f"{r['method']} {r['path']} -> {r['status']}"))
         a.summary = f"{passed} of {len(results)} probes passed"
         log(db, a, f"{a.summary}.")
         a.status, a.finished_at = "completed", now()

@@ -17,14 +17,14 @@ from . import plan as planlib
 SKIP_DIRS = {".git", "node_modules", "target", "build", ".gradle", ".idea", ".vscode", "dist", "vendor", "__pycache__", ".venv", "venv", "test", "tests"}
 KEY_FILE = re.compile(
     r"(?i)^(dockerfile[\w.-]*|[\w.-]*\.dockerfile|docker-compose[\w.-]*\.ya?ml|compose\.ya?ml|pom\.xml|build\.gradle(\.kts)?|settings\.gradle(\.kts)?|package\.json|"
-    r"requirements[\w.-]*\.txt|pyproject\.toml|go\.mod|makefile|application[\w-]*\.(properties|ya?ml)|bootstrap[\w-]*\.ya?ml|\.env\.(example|sample|template)|readme(\.md)?)$")
+    r"requirements[\w.-]*\.txt|pyproject\.toml|go\.mod|makefile|application[\w-]*\.(properties|ya?ml)|bootstrap[\w-]*\.ya?ml|logback[\w-]*\.xml|log4j2?[\w-]*\.(xml|ya?ml|properties)|\.env\.(example|sample|template)|readme(\.md)?)$")
 SECRET_FILE = re.compile(r"(?i)(\.pem|\.key|\.p12|\.pfx|\.jks|\.keystore|\.crt|id_rsa|id_ed25519|\.env|credentials[\w.-]*|secrets?\.(ya?ml|json|properties))$")
 SECRET_KEY = re.compile(r"(?i)(password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credential|client[_-]?secret|auth)")
 LINE = re.compile(r"^(\s*[-\w.\"']*?)([\"']?[\w.\-]*(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credential|auth)[\w.\-]*[\"']?\s*[:=]\s*)(.+)$", re.I)
 PLACEHOLDER = re.compile(r"^\$\{[^}:]+\}$|^<.*>$|^\{\{.*\}\}$|^$")
 BEARER = re.compile(r"(?i)(bearer\s+)[A-Za-z0-9._~+/=-]{20,}")
 MAX_FILE, MAX_TOTAL, MAX_TREE, MAX_LOG = 6000, 50_000, 300, 6000
-ORDER = ("dockerfile", "compose", "pom", "build.gradle", "settings.gradle", "package", "requirements", "pyproject", "go.mod", "application", "bootstrap", ".env", "makefile", "readme")
+ORDER = ("dockerfile", "compose", "pom", "build.gradle", "settings.gradle", "package", "requirements", "pyproject", "go.mod", "application", "bootstrap", "logback", "log4j", ".env", "makefile", "readme")
 
 
 def redact(text: str) -> tuple[str, int]:
@@ -94,6 +94,9 @@ Rules:
 - Supporting services (databases, queues) may only use these images: {images}. Give them synthetic credentials made up by you.
 - Every environment variable the application needs to start must be set in app.env or the services' env, using made-up values. Never invent real-looking secrets.
 - Commands are argument lists, never shell strings. No volumes, ports, privileged mode, networks or host settings: they are not in the format and are refused.
+- If the application cannot start without another repository of the same application (listed under "Other repositories"), add it under "siblings" with its repository path exactly as listed. SRIF builds it from its own repository and runs it beside the application. Give it a short name, made-up env values, depends_on for any supporting service it needs, and its port and health_path if you can tell (otherwise SRIF reads them from its Dockerfile). Point the application at it by name, for example http://<name>:<port>. At most 3 siblings; never invent a repository that is not listed.
+- A batch job, worker or consumer with no web server: set app.http to false (port and health_path are then ignored) and the test is that the process stays running (app.stay_seconds, default 20).
+- If the application exited without printing anything, look at the logging configuration files shown: an appender is often active only in some Spring profile or environment variable, so set that profile or variable so errors reach the console. State what you changed in "unknowns".
 - Put every assumption and every thing you could not establish in "unknowns", one sentence each.
 - If the failure shows the application cannot run without something you cannot provide (an external service, a license, real data), say so in "unknowns" and still return your best plan.
 """
@@ -106,12 +109,14 @@ def _files_part(ctx: dict) -> list[str]:
     return parts
 
 
-def build_messages(ctx: dict, prev_plan: dict | None, failure: str, logs: str, analysis: dict | None = None, siblings: list | None = None) -> tuple[str, str]:
+def build_messages(ctx: dict, prev_plan: dict | None, failure: str, logs: str, analysis: dict | None = None, siblings: list | None = None, sibling_ctx: dict | None = None) -> tuple[str, str]:
     """The plan request. First plan (no failure yet): prev_plan is only a starting point SRIF worked out without a model. Revision: it is what was tried."""
     system = SYSTEM.replace("{images}", ", ".join(planlib.DEFAULT_ALLOWED_IMAGES))
     parts = _files_part(ctx)
     if siblings:
         parts.append("## Other repositories in the same application (names only)\n" + "\n".join(siblings))
+    for repo, c in (sibling_ctx or {}).items():  # the key files of a sibling the analysis said this service needs: enough to write its entry
+        parts.append(f"## Sibling repository {repo} (key files)\n" + "\n".join(f"### {f['path']}\n{f['text'][:2500]}" for f in c["files"][:5]))
     if analysis:
         parts.append("## Analysis made before building\n" + json.dumps(analysis, indent=1)[:4000])
     if prev_plan is not None:
@@ -137,9 +142,9 @@ def parse_json(text: str) -> dict:
     return plan
 
 
-def propose(db, entry, ctx: dict, prev_plan: dict | None, failure: str, logs: str, assessment_id: int, analysis: dict | None = None, siblings: list | None = None) -> dict:
+def propose(db, entry, ctx: dict, prev_plan: dict | None, failure: str, logs: str, assessment_id: int, analysis: dict | None = None, siblings: list | None = None, sibling_ctx: dict | None = None) -> dict:
     """One model call. Returns the gateway answer (text, cost, outcome). A refusal or empty answer comes back with outcome 'refused': it is never read as a plan."""
-    system, user = build_messages(ctx, prev_plan, failure, logs, analysis, siblings)
+    system, user = build_messages(ctx, prev_plan, failure, logs, analysis, siblings, sibling_ctx)
     return gateway.complete(db, entry, system, user, "plan", assessment_id, 4000)
 
 
@@ -156,7 +161,7 @@ Reply with ONE JSON object only, no prose, exactly this shape:
 Rules:
 - "infrastructure" means things a container can provide: databases, message brokers (kafka, pulsar, rabbitmq), caches, identity providers (keycloak).
 - Only name a sibling if the files show this service calls or depends on it at start-up. Use the names exactly as listed.
-- "startable_alone" is true only if the service can start and answer its health endpoint with just infrastructure and made-up configuration.
+- "startable_alone" is true only if the service can start and keep running with just infrastructure and made-up configuration. If it has a web server it must also answer its health endpoint; a batch job, worker or consumer with no web server is judged only by staying up, so having no HTTP endpoint is never a reason for false.
 What SRIF provides, so none of these is a reason for "startable_alone": false:
 - Infrastructure: {images} are started next to the service with made-up credentials, and a start command can be given.
 - Credentials for private GitLab package and image registries are supplied to the build, so a private dependency is not a blocker.

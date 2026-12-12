@@ -35,6 +35,15 @@ def test_gather_sends_only_key_files_and_withholds_secrets():
     assert "topsecret" not in everything and "SECRET=1" not in everything and c["redactions"] == 1
 
 
+def test_logging_configuration_is_sent_so_a_silent_exit_can_be_explained():
+    d = repo({"Dockerfile": "FROM x\n", "src/main/resources/logback-spring.xml": "<configuration><springProfile name='local'><appender name='C'/></springProfile></configuration>"})
+    assert any(f["path"].endswith("logback-spring.xml") for f in gather(d)["files"])
+    system, _ = build_messages(gather(d), None, "", "")
+    assert "app.http to false" in system and "logging configuration" in system
+    from app.modelprep import analyse_messages
+    assert "judged only by staying up" in analyse_messages(gather(d), [], None)[0]
+
+
 def test_messages_carry_failure_and_previous_plan_but_not_secrets():
     d = repo({"Dockerfile": "FROM x\n", "application.properties": "db.password=hunter2\n"})
     system, user = build_messages(gather(d), {"app": {"port": 8080}}, "Executor step deploy failed: application exited (code 1)", "Connection refused: db:5432")
@@ -90,4 +99,4 @@ def test_messages_include_siblings_analysis_and_label_the_starting_point():
 
 if __name__ == "__main__":
     test_redaction_keeps_placeholders_and_hides_values(); test_gather_sends_only_key_files_and_withholds_secrets(); test_messages_carry_failure_and_previous_plan_but_not_secrets()
-    test_parse_plan_and_controller_still_decides(); test_only_start_and_build_failures_are_retried(); test_analysis_is_cleaned_and_siblings_must_exist(); test_messages_include_siblings_analysis_and_label_the_starting_point(); print("ok")
+    test_parse_plan_and_controller_still_decides(); test_only_start_and_build_failures_are_retried(); test_logging_configuration_is_sent_so_a_silent_exit_can_be_explained(); test_analysis_is_cleaned_and_siblings_must_exist(); test_messages_include_siblings_analysis_and_label_the_starting_point(); print("ok")

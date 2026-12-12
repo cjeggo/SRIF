@@ -73,6 +73,7 @@ class Env:
     artifacts: dict = field(default_factory=dict)
     destroyed: bool = False
     has_source: bool = False
+    sibling_sources: set = field(default_factory=set)  # names of sibling services whose source has been uploaded
     registries: list = field(default_factory=list)  # hosts the build may reach through the proxy
     proxy_secret: str = field(default_factory=lambda: secrets.token_urlsafe(24))
     egress: dict = field(default_factory=dict)  # host -> {"allowed": n, "denied": n}, kept as evidence
@@ -112,6 +113,12 @@ def compose_file(p: dict, env_id: str, policy: dict = POLICY, proxy_url: str = "
         if s["healthcheck"]:
             svc["healthcheck"] = {"test": ["CMD", *s["healthcheck"]], "interval": "3s", "timeout": "5s", "retries": 60}
         services[s["name"]] = svc
+    for sb in p.get("siblings", []):  # other repositories of the application, built from their own uploaded source
+        sv = {"environment": sb["env"], **limits, "build": {"context": f"./siblings/{sb['name']}", "dockerfile": BUILD_DOCKERFILE, "network": policy["build_network"], "labels": labels, "no_cache": True},
+              "depends_on": {d: {"condition": "service_healthy" if services[d].get("healthcheck") else "service_started"} for d in sb["depends_on"]}}
+        if proxy_url:
+            sv["build"]["args"] = {k: proxy_url for k in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy")}
+        services[sb["name"]] = sv
     a = p["app"]
     app = {"environment": a["env"], **limits,
            "depends_on": {d: {"condition": "service_healthy" if services[d].get("healthcheck") else "service_started"} for d in a["depends_on"]}}
@@ -154,8 +161,8 @@ def _dc(env: Env, *args: str) -> list[str]:
     return ["docker", "compose", "-p", env.project, "-f", "compose.json", *args]
 
 
-def _probe(env: Env, method: str, path: str) -> tuple[str, str]:
-    url = f"http://app:{env.plan['app']['port']}{path}"
+def _probe(env: Env, method: str, path: str, service: str = "app", port: int | None = None) -> tuple[str, str]:
+    url = f"http://{service}:{port or env.plan['app']['port']}{path}"
     rc, out = _run(env, _dc(env, "exec", "-T", "probe", "curl", "-s", "-X", method, "--max-time", "15", "-w", "\n__SRIF_STATUS__%{http_code}", url), 30, keep=False)
     body, _, status = out.rpartition("\n__SRIF_STATUS__")
     return (status.strip() if status.strip().isdigit() else "000"), body[-2000:]
@@ -279,10 +286,18 @@ def inject_gradle(dockerfile: str, init: bool = False) -> tuple[str, int]:
     return "".join(out), n
 
 
-def prepare_build(env: Env):
+def build_spec(env: Env, name: str) -> tuple[str, str]:
+    """(Dockerfile path inside the source, source directory) for the application or one sibling service."""
+    if name == "app":
+        return env.plan["app"]["build"]["dockerfile"], os.path.join(env.dir, "src")
+    sb = next(s for s in env.plan["siblings"] if s["name"] == name)
+    return sb["build"]["dockerfile"], os.path.join(env.dir, "siblings", name)
+
+
+def prepare_build(env: Env, name: str = "app"):
     """Write the Dockerfile SRIF builds from, adding build settings for package managers that ignore the proxy variables."""
-    src = os.path.join(env.dir, "src")
-    with open(os.path.join(src, env.plan["app"]["build"]["dockerfile"]), errors="replace") as fh:
+    dockerfile, src = build_spec(env, name)
+    with open(os.path.join(src, dockerfile), errors="replace") as fh:
         text = fh.read()
     text, k = planlib.SYNTAX.subn("", text)
     if k:  # the frontend image named there would be pulled by the daemon, outside the allow-list; the built-in frontend is used
@@ -333,7 +348,7 @@ def prepare_build(env: Env):
         env.say(f"Gradle: proxy settings added to {g} build stage(s).")
     with open(os.path.join(src, BUILD_DOCKERFILE), "w") as fh:
         fh.write(text)
-    env.artifacts["build-dockerfile.txt"] = text
+    env.artifacts["build-dockerfile.txt" if name == "app" else f"build-dockerfile-{name}.txt"] = text
     return text
 
 
@@ -417,33 +432,130 @@ def pull_images(env: Env, images: list[str], t: int):
 
 def step_build(env: Env, t: int):
     a = env.plan["app"]
-    if "build" not in a:
+    images, buildable = [], []
+    if "build" in a:
+        imgs, errs = planlib.dockerfile_images(prepare_build(env))
+        if errs:
+            raise RuntimeError("Dockerfile refused: " + "; ".join(errs))
+        images += imgs
+        buildable.append("app")
+    else:
         env.say("App uses a prebuilt image.")
-        pull_images(env, [a["image"]], POLICY["minutes"]["pull"] * 60)
-        return
-    images, errs = planlib.dockerfile_images(prepare_build(env))
-    if errs:
-        raise RuntimeError("Dockerfile refused: " + "; ".join(errs))
-    pull_images(env, images, POLICY["minutes"]["pull"] * 60)
-    rc, _ = _run(env, _dc(env, "build", "app"), t)  # no --pull: only the images pulled above are used
+        images.append(a["image"])
+    for sb in env.plan.get("siblings", []):  # other repositories of the application, each built from its own source
+        if sb["name"] not in env.sibling_sources:
+            raise RuntimeError(f"the source of sibling service {sb['name']} was not uploaded")
+        imgs, errs = planlib.dockerfile_images(prepare_build(env, sb["name"]))
+        if errs:
+            raise RuntimeError(f"Dockerfile of {sb['name']} refused: " + "; ".join(errs))
+        images += imgs
+        buildable.append(sb["name"])
+    pull_images(env, list(dict.fromkeys(images)), POLICY["minutes"]["pull"] * 60)
+    if buildable:
+        rc, _ = _run(env, _dc(env, "build", *buildable), t)  # no --pull: only the images pulled above are used
+        if rc:
+            raise RuntimeError(f"build failed (exit {rc})")
+
+
+def app_state(env: Env, service: str = "app") -> tuple[str, str]:
+    """(state, exit code) of the application container, or of one sibling service."""
+    _, state = _run(env, _dc(env, "ps", "-a", "--format", "{{.State}} {{.ExitCode}}", service), 30, keep=False)
+    w = state.split() + ["?", "?"]
+    return w[0], w[1]
+
+
+def failed_service(env: Env) -> tuple[str, str] | None:
+    """The first service of the plan (other than the probe) that has stopped or is unhealthy, with what is wrong: 'exited (code N)' or 'unhealthy'."""
+    _, ps = _run(env, _dc(env, "ps", "-a", "--format", "{{.Service}}|{{.State}}|{{.Health}}|{{.ExitCode}}"), 30, keep=False)
+    for line in ps.splitlines():
+        w = line.strip().split("|")
+        if len(w) >= 4 and w[0] != "probe":
+            if w[1] in ("exited", "dead"):
+                return w[0], f"exited (code {w[3]})"
+            if w[2] == "unhealthy":
+                return w[0], "unhealthy"
+    return None
+
+
+def exit_detail(env: Env, service: str = "app") -> str:
+    """Why the application stopped, as far as Docker knows: exit code, killed for memory, Docker's own error, and the last output of the application container alone
+    (not the services around it). An application that wrote nothing is said to have written nothing: a silent exit is itself the finding."""
+    _, cid = _run(env, _dc(env, "ps", "-aq", service), 30, keep=False)
+    _, st = _run(env, ["docker", "inspect", "-f", "exit {{.State.ExitCode}}, out-of-memory killed {{.State.OOMKilled}}, docker error '{{.State.Error}}', started {{.State.StartedAt}}, finished {{.State.FinishedAt}}", cid.strip().split()[0]], 30, keep=False) if cid.strip() else (0, "no container found")
+    _, logs = _run(env, _dc(env, "logs", "--no-color", "--tail", "60", service), 60, keep=False)
+    lines = [l.split("|", 1)[-1].strip() for l in logs.splitlines() if l.strip()]
+    what = "the application" if service == "app" else f"service {service}"
+    text = f"State of {what}: {st.strip()}\nLast output of {what} ({len(lines)} lines):\n" + ("\n".join(l[:300] for l in lines[-40:]) if lines else f"(nothing: {what} wrote no output)")
+    env.artifacts["app-exit.txt" if service == "app" else f"exit-{service}.txt"] = text
+    return text
+
+
+def wait_siblings(env: Env, t: int):
+    """Start the supporting services and the sibling services first and wait until each sibling answers (or has stayed up), so the application finds them running."""
+    sibs = env.plan.get("siblings", [])
+    names = [s["name"] for s in env.plan["services"]] + [s["name"] for s in sibs]
+    rc, _ = _run(env, _dc(env, "up", "-d", "--no-build", "--wait", "--wait-timeout", str(t), *names), t + 30)
     if rc:
-        raise RuntimeError(f"build failed (exit {rc})")
+        bad = failed_service(env)
+        if bad:
+            env.say(exit_detail(env, bad[0])[-3000:])
+            raise RuntimeError(f"{bad[0]} {bad[1]} while starting; the cause is in {'app-exit.txt' if bad[0] == 'app' else 'exit-' + bad[0] + '.txt'}")
+        raise RuntimeError(f"start failed (exit {rc}): a supporting service or sibling did not become healthy")
+    end = time.time() + t
+    for sb in sibs:
+        if not sb.get("http", True):
+            time.sleep(min(sb.get("stay_seconds", 20), 20))
+            state, code = app_state(env, sb["name"])
+            if state in ("exited", "dead"):
+                env.say(exit_detail(env, sb["name"])[-3000:])
+                raise RuntimeError(f"sibling {sb['name']} exited (code {code}); the cause is in exit-{sb['name']}.txt")
+            continue
+        while True:
+            status, _ = _probe(env, "GET", sb["health_path"], sb["name"], sb["port"])
+            if status != "000" and int(status) < 500:
+                env.say(f"Sibling {sb['name']} ready: GET {sb['health_path']} answered {status}.")
+                break
+            state, code = app_state(env, sb["name"])
+            if state in ("exited", "dead"):
+                env.say(exit_detail(env, sb["name"])[-3000:])
+                raise RuntimeError(f"sibling {sb['name']} exited (code {code}) before answering; the cause is in exit-{sb['name']}.txt")
+            if time.time() > end:
+                raise RuntimeError(f"sibling {sb['name']} never answered GET {sb['health_path']} without a server error")
+            time.sleep(3)
 
 
 def step_deploy(env: Env, t: int):
     end = time.time() + t
+    if env.plan.get("siblings"):
+        wait_siblings(env, t)
     rc, _ = _run(env, _dc(env, "up", "-d", "--no-build", "--wait", "--wait-timeout", str(t)), t + 30)
     if rc:
+        bad = failed_service(env)
+        if bad:
+            env.say(exit_detail(env, bad[0])[-3000:])
+            raise RuntimeError(f"{bad[0]} {bad[1]} while starting; the cause is in {'app-exit.txt' if bad[0] == 'app' else 'exit-' + bad[0] + '.txt'}")
         raise RuntimeError(f"start failed (exit {rc}): a supporting service or the application did not become healthy")
+    if not env.plan["app"].get("http", True):  # no web server: it is ready when it has stayed up for the time the plan names
+        stay = env.plan["app"].get("stay_seconds", 20)
+        until = time.time() + stay
+        while time.time() < until:
+            state, code = app_state(env)
+            if state in ("exited", "dead"):
+                env.say(exit_detail(env)[-3000:])
+                raise RuntimeError(f"application exited (code {code}) within {stay}s of starting; the cause is in app-exit.txt")
+            time.sleep(2)
+        env.say(f"Application still running after {stay}s (no HTTP: judged by staying up).")
+        return
     path = env.plan["app"]["health_path"]
     while time.time() < end:  # readiness by probing, not a fixed delay
         status, _ = _probe(env, "GET", path)
         if status != "000" and int(status) < 500:
             env.say(f"Application ready: GET {path} answered {status}.")
             return
-        _, state = _run(env, _dc(env, "ps", "-a", "--format", "{{.State}} {{.ExitCode}}", "app"), 30, keep=False)
-        if state.split()[:1] in (["exited"], ["dead"]):  # stop waiting for an application that has already stopped
-            raise RuntimeError(f"application exited (code {(state.split() + ['?', '?'])[1]}) before answering; its output is in container-logs.txt")
+        state, code = app_state(env)
+        if state in ("exited", "dead"):  # stop waiting for an application that has already stopped
+            env.say(exit_detail(env)[-3000:])
+            raise RuntimeError(f"application exited (code {code}) before answering; the cause is in app-exit.txt")
         time.sleep(3)
     raise RuntimeError(f"application never answered GET {path} without a server error")
 
@@ -459,6 +571,12 @@ def step_setup(env: Env, t: int):
 def step_test(env: Env, t: int):
     env.results = []
     for tc in env.plan["tests"]:
+        if tc.get("type") == "process":
+            state, code = app_state(env)
+            ok = state == "running"
+            env.results.append({"name": tc["name"], "type": "process", "method": "PROCESS", "path": "", "expect_status": None, "status": 0, "passed": ok, "body_excerpt": f"state {state}, exit code {code}"})
+            env.say(f"Test '{tc['name']}': application is {state} {'PASS' if ok else 'FAIL'}")
+            continue
         status, body = _probe(env, tc["method"], tc["path"])
         ok = status != "000" and (int(status) == tc["expect_status"] if tc["expect_status"] else int(status) < 500)
         if tc.get("body_contains") is not None:
@@ -698,6 +816,36 @@ async def upload(env_id: str, request: Request):
     return status(env)
 
 
+@app.put("/environments/{env_id}/source/{name}", dependencies=[Depends(auth)])
+async def upload_sibling(env_id: str, name: str, request: Request):
+    env = get(env_id)
+    if name not in {s["name"] for s in env.plan.get("siblings", [])}:
+        raise HTTPException(404, f"the plan has no sibling service named {name}")
+    if name in env.sibling_sources or env.state == "running":
+        raise HTTPException(409, "source already uploaded")
+    folder = os.path.join(env.dir, "siblings")
+    os.makedirs(folder, exist_ok=True)
+    archive, size, cap = os.path.join(folder, f"{name}.tar.gz"), 0, POLICY["max_source_mb"] << 20
+    with open(archive, "wb") as fh:
+        async for chunk in request.stream():
+            size += len(chunk)
+            if size > cap:
+                raise HTTPException(413, f"source larger than {POLICY['max_source_mb']} MB")
+            fh.write(chunk)
+    dest = os.path.join(folder, name)
+    os.mkdir(dest)
+    try:
+        with tarfile.open(archive) as t:
+            t.extractall(dest, filter="data")
+    except (tarfile.TarError, OSError) as e:
+        raise HTTPException(422, f"bad archive: {e}")
+    finally:
+        os.remove(archive)
+    env.sibling_sources.add(name)
+    env.say(f"Source of sibling {name} received ({size // 1024} KB).")
+    return status(env)
+
+
 @app.post("/environments/{env_id}/steps/{step}", status_code=202, dependencies=[Depends(auth)])
 def start_step(env_id: str, step: str):
     env = get(env_id)
@@ -708,6 +856,8 @@ def start_step(env_id: str, step: str):
             raise HTTPException(409, f"step {env.step} is still running")
         if not env.has_source and "build" in env.plan["app"]:
             raise HTTPException(409, "upload the source first")
+        if {s["name"] for s in env.plan.get("siblings", [])} - env.sibling_sources:
+            raise HTTPException(409, "upload the source of every sibling service first")
         env.step, env.state, env.error = step, "running", ""
     threading.Thread(target=_run_step, args=(env, step), daemon=True).start()
     return status(env)

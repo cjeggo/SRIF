@@ -36,6 +36,10 @@ class Executor:
         with open(archive_path, "rb") as fh:
             return self._call("PUT", f"/environments/{env_id}/source", content=fh, headers={"Content-Type": "application/gzip"}, timeout=600)
 
+    def upload_sibling(self, env_id: str, name: str, archive_path: str) -> dict:
+        with open(archive_path, "rb") as fh:
+            return self._call("PUT", f"/environments/{env_id}/source/{name}", content=fh, headers={"Content-Type": "application/gzip"}, timeout=600)
+
     def start(self, env_id: str, step: str) -> dict:
         return self._call("POST", f"/environments/{env_id}/steps/{step}")
 

@@ -12,6 +12,20 @@ GOOD = {"app": {"build": {"dockerfile": "Dockerfile"}, "port": 8080, "env": {"DB
         "tests": [{"name": "home", "path": "/", "expect_status": 200}], "unknowns": ["seed data"]}
 
 
+def test_batch_job_without_http_is_judged_by_staying_up():
+    batch = {"app": {"build": {"dockerfile": "Dockerfile"}, "http": False}}
+    p, errs = validate(batch)
+    assert errs == [] and p["app"]["http"] is False and p["app"]["port"] == 0 and p["app"]["stay_seconds"] == 20
+    assert p["tests"] == [{"name": "Process stays running", "type": "process"}]  # default when there is no web server
+    p2, e2 = validate({**batch, "tests": [{"name": "up", "type": "process"}], "app": {**batch["app"], "stay_seconds": 45}})
+    assert e2 == [] and p2["tests"][0]["type"] == "process" and p2["app"]["stay_seconds"] == 45
+    assert validate({**batch, "app": {**batch["app"], "stay_seconds": 1}})[1] and validate({**batch, "app": {**batch["app"], "stay_seconds": 500}})[1]
+    assert validate({**batch, "tests": [{"name": "x", "type": "process", "path": "/"}]})[1]  # a process test takes no path
+    assert validate({"app": {"build": {"dockerfile": "Dockerfile"}}})[1]  # a web application still needs its port
+    c = compose_file(p, "e1")
+    assert "app" in c["services"] and c["services"]["app"]["build"]["dockerfile"]
+
+
 def test_services_take_a_start_command_and_pulsar_is_allowed():
     p, errs = validate({**GOOD, "app": {**GOOD["app"], "depends_on": []}, "services": [{"name": "mq", "image": "apachepulsar/pulsar:3.3.0", "command": ["bin/pulsar", "standalone"]}]})
     assert errs == [] and p["services"][0]["command"] == ["bin/pulsar", "standalone"] and p["services"][0]["healthcheck"][0] == "curl"
@@ -162,4 +176,4 @@ RUN --mount=type=cache,target=/x,from=docker.io/library/alpine:3.20 true
 
 if __name__ == "__main__":
     test_good_plan(); test_refuses_escape_hatches(); test_image_allow_list(); test_compose_isolation(); test_registry_allow_list(); test_maven_injection(); test_preparer()
-    test_base_images(); test_services_take_a_start_command_and_pulsar_is_allowed(); print("ok")
+    test_base_images(); test_services_take_a_start_command_and_pulsar_is_allowed(); test_batch_job_without_http_is_judged_by_staying_up(); print("ok")
