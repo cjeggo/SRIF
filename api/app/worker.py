@@ -670,6 +670,16 @@ def run_dynamic(db, a: Assessment):
                 if errs:
                     raise
                 log(db, a, f"The model's plan was not used ({str(s).splitlines()[0]}). Using SRIF's own plan.")
+            missing = [r for r in ((analysis or {}).get("needs", {}).get("sibling_services") or [])[:MAX_SIBLINGS] if r not in {x.get("repository") for x in p.get("siblings", [])}]
+            if a.kind == "app-test" and missing:  # a full application test must include what the application talks to: send the plan back once, not a silent frontend-only test
+                log(db, a, f"The plan left out {', '.join(missing)}; a full application test must include them. Asking the model once more.")
+                try:
+                    p = revise(db, a, entry, src, p, f"The plan left out {', '.join(missing)}. This is a full application test, so each MUST be added under siblings with its infrastructure and seed data. "
+                               "If its own Dockerfile expects an artifact built elsewhere (a CI-built jar), write dockerfile_text for that sibling that builds it from source with the repository's own build tool (for example the Gradle wrapper). "
+                               "Credentials for private GitLab package registries ARE supplied to builds, so a private dependency is not a reason to leave it out.", "", 0, analysis, siblings, sibling_ctx=sib_ctx)
+                except Stop as s:
+                    log(db, a, f"The model's second plan was not used ({str(s).splitlines()[0]}); the test covers the main service only and the result says so.")
+                    a.config = {**a.config, "left_out": missing}
         elif errs:
             raise Stop("The plan was refused by the execution controller:\n- " + "\n- ".join(errs), "requires_intervention")
         archive = os.path.join(work, "src.tar.gz")
@@ -809,7 +819,7 @@ def strix_app(db, a: Assessment, entry, ex: compute.Executor, env_id: str, p: di
         a.summary = f"{r['total']} proven in the sandbox ({r['created']} new)" if r["total"] else "nothing proven in the sandbox"
         a.config = {**a.config, "scope": f"Strix ({scan_mode} scan) attacked {len(targets)} service(s) of {a.target}'s sandbox black box, without the source: {', '.join(t for t, _, _ in targets)}. "
                                          f"It reported {len(items)}: {r['created']} new, {r['updated']} still present; {r['no_longer_detected']} earlier ones not reported this time (an AI run is not deterministic, so that is not proof of a fix). "
-                                         "A finding here was proven against the sandbox, not the real deployment. Nothing found does NOT mean safe: it means this attacker, this budget and this build found nothing."}
+                                         "{('NOT BUILT, so not attacked: ' + ', '.join(a.config['left_out']) + '. ') if a.config.get('left_out') else ''}A finding here was proven against the sandbox, not the real deployment. Nothing found does NOT mean safe: it means this attacker, this budget and this build found nothing."}
         log(db, a, f"{a.summary}: {r['created']} new, {r['updated']} still present, {r['no_longer_detected']} no longer reported.")
         db.commit()
     except compute.ProviderError as e:
