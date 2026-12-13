@@ -121,7 +121,7 @@ def apply(a: Application, body: AppIn):
 
 @app.get("/applications")
 def list_apps(db: Session = Depends(get_db), _: User = Depends(current_user)):
-    return [app_out(a) for a in db.query(Application).order_by(Application.name)]
+    return [app_out(a) for a in db.query(Application).order_by(func.lower(Application.product), func.lower(Application.name))]
 
 
 @app.post("/applications", status_code=201)
