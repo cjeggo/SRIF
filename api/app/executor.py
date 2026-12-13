@@ -221,17 +221,55 @@ BUILD_DOCKERFILE = ".srif.Dockerfile"  # the repository's Dockerfile, plus SRIF'
 MAVEN_SETTINGS = ".srif-maven-settings.xml"
 
 
-def maven_settings(host: str, port: int, user: str, secret: str, mirror: tuple[str, str] | None = None) -> str:
+def maven_settings(host: str, port: int, user: str, secret: str, mirror: tuple[str, str] | None = None, servers: list[tuple[str, str, str]] | None = None) -> str:
     """Maven ignores HTTPS_PROXY, so builds get the egress proxy through settings.xml (one entry per repository scheme).
     mirror = (URL, token) of the GitLab Maven virtual registry: Maven Central is then fetched through GitLab's cache, with the token sent as a Deploy-Token header."""
     from xml.sax.saxutils import escape
     proxies = "".join(f"<proxy><id>srif-{p}</id><active>true</active><protocol>{p}</protocol><host>{escape(host)}</host><port>{port}</port>"
                       f"<username>{escape(user)}</username><password>{escape(secret)}</password></proxy>" for p in ("https", "http"))
     extra = ""
+    login = "".join(f"<server><id>{escape(i)}</id><username>{escape(u)}</username><password>{escape(t)}</password></server>" for i, u, t in servers or [])
     if mirror:  # mirrorOf central: repositories the project declares itself (e.g. its GitLab package registry) are untouched
         extra = (f"<mirrors><mirror><id>srif-central</id><mirrorOf>central</mirrorOf><url>{escape(mirror[0])}</url></mirror></mirrors>"
-                 f"<servers><server><id>srif-central</id><configuration><httpHeaders><property><name>Deploy-Token</name><value>{escape(mirror[1])}</value></property></httpHeaders></configuration></server></servers>")
+                 f"<servers><server><id>srif-central</id><configuration><httpHeaders><property><name>Deploy-Token</name><value>{escape(mirror[1])}</value></property></httpHeaders></configuration></server>{login}</servers>")
+    elif login:
+        extra = f"<servers>{login}</servers>"
     return f'<?xml version="1.0"?>\n<settings>{extra}<proxies>{proxies}</proxies></settings>\n'
+
+
+def pom_repositories(src: str) -> list[tuple[str, str]]:
+    """(id, url) of every <repository>/<pluginRepository> the repository's POMs declare. Maven sends a login only to a <server> whose id matches."""
+    found = []
+    for root, dirs, files in os.walk(src):
+        dirs[:] = [d for d in dirs if d not in ("node_modules", ".git", "target")]
+        if root[len(src):].count(os.sep) > 3:
+            dirs[:] = []
+        for f in files:
+            if f == "pom.xml":
+                try:
+                    with open(os.path.join(root, f), errors="replace") as fh:
+                        text = fh.read(400_000)
+                except OSError:
+                    continue
+                for m in re.finditer(r"<(repository|pluginRepository)>(.*?)</\1>", text, re.S):
+                    i, u = re.search(r"<id>\s*(.*?)\s*</id>", m.group(2), re.S), re.search(r"<url>\s*(.*?)\s*</url>", m.group(2), re.S)
+                    if i and u and (i.group(1), u.group(1)) not in found:
+                        found.append((i.group(1), u.group(1)))
+    return found
+
+
+def maven_logins(env: Env, src: str) -> list[tuple[str, str, str]]:
+    """Packages connections matching a repository the POMs declare (same URL): [(repository id, username, token)]. Nothing else gets a login."""
+    norm = lambda u: u.strip().rstrip("/").lower()
+    creds = [c for c in env.credentials if c["purpose"] in ("packages", "both") and MIRROR_MARK not in c.get("url", "")]
+    out = []
+    for rid, url in pom_repositories(src):
+        c = next((c for c in creds if norm(c.get("url", "")) == norm(url)), None)
+        if c and rid not in [o[0] for o in out]:
+            out.append((rid, c.get("username") or "token", c["token"]))
+            env.used.append({"credential": c["name"], "host": c["host"], "used_for": f"Maven build stages: login for the repository '{rid}' the project's POM declares"})
+            env.say(f"Maven: {c['name']} used as the login for repository '{rid}' ({url}), build stages only.")
+    return out
 
 
 def inject_maven(dockerfile: str) -> tuple[str, int]:
@@ -361,7 +399,7 @@ def prepare_build(env: Env, name: str = "app"):
             env.used.append({"credential": mc["name"], "host": mc["host"], "used_for": "Maven build stages: Maven Central fetched through the GitLab Maven virtual registry"})
             env.say(f"Maven: public libraries come through the GitLab Maven virtual registry ({mc['name']}).")
         with open(os.path.join(src, MAVEN_SETTINGS), "w") as fh:
-            fh.write(maven_settings(POLICY["proxy_host"], POLICY["proxy_port"], env.id, env.proxy_secret, (mc["url"], mc["token"]) if mc else None))
+            fh.write(maven_settings(POLICY["proxy_host"], POLICY["proxy_port"], env.id, env.proxy_secret, (mc["url"], mc["token"]) if mc else None, maven_logins(env, src)))
         os.chmod(os.path.join(src, MAVEN_SETTINGS), 0o600)
         ignore = os.path.join(src, ".dockerignore")
         if os.path.isfile(ignore):  # a repository that ignores everything by default must still send our settings file
