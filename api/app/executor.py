@@ -84,6 +84,7 @@ class Env:
     destroyed: bool = False
     has_source: bool = False
     sibling_sources: set = field(default_factory=set)  # names of sibling services whose source has been uploaded
+    pre_setup_done: bool = False  # setup steps aimed at supporting services already ran during deploy (before the siblings and app started)
     registries: list = field(default_factory=list)  # hosts the build may reach through the proxy
     proxy_secret: str = field(default_factory=lambda: secrets.token_urlsafe(24))
     egress: dict = field(default_factory=dict)  # host -> {"allowed": n, "denied": n}, kept as evidence
@@ -644,6 +645,18 @@ def step_deploy(env: Env, t: int):
     end = time.time() + t
     if env.plan.get("siblings"):
         wait_siblings(env, t)
+    support = [sv["name"] for sv in env.plan.get("services", [])]
+    pre = [st for st in env.plan["setup"] if st["service"] in support]
+    if pre:  # a schema, a realm or topics must exist before the application and siblings start: start the supporting services alone, seed them, then everything
+        rc, _ = _run(env, _dc(env, "up", "-d", "--no-build", "--wait", "--wait-timeout", str(t), *support), t + 30)
+        if rc:
+            raise RuntimeError("a supporting service did not become healthy before its setup steps could run")
+        for st in pre:
+            env.say(f"Setup in {st['service']} (before the application starts): {' '.join(st['command'])}")
+            rc, _ = _run(env, _dc(env, "exec", "-T", st["service"], *st["command"]), t)
+            if rc:
+                raise RuntimeError(f"setup step failed in {st['service']} (exit {rc})")
+        env.pre_setup_done = True
     rc, _ = _run(env, _dc(env, "up", "-d", "--no-build", "--wait", "--wait-timeout", str(t)), t + 30)
     if rc:
         bad = failed_service(env)
@@ -677,7 +690,10 @@ def step_deploy(env: Env, t: int):
 
 
 def step_setup(env: Env, t: int):
+    support = {sv["name"] for sv in env.plan.get("services", [])}
     for st in env.plan["setup"]:
+        if env.pre_setup_done and st["service"] in support:
+            continue  # already ran during deploy
         env.say(f"Setup in {st['service']}: {' '.join(st['command'])}")
         rc, _ = _run(env, _dc(env, "exec", "-T", st["service"], *st["command"]), t)
         if rc:
