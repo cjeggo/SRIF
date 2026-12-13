@@ -128,8 +128,20 @@ def _is_duplicate(f: Finding, also: list[str]) -> bool:
 LIGHT = (defer(Finding.detail), defer(Finding.kev_detail), defer(Finding.vuln_ids), defer(Finding.manifest_paths))  # the big JSON columns, not needed to filter and sort
 
 
+def _test_summary(db: Session) -> dict[int, dict]:
+    """finding id -> {"dsari": latest Test exploitability run, "review": latest AI code review}, each {id, status, outcome, confidence}. Never mixed: only DSARI
+    (a running application) may speak for exploitability; a code review is shown beside it, never in its place."""
+    out: dict[int, dict] = {}
+    q = db.query(Assessment.id, Assessment.finding_id, Assessment.kind, Assessment.status, Assessment.config).filter(
+        Assessment.finding_id.isnot(None), Assessment.kind.in_(("exploit", "code-review"))).order_by(Assessment.id)
+    for aid, fid, kind, status, cfg in q:
+        c = (cfg or {}).get("conclusion") or {}
+        out.setdefault(fid, {})["dsari" if kind == "exploit" else "review"] = {"id": aid, "status": status, "outcome": c.get("outcome", ""), "confidence": c.get("confidence", "")}
+    return out
+
+
 def _find(db: Session, offset: int = 0, limit: int = 2000, hide_duplicates: bool = False, application_id: int | None = None, product: str = "", kind: str = "",
-          source: str = "", severity: str = "", state: str = "", kev: bool = False, q: str = "", repositories: str = "", risk_state: str = "", due: str = "") -> tuple[int, list[dict]]:
+          source: str = "", severity: str = "", state: str = "", kev: bool = False, q: str = "", repositories: str = "", risk_state: str = "", due: str = "", tested: str = "") -> tuple[int, list[dict]]:
     """(total matching, the rows from offset). Filtering and ordering use only the light columns over every match; the heavy work (clocks, JSON) is done for the page alone,
     except when filtering by deadline, which needs the clock of every match."""
     st = db.query(Finding, Application.name).join(Application)
@@ -174,6 +186,17 @@ def _find(db: Session, offset: int = 0, limit: int = 2000, hide_duplicates: bool
         rows = [r for r in rows if r[0].id in mine]
     elif risk_state == "accepted":
         rows = [r for r in rows if any(x["status"] == "accepted" for x in mine.get(r[0].id, []))]
+    runs = _test_summary(db)  # finding id -> latest DSARI test and latest AI code review
+    if tested == "dsari":
+        rows = [r for r in rows if runs.get(r[0].id, {}).get("dsari", {}).get("outcome")]
+    elif tested == "review":
+        rows = [r for r in rows if runs.get(r[0].id, {}).get("review", {}).get("outcome") and not runs[r[0].id].get("dsari", {}).get("outcome")]
+    elif tested == "refused":
+        rows = [r for r in rows if runs.get(r[0].id, {}).get("dsari", {}).get("status") == "requires_intervention"]
+    elif tested == "none":
+        rows = [r for r in rows if r[0].id not in runs]
+    elif tested == "any":
+        rows = [r for r in rows if r[0].id in runs]
     idx = _overlaps(db)
     if hide_duplicates:
         rows = [r for r in rows if not _is_duplicate(r[0], _also(idx, r[0]))]
@@ -181,22 +204,22 @@ def _find(db: Session, offset: int = 0, limit: int = 2000, hide_duplicates: bool
     page = rows[offset:offset + limit]
     full = {f.id: f for f in db.query(Finding).filter(Finding.id.in_([f.id for f, _ in page]))} if page else {}  # the heavy columns, for this page only
     ck = clocks(db, list(full.values()))
-    return total, [{**finding_out(full[f.id], n), "also_found_by": _also(idx, f), "duplicate": _is_duplicate(f, _also(idx, f)), "in_risks": mine.get(f.id, []), "clock": ck[f.id]} for f, n in page]
+    return total, [{**finding_out(full[f.id], n), "also_found_by": _also(idx, f), "duplicate": _is_duplicate(f, _also(idx, f)), "in_risks": mine.get(f.id, []), "clock": ck[f.id], "tested": runs.get(f.id, {})} for f, n in page]
 
 
 @router.get("/findings")
-def list_findings(application_id: int | None = None, product: str = "", kind: str = "", source: str = "", severity: str = "", state: str = "", kev: bool = False, q: str = "", repositories: str = "", risk_state: str = "", due: str = "",
+def list_findings(application_id: int | None = None, product: str = "", kind: str = "", source: str = "", severity: str = "", state: str = "", kev: bool = False, q: str = "", repositories: str = "", risk_state: str = "", due: str = "", tested: str = "",
                   db: Session = Depends(get_db), _: User = Depends(current_user)):
     """Everything that matches, worst first, to a cap of 2000. Used by the pickers; the Findings screen uses /findings/page."""
-    return _find(db, 0, 2000, False, application_id, product, kind, source, severity, state, kev, q, repositories, risk_state, due)[1]
+    return _find(db, 0, 2000, False, application_id, product, kind, source, severity, state, kev, q, repositories, risk_state, due, tested)[1]
 
 
 @router.get("/findings/page")
 def findings_page(page: int = 0, size: int = Query(25, ge=1, le=200), hide_duplicates: bool = False, application_id: int | None = None, product: str = "", kind: str = "", source: str = "",
-                  severity: str = "", state: str = "", kev: bool = False, q: str = "", repositories: str = "", risk_state: str = "", due: str = "",
+                  severity: str = "", state: str = "", kev: bool = False, q: str = "", repositories: str = "", risk_state: str = "", due: str = "", tested: str = "",
                   db: Session = Depends(get_db), _: User = Depends(current_user)):
     """One page of findings plus the total that match, so the screen can show page numbers."""
-    total, rows = _find(db, max(page, 0) * size, size, hide_duplicates, application_id, product, kind, source, severity, state, kev, q, repositories, risk_state, due)
+    total, rows = _find(db, max(page, 0) * size, size, hide_duplicates, application_id, product, kind, source, severity, state, kev, q, repositories, risk_state, due, tested)
     return {"total": total, "page": max(page, 0), "size": size, "rows": rows}
 
 

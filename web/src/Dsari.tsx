@@ -1,11 +1,12 @@
 import { useEffect, useState } from "react";
 import { Evidence } from "./Assessments";
+import Pager, { PAGE_SIZE } from "./Pager";
 import ProductApp from "./ProductApp";
 import { api, Application, Assessment, Me } from "./api";
 import { productsOf, sameProduct } from "./ProductApp";
 
 type Section = "dynamic" | "pentest" | "exploitability" | "remediation";
-const SECTIONS: [Section, string][] = [["dynamic", "Dynamic Assessment"], ["pentest", "Live pentest"], ["exploitability", "Exploitability Intelligence"], ["remediation", "Remediation Intelligence"]];
+const SECTIONS: [Section, string][] = [["dynamic", "Build check"], ["pentest", "Live pentest"], ["exploitability", "Exploitability Intelligence"], ["remediation", "Remediation Intelligence"]];
 const ACTIVE = ["queued", "running"];
 
 /** Dynamic Security Assessment & Remediation Intelligence (MVP Phase 2). Only Dynamic Assessment is built; the other two say what is coming. */
@@ -14,8 +15,9 @@ export default function Dsari({ me }: { me: Me }) {
   return (
     <>
       <h2>Dynamic Security Assessment &amp; Remediation Intelligence</h2>
-      <p className="muted small">Evidence over assertion: SRIF builds an application in a disposable sandbox, tests it, keeps the evidence and destroys the sandbox.
-        It then establishes whether a vulnerability is actually exploitable, and whether a fix is genuinely available in a release you can install.</p>
+      <p className="muted small">Evidence over assertion: SRIF builds an application, runs it in a disposable sandbox with no way out, tests it, keeps the evidence and destroys the sandbox.
+        <b> Build check</b> proves an application can be built and started. <b>Exploitability Intelligence</b> then attacks the running application for one vulnerability. <b>Live pentest</b> is for a product's real running system.
+        Run numbers count from 1 on each tab.</p>
       <nav className="sub">
         {SECTIONS.map(([s, label]) => <button key={s} className={section === s ? "active" : ""} onClick={() => setSection(s)}>{label}</button>)}
       </nav>
@@ -37,13 +39,15 @@ function Dynamic({ me }: { me: Me }) {
   const [open, setOpen] = useState<Assessment | null>(null);
   const [prod, setProd] = useState("");
   const [appId, setAppId] = useState("");
+  const [pg, setPg] = useState(0);
+  useEffect(() => setPg(0), [prod, appId]);
   const [repos, setRepos] = useState<string[]>([]);
   const [repo, setRepo] = useState("");
   const [err, setErr] = useState("");
   const [tryAnyway, setTryAnyway] = useState(false);
 
   // ponytail: filtered client-side from the shared 200-row list; add a kind filter to /assessments if runs outgrow it
-  const load = () => api<Assessment[]>("/assessments").then((r) => setRows(r.filter((a) => a.kind === "dynamic")));
+  const load = () => api<Assessment[]>("/assessments?kind=dynamic").then(setRows);
   useEffect(() => { api<Application[]>("/applications").then(setApps); load(); }, []);
   useEffect(() => { setRepo(""); if (appId) api<string[]>(`/applications/${appId}/scan-repositories`).then(setRepos); else setRepos([]); }, [appId]);
   const busy = rows.some((r) => ACTIVE.includes(r.status));
@@ -65,7 +69,7 @@ function Dynamic({ me }: { me: Me }) {
 
   return (
     <>
-      <p className="small">Builds a repository on the separate execution VM, starts it with its supporting services on a network with no way out, probes it, keeps the evidence here and destroys the sandbox.
+      <p className="small"><b>Does this application build and start?</b> A build check does <b>not</b> assess security today: it proves buildability and startability, which Exploitability tests need first. It builds a repository on the separate execution VM, starts it with its supporting services on a network with no way out, probes it, keeps the evidence here and destroys the sandbox.
         Touches no live system. The plan comes from the repository's <code>.srif/plan.json</code> or its Dockerfile. When models are set up under Models in Admin, one first analyses the repository (what it needs, whether it can start alone) and prepares the plan, and revises it if a start fails; without one SRIF uses its own plan. Builds reach only GitLab and the registries allowed in Admin, over HTTPS through the executor's proxy; every host they try is kept as evidence (egress.json).</p>
       <form className="card row" onSubmit={run}>
         <ProductApp apps={apps} product={prod} appId={appId} onChange={(p, a) => { setProd(p); setAppId(a); }} />
@@ -74,15 +78,15 @@ function Dynamic({ me }: { me: Me }) {
           {repos.map((r) => <option key={r} value={r}>{r}</option>)}
         </select>
         <label className="inline" title="Before building, a model analyses the repository. If it is confident the service cannot start on its own (it needs sibling services, for example), the run stops with the reason. Tick this to build it anyway."><input type="checkbox" checked={tryAnyway} onChange={(e) => setTryAnyway(e.target.checked)} /> Try anyway</label>
-        {me.can_cve && <button className="primary" disabled={!appId || !repo}>Run</button>}
+        {me.can_cve && <button className="primary" disabled={!appId || !repo}>Run build check</button>}
       </form>
       {err && <p className="error">{err}</p>}
       <table>
         <thead><tr><th>#</th><th>Application / repository</th><th>Stage</th><th>Status</th><th>Result</th><th>Started by</th><th>When</th><th /></tr></thead>
         <tbody>
-          {shown.map((a) => (
+          {shown.slice(pg * PAGE_SIZE, (pg + 1) * PAGE_SIZE).map((a) => (
             <tr key={a.id} className="click" onClick={() => api<Assessment>(`/assessments/${a.id}`).then(setOpen)}>
-              <td>{a.id}</td>
+              <td title={`run id ${a.id}`}>{a.n ?? a.id}</td>
               <td><b>{a.application}</b><br /><span className="muted small">{a.target}</span></td>
               <td className="small">{ACTIVE.includes(a.status) ? a.stage.replace("_", " ") || "waiting" : ""}</td>
               <td><span className={`pill st-${a.status}`}>{a.status.replace("_", " ")}{a.cancel_requested && a.status === "running" ? " (cancelling)" : ""}</span></td>
@@ -93,10 +97,11 @@ function Dynamic({ me }: { me: Me }) {
           ))}
         </tbody>
       </table>
-      {shown.length === 0 && <p className="muted">No dynamic assessments yet.</p>}
+      <Pager total={shown.length} page={pg} onPage={setPg} />
+      {shown.length === 0 && <p className="muted">No build checks yet.</p>}
       {open && (
         <div className="card">
-          <div className="row"><h3>Dynamic assessment #{open.id}</h3><button onClick={() => setOpen(null)}>Close</button></div>
+          <div className="row"><h3>Build check #{open.n ?? open.id} <span className="muted small">run id {open.id}</span></h3><button onClick={() => setOpen(null)}>Close</button></div>
           <p><span className={`pill st-${open.status}`}>{open.status.replace("_", " ")}</span> {open.summary}</p>
           {typeof open.config?.scope === "string" && (
             <div className="small"><b>Scope of this result</b> <span className="muted">(what was real, what was a stand-in, what was not assessed; visible to everyone)</span>
@@ -120,7 +125,8 @@ function Pentest({ me }: { me: Me }) {
   const [open, setOpen] = useState<Assessment | null>(null);
   const [f, setF] = useState({ product: "", target: "", profile: "standard", justification: "", authorised: false });
   const [err, setErr] = useState("");
-  const load = () => api<Assessment[]>("/assessments").then((r) => setRows(r.filter((a) => a.kind === "strix")));
+  const [pg, setPg] = useState(0);
+  const load = () => api<Assessment[]>("/assessments?kind=strix").then(setRows);
   useEffect(() => { api<Application[]>("/applications").then(setApps); api<typeof profiles>("/assessment-profiles").then(setProfiles); load(); }, []);
   const busy = rows.some((r) => ACTIVE.includes(r.status));
   useEffect(() => {
@@ -166,9 +172,9 @@ function Pentest({ me }: { me: Me }) {
       <table>
         <thead><tr><th>#</th><th>Product / target</th><th>Profile</th><th>Status</th><th>Started by</th><th>When</th><th /></tr></thead>
         <tbody>
-          {rows.map((a) => (
+          {rows.slice(pg * PAGE_SIZE, (pg + 1) * PAGE_SIZE).map((a) => (
             <tr key={a.id} className="click" onClick={() => api<Assessment>(`/assessments/${a.id}`).then(setOpen)}>
-              <td>{a.id}</td><td><b>{a.product}</b><br /><span className="muted small">{a.environment}: {a.target}</span></td><td>{a.profile}</td>
+              <td title={`run id ${a.id}`}>{a.n ?? a.id}</td><td><b>{a.product}</b><br /><span className="muted small">{a.environment}: {a.target}</span></td><td>{a.profile}</td>
               <td><span className={`pill st-${a.status}`}>{a.status.replace("_", " ")}</span>{a.runner === "stub" && <span className="pill stale"> stub</span>}</td>
               <td>{a.initiator}</td><td className="small">{new Date(a.created_at).toLocaleString()}</td>
               <td>{me.can_cve && ACTIVE.includes(a.status) && <button onClick={(e) => { e.stopPropagation(); cancel(a.id); }}>Cancel</button>}</td>
@@ -176,10 +182,11 @@ function Pentest({ me }: { me: Me }) {
           ))}
         </tbody>
       </table>
+      <Pager total={rows.length} page={pg} onPage={setPg} />
       {rows.length === 0 && <p className="muted">No pentests yet.</p>}
       {open && (
         <div className="card">
-          <div className="row"><h3>Pentest #{open.id}</h3><button onClick={() => setOpen(null)}>Close</button></div>
+          <div className="row"><h3>Pentest #{open.n ?? open.id} <span className="muted small">run id {open.id}</span></h3><button onClick={() => setOpen(null)}>Close</button></div>
           {open.justification && <p className="small">Justification: {open.justification}</p>}
           <pre className="log">{open.log || "No output yet."}</pre>
           <details><summary className="small muted">Authorised configuration (immutable snapshot)</summary><pre className="log">{JSON.stringify(open.config, null, 2)}</pre></details>
@@ -196,8 +203,10 @@ function Exploitability({ me }: { me: Me }) {
   const [open, setOpen] = useState<Assessment | null>(null);
   const [prod, setProd] = useState("");
   const [appId, setAppId] = useState("");
+  const [pg, setPg] = useState(0);
+  useEffect(() => setPg(0), [prod, appId]);
   const [err, setErr] = useState("");
-  const load = () => api<Assessment[]>("/assessments").then((r) => setRows(r.filter((a) => a.kind === "exploit")));
+  const load = () => api<Assessment[]>("/assessments?kind=exploit").then(setRows);
   useEffect(() => { api<Application[]>("/applications").then(setApps); load(); }, []);
   const busy = rows.some((r) => ACTIVE.includes(r.status));
   useEffect(() => {
@@ -217,9 +226,9 @@ function Exploitability({ me }: { me: Me }) {
       <table>
         <thead><tr><th>#</th><th>Finding</th><th>Application / repository</th><th>Status</th><th>Result</th><th>Started by</th><th>When</th><th /></tr></thead>
         <tbody>
-          {shown.map((a) => (
+          {shown.slice(pg * PAGE_SIZE, (pg + 1) * PAGE_SIZE).map((a) => (
             <tr key={a.id} className="click" onClick={() => api<Assessment>(`/assessments/${a.id}`).then(setOpen)}>
-              <td>{a.id}</td>
+              <td title={`run id ${a.id}`}>{a.n ?? a.id}</td>
               <td className="small">{a.finding ?? `finding ${a.finding_id ?? "(deleted)"}`}</td>
               <td><b>{a.application}</b><br /><span className="muted small">{a.target}</span></td>
               <td><span className={`pill st-${a.status}`}>{a.status.replace("_", " ")}</span>{ACTIVE.includes(a.status) && a.stage && <><br /><span className="muted small">{a.stage}</span></>}</td>
@@ -230,10 +239,11 @@ function Exploitability({ me }: { me: Me }) {
           ))}
         </tbody>
       </table>
+      <Pager total={shown.length} page={pg} onPage={setPg} />
       {shown.length === 0 && <p className="muted">No exploitability tests yet.</p>}
       {open && (
         <div className="card">
-          <div className="row"><h3>Exploitability test #{open.id}</h3><button onClick={() => setOpen(null)}>Close</button></div>
+          <div className="row"><h3>Exploitability test #{open.n ?? open.id} <span className="muted small">run id {open.id}</span></h3><button onClick={() => setOpen(null)}>Close</button></div>
           <p className="small">{open.finding ?? ""} · {open.target}</p>
           <p><span className={`pill st-${open.status}`}>{open.status.replace("_", " ")}</span> {open.summary}</p>
           {concl && <p className="small">{concl.rationale}</p>}

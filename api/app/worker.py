@@ -454,6 +454,26 @@ def run_code_review(db, a: Assessment):
         shutil.rmtree(work, ignore_errors=True)
 
 
+def retained_plan(db, target: str) -> tuple[dict, int] | None:
+    """The plan of the latest run of this repository that actually worked: a build check whose probes all passed, or a DSARI test whose sandbox checks all passed.
+    Its plan is stored as evidence (the last attempt's, which is the one that passed). Saves the model's cost, and its non-determinism, on every later run."""
+    for r in db.query(Assessment).filter(Assessment.target == target, Assessment.kind.in_(("dynamic", "exploit")), Assessment.status == "completed").order_by(Assessment.id.desc()).limit(15):
+        m = re.search(r"(\d+) of (\d+) probes passed", (r.summary if r.kind == "dynamic" else r.log) or "")
+        if not m or m.group(1) != m.group(2) or m.group(1) == "0":
+            continue
+        best, plan = -1, None
+        for e in db.query(EvidenceArtifact).filter(EvidenceArtifact.assessment_id == r.id, EvidenceArtifact.name.like("%plan.json")):
+            k = re.fullmatch(r"(?:attempt(\d+)/)?plan\.json", e.name)
+            if k and int(k.group(1) or 1) > best:
+                try:
+                    best, plan = int(k.group(1) or 1), json.loads(e.content)
+                except ValueError:
+                    pass
+        if plan:
+            return plan, r.id
+    return None
+
+
 def run_dynamic(db, a: Assessment):
     """Repository -> plan -> controlled build -> disposable deployment -> probe -> evidence -> sandbox destroyed (MVP Phase 2, slice 1).
 
@@ -482,6 +502,14 @@ def run_dynamic(db, a: Assessment):
                 bases.append(f"{host}/*")
         subs = {s.source: s.target for s in db.query(ImageSubstitution)}
         proposed, basis = prepare.prepare(src, bases, subs)
+        retained = None
+        if not basis.startswith(".srif/plan.json"):  # a plan the team wrote in the repository is theirs; otherwise reuse the last one that worked
+            hit = retained_plan(db, a.target)
+            if hit:
+                rp, rerrs = planlib.validate(hit[0])
+                df = ((rp.get("app") or {}).get("build") or {}).get("dockerfile")
+                if not rerrs and (not df or os.path.isfile(os.path.join(src, df))):
+                    retained, proposed, basis = hit[1], hit[0], f"the plan that worked in run id {hit[1]} (retained)"
         p, errs = planlib.validate(proposed)
         keep(db, a, "preparation.json", json.dumps({"basis": basis, "commit": sha, "proposed": proposed, "validated": p, "errors": errs}, indent=1))
         log(db, a, f"Plan from {basis}.")
@@ -489,7 +517,10 @@ def run_dynamic(db, a: Assessment):
             log(db, a, f"Unknown: {u}")
         entry, why_plan = gateway.check_for(db, "srif_standard", "source")
         analyser, why_analyse = gateway.check_for(db, "srif_analyse", "source")
-        if not analyser:
+        if retained:
+            log(db, a, f"Reusing the plan that worked in run id {retained}: the model is not asked to analyse or plan, and is asked to revise only if this plan fails.")
+            analyser = None
+        elif not analyser:
             log(db, a, f"Repository analysis skipped. {why_analyse}")
         siblings = sorted(r for (r,) in db.query(Observation.repository).filter_by(application_id=a.application_id).distinct() if r != a.target)  # the projects SRIF has seen for this application
         analysis = analyse_repo(db, a, analyser, src, siblings, proposed, can_build_siblings=bool(entry)) if analyser else None  # may stop the run early
@@ -503,7 +534,7 @@ def run_dynamic(db, a: Assessment):
                 sib_ctx[repo] = modelprep.gather(sib_cache[repo])
             except Stop as s:
                 log(db, a, f"Could not read sibling {repo} ({str(s).splitlines()[0]}).")
-        if entry:
+        if entry and not retained:
             try:  # the model writes the first plan; SRIF's own plan is its starting point and the fallback
                 p = revise(db, a, entry, src, None if errs else p, "", "", 1, analysis, siblings, first=True, sibling_ctx=sib_ctx)
             except Stop as s:

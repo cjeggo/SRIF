@@ -1,3 +1,4 @@
+import { outcomePill } from "./RunBlock";
 import { useEffect, useState } from "react";
 import FindingCard from "./FindingCard";
 import ProductApp from "./ProductApp";
@@ -16,6 +17,18 @@ const riskCell = (f: Finding, open: (id: number) => void) => {
   return link(r.id, r.status.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase()), `rs-${r.status}`, r.title);
 };
 
+const words = (o: string) => o.replace(/_/g, " ");
+/** The Tested column: only a DSARI test (a running application) gets a coloured result; a code review is shown beside it in grey, never in its place. */
+function testedCell(f: Finding) {
+  const d = f.tested?.dsari, r = f.tested?.review;
+  const rv = r?.outcome ? <span className="muted small" title={`AI code review (source only, not a test): ${words(r.outcome)}, ${r.confidence} confidence`}>review: {words(r.outcome)}</span> : null;
+  if (d?.outcome) return <><span className={`pill ${outcomePill(d.outcome)}`} title={`DSARI test against the running application: ${words(d.outcome)}, ${d.confidence} confidence`}>{words(d.outcome)}</span>{rv && <><br />{rv}</>}</>;
+  if (d && ["queued", "running"].includes(d.status)) return <span className="muted small">testing…</span>;
+  if (d?.status === "requires_intervention") return <><span className="pill stale" title="The application could not be started in a sandbox, so the test was refused. Open the finding for the reason.">refused</span>{rv && <><br />{rv}</>}</>;
+  if (d) return <><span className="pill stale" title="The test ran into a problem and produced no conclusion. Open the finding for the reason.">no result</span>{rv && <><br />{rv}</>}</>;
+  return rv ?? <span className="muted" title="Not tested">—</span>;
+}
+
 export default function Findings({ me, onOpenRisk }: { me: Me; onOpenRisk: (id: number) => void }) {
   const [apps, setApps] = useState<Application[]>([]);
   const [appId, setAppId] = useState("");
@@ -27,6 +40,7 @@ export default function Findings({ me, onOpenRisk }: { me: Me; onOpenRisk: (id: 
   const [hideDupes, setHideDupes] = useState(false);
   const [riskState, setRiskState] = useState("");
   const [due, setDue] = useState("");
+  const [tested, setTested] = useState("");
   const [sevs, setSevs] = useState<Set<string>>(new Set());
   const [q, setQ] = useState("");
   const [rows, setRows] = useState<Finding[]>([]);
@@ -50,17 +64,18 @@ export default function Findings({ me, onOpenRisk }: { me: Me; onOpenRisk: (id: 
     if (kevOnly) p.set("kev", "true");
     if (riskState) p.set("risk_state", riskState);
     if (due) p.set("due", due);
+    if (tested) p.set("tested", tested);
     if (sevs.size) p.set("severity", [...sevs].join(","));
     api<{ total: number; rows: Finding[] }>(`/findings/page?${p}`).then((r) => { if (live) { setRows(r.rows); setTotal(r.total); } });
     return () => { live = false; };
-  }, [appId, product, kind, source, state, kevOnly, q, sevs, riskState, due, hideDupes, page, tick]);
+  }, [appId, product, kind, source, state, kevOnly, q, sevs, riskState, due, tested, hideDupes, page, tick]);
   useEffect(() => { api<Application[]>("/applications").then(setApps); }, []);
   useEffect(() => {  // when each application was last synced and refreshed; only asked once a product or application is picked
     if (!product && !appId) { setFresh([]); return; }
     const p = new URLSearchParams(appId ? { application_id: appId } : { product });
     api<Fresh[]>(`/findings/freshness?${p}`).then(setFresh).catch(() => setFresh([]));
   }, [product, appId, tick]);
-  useEffect(() => setPage(0), [appId, product, kind, source, state, kevOnly, q, sevs, riskState, due, hideDupes]);
+  useEffect(() => setPage(0), [appId, product, kind, source, state, kevOnly, q, sevs, riskState, due, tested, hideDupes]);
 
   const needApp = () => { setMsg("Pick a product and an application first (the filters at the top), then try again."); return !appId; };
   const refresh = async () => {
@@ -105,6 +120,9 @@ export default function Findings({ me, onOpenRisk }: { me: Me; onOpenRisk: (id: 
         <select value={riskState} onChange={(e) => setRiskState(e.target.value)} title="Where the finding stands in the risk register">
           <option value="">Any risk status</option><option value="none">Not yet in a risk</option><option value="any">In a risk</option><option value="accepted">Risk accepted</option>
         </select>
+        <select value={tested} onChange={(e) => setTested(e.target.value)} title="Whether a DSARI exploitability test (against the running application) has been run. An AI code review is shown separately and never counts as tested.">
+          <option value="">Tested? Any</option><option value="dsari">Tested by DSARI</option><option value="review">Code review only</option><option value="refused">DSARI refused (would not run)</option><option value="none">Not tested</option>
+        </select>
         <select value={due} onChange={(e) => setDue(e.target.value)} title="Remediation deadline: counted from the vendor's fix release date">
           <option value="">Any deadline</option><option value="running">Clock running</option><option value="soon">Due within 14 days or overdue</option><option value="overdue">Overdue</option>
         </select>
@@ -135,7 +153,7 @@ export default function Findings({ me, onOpenRisk }: { me: Me; onOpenRisk: (id: 
       </details>
 
       <table>
-        <thead><tr><th>Finding</th><th>Type</th><th>Where</th><th>Source</th><th title="CVSS score where there is one, otherwise the scanner's own severity">Severity</th><th title="Listed by CISA as exploited in the wild">Exploited</th><th title="Where this finding stands in the risk register">Risk</th><th title="Remediation deadline, counted from when the vendor released the fix. Open a finding for the detail.">Due</th><th>Fixed in</th><th>Application / repo</th><th>Seen</th></tr></thead>
+        <thead><tr><th>Finding</th><th>Type</th><th>Where</th><th>Source</th><th title="CVSS score where there is one, otherwise the scanner's own severity">Severity</th><th title="Listed by CISA as exploited in the wild">Exploited</th><th title="DSARI exploitability test against the running application. Hover for detail. An AI code review (source only) shows in grey and is not a test.">Tested</th><th title="Where this finding stands in the risk register">Risk</th><th title="Remediation deadline, counted from when the vendor released the fix. Open a finding for the detail.">Due</th><th>Fixed in</th><th>Application / repo</th><th>Seen</th></tr></thead>
         <tbody>
           {shown.map((f) => (
             <tr key={f.id} className={`click ${f.state !== "open" ? "dim" : ""}`} onClick={() => setOpenId(f.id)}>
@@ -154,6 +172,7 @@ export default function Findings({ me, onOpenRisk }: { me: Me; onOpenRisk: (id: 
                   ? <span className="pill lvl-Critical" title={`CISA KEV: added ${day(f.kev_detail.added)}, fix due ${day(f.kev_detail.due)}${f.kev_detail.ransomware === "Known" ? ", used in ransomware campaigns" : ""}. ${f.kev_detail.action ?? ""}`}>Yes</span>
                   : <span className="muted" title="Not on the CISA KEV list. This does not mean it cannot be exploited.">—</span>}
               </td>
+              <td className="nw small">{testedCell(f)}</td>
               <td className="nw small">{riskCell(f, onOpenRisk)}</td>
               <td className="nw small"><ClockPill c={f.clock} /></td>
               <td className="nw">{PKG(f.kind) ? (f.fixed_version || <span className="muted small">unknown</span>) : <span className="muted small">n/a</span>}</td>

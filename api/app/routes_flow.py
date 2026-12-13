@@ -8,7 +8,7 @@ from urllib.parse import urlparse
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from . import config, jira, scans
@@ -235,14 +235,18 @@ def profiles(_: User = Depends(current_user)):
 
 
 @router.get("/assessments")
-def list_assessments(application_id: int | None = None, db: Session = Depends(get_db), _: User = Depends(current_user)):
+def list_assessments(application_id: int | None = None, kind: str = "", db: Session = Depends(get_db), _: User = Depends(current_user)):
     st = db.query(Assessment, Application.name).outerjoin(Application)
     if application_id:
         st = st.filter(Assessment.application_id == application_id)
+    if kind:
+        st = st.filter(Assessment.kind == kind)
+    # each run type counts from 1 on its own tab (the id is one counter shared by every type, so a tab's ids jump around): n = position within its type
+    seq = {i: n for i, n in db.query(Assessment.id, func.row_number().over(partition_by=Assessment.kind, order_by=Assessment.id))}
     rows = st.order_by(Assessment.id.desc()).limit(200).all()
     fids = {a.finding_id for a, _ in rows if a.finding_id}
     fnd = {f.id: f for f in db.query(Finding).filter(Finding.id.in_(fids))} if fids else {}
-    return [{**asm_out(a, n or ""), **({"finding": f"{fnd[a.finding_id].cve_id or fnd[a.finding_id].source_id} · {fnd[a.finding_id].component} {fnd[a.finding_id].version}"} if a.finding_id in fnd else {})} for a, n in rows]
+    return [{**asm_out(a, n or ""), "n": seq.get(a.id, a.id), **({"finding": f"{fnd[a.finding_id].cve_id or fnd[a.finding_id].source_id} · {fnd[a.finding_id].component} {fnd[a.finding_id].version}"} if a.finding_id in fnd else {})} for a, n in rows]
 
 
 @router.get("/assessments/{asm_id}")
@@ -252,6 +256,7 @@ def get_assessment(asm_id: int, db: Session = Depends(get_db), user: User = Depe
         raise HTTPException(404)
     app = db.get(Application, a.application_id) if a.application_id else None
     out = asm_out(a, app.name if app else "", with_log=True)
+    out["n"] = db.query(Assessment).filter(Assessment.kind == a.kind, Assessment.id <= a.id).count()
     if a.kind in ("dynamic", "exploit", "code-review") and user.role not in SECURITY:  # Decision 26: the conclusion for everyone, the detail for security roles
         out["log"] = ""
     return out

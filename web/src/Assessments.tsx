@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import Pager, { PAGE_SIZE } from "./Pager";
 import ProductApp from "./ProductApp";
 import { api, Application, Assessment, AssessmentKind, Me } from "./api";
 
@@ -14,6 +15,7 @@ export default function Assessments({ me }: { me: Me }) {
   const [repos, setRepos] = useState<string[]>([]);
   const [err, setErr] = useState("");
   const [prod, setProd] = useState("");
+  const [pg, setPg] = useState(0);
 
   const load = () => api<Assessment[]>("/assessments").then((r) => setRows(r.filter((a) => a.kind !== "dynamic" && a.kind !== "strix" && a.kind !== "exploit")));  // dynamic runs live on the DSARI page
   useEffect(() => { api<Application[]>("/applications").then(setApps); api<Record<string, Profile>>("/assessment-profiles").then(setProfiles); api<Record<string, AssessmentKind>>("/assessment-kinds").then((k) => { setKinds(k); const first = Object.keys(k).find((x) => x !== "dynamic" && x !== "strix"); if (first) setF((p) => ({ ...p, kind: first })); }); load(); }, []);
@@ -84,7 +86,7 @@ export default function Assessments({ me }: { me: Me }) {
       <table>
         <thead><tr><th>#</th><th>Application / target</th><th>Type</th><th>Status</th><th>Started by</th><th>When</th><th /></tr></thead>
         <tbody>
-          {rows.map((a) => (
+          {rows.slice(pg * PAGE_SIZE, (pg + 1) * PAGE_SIZE).map((a) => (
             <tr key={a.id} className="click" onClick={() => api<Assessment>(`/assessments/${a.id}`).then(setOpen)}>
               <td>{a.id}</td>
               <td><b>{a.application}</b><br /><span className="muted small">{a.environment}: {a.target}</span></td>
@@ -96,6 +98,7 @@ export default function Assessments({ me }: { me: Me }) {
           ))}
         </tbody>
       </table>
+      <Pager total={rows.length} page={pg} onPage={setPg} />
       {rows.length === 0 && <p className="muted">No scans yet.</p>}
       {open && (
         <div className="card">
