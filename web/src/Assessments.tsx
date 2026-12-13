@@ -105,11 +105,12 @@ export default function Assessments({ me }: { me: Me }) {
           <div className="row"><h3>Scan #{open.id}</h3><button onClick={() => setOpen(null)}>Close</button></div>
           {open.justification && <p className="small">Justification: {open.justification}</p>}
           {open.kind === "code-review" && <p className="small muted">{open.finding ?? ""} Strix read the source only; the application was never built or run. The finding card shows the conclusion; the brief, log and evidence stay here.</p>}
-          {open.kind === "code-review" && typeof open.config?.scope === "string" && (
+          {open.kind === "ai-sast" && <p className="small muted">Strix read the whole repository's source; the application was never built or run. What it reported is in Findings (source Strix, AI code scan); the log and Strix's own reports stay here.</p>}
+          {(open.kind === "code-review" || open.kind === "ai-sast") && typeof open.config?.scope === "string" && (
             <div className="small"><b>Scope of this result</b><pre style={{ whiteSpace: "pre-wrap", margin: "4px 0 10px" }}>{open.config.scope}</pre></div>
           )}
           <pre className="log">{open.log || "No output yet."}</pre>
-          {open.kind === "code-review" && <Evidence id={open.id} status={open.status} />}
+          {(open.kind === "code-review" || open.kind === "ai-sast") && <Evidence id={open.id} status={open.status} />}
           <details><summary className="small muted">Authorised configuration (immutable snapshot)</summary><pre className="log">{JSON.stringify(open.config, null, 2)}</pre></details>
         </div>
       )}

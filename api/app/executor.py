@@ -127,6 +127,7 @@ class StrixRun:
     has_source: bool = False
     exit_code: int | None = None
     report: dict = field(default_factory=dict)
+    files: dict = field(default_factory=dict)  # Strix's written reports (vulnerabilities/*.md, *.csv, penetration_test_report.md), capped
     instruction: str = ""
     destroyed: bool = False
     registries: list = field(default_factory=list)  # hosts this run may reach through the proxy (its configured LLM provider, nothing else)
@@ -1166,6 +1167,14 @@ def _run_strix(run: StrixRun):
         if found:
             with open(found, errors="replace") as fh:
                 run.report = json.load(fh)
+            base, total = os.path.dirname(found), 0
+            for rootd, _, files in os.walk(base):
+                for fn in sorted(files):
+                    if fn.endswith((".md", ".csv")) and total < 200_000 and len(run.files) < 60:
+                        with open(os.path.join(rootd, fn), errors="replace") as fh:
+                            txt = fh.read(25_000)
+                        run.files[os.path.relpath(os.path.join(rootd, fn), base)] = txt
+                        total += len(txt)
         run.state = "ok" if rc == 0 or (rc == 2 and run.report) else "failed"
         if run.state == "failed" and not run.error:
             run.error = f"strix exited {rc}" + ("" if run.report else " with no run.json produced")
@@ -1197,7 +1206,7 @@ def strix_read(run_id: str):
 @app.get("/strix-runs/{run_id}/report", dependencies=[Depends(auth)])
 def strix_get_report(run_id: str):
     run = get_strix(run_id)
-    return {"report": run.report, "log": run.log, "egress": {"allowed_registries": run.registries, "requests": run.egress}}
+    return {"report": run.report, "files": run.files, "log": run.log, "egress": {"allowed_registries": run.registries, "requests": run.egress}}
 
 
 @app.delete("/strix-runs/{run_id}", dependencies=[Depends(auth)])

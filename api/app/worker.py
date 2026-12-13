@@ -476,6 +476,79 @@ def run_code_review(db, a: Assessment):
         shutil.rmtree(work, ignore_errors=True)
 
 
+def run_ai_sast(db, a: Assessment):
+    """AI code scan (SAST page): Strix reads a whole repository, source only. What it reports is extracted by the model into findings and ingested like any
+    scanner's: re-found ones update, ones a later complete scan no longer reports become no_longer_detected. An unusable run never touches existing findings."""
+    entry, why = gateway.check_for(db, "dsari_exploit", "source")
+    if not entry:
+        raise Stop(why, "requires_intervention")
+    token, base = config.get("gitlab.token"), config.get("gitlab.url").rstrip("/")
+    if not token:
+        raise Stop("GitLab token is not configured (Admin > Settings).")
+    try:
+        ex = compute.Executor()
+    except compute.ProviderError as e:
+        raise Stop(str(e), "requires_intervention")
+    work, run_id = tempfile.mkdtemp(prefix="srif-sast-"), ""
+    try:
+        stage(db, a, "preparing")
+        src, sha = fetch_repo(db, a, work, base, token)
+        log(db, a, f"Source: {a.target} commit {sha[:12] or 'unknown'}. Strix reads it; the application is not built or run.")
+        archive = os.path.join(work, "src.tar.gz")
+        with tarfile.open(archive, "w:gz") as t:
+            t.add(src, arcname=".")
+        stage(db, a, "assessing")
+        bases = planlib.image_patterns(config.get("dsari.base_images"))[0]
+        scan_mode, max_budget, timeout_min = config.get("dsari.strix_scan_mode"), float(config.get("dsari.sast_max_budget_usd")), int(float(config.get("dsari.sast_timeout_minutes")))
+        llm_host = gateway.llm_host(entry)
+        run_id = ex.strix_create(f"sast-{a.id}", gateway.strix_env(entry), scan_mode, max_budget, timeout_min, bases, registries=[llm_host] if llm_host else [])["id"]
+        log(db, a, f"Strix run {run_id} provisioned (scan mode {scan_mode}, max budget ${max_budget:.2f}, {timeout_min} min limit).")
+        ex.strix_upload(run_id, archive)
+        ex.strix_start(run_id, exploit.SAST_BRIEF)
+        end = time.time() + timeout_min * 60 + 120
+        while True:
+            time.sleep(5)
+            st = ex.strix_status(run_id)
+            if st["state"] != "running":
+                break
+            db.refresh(a)
+            if a.cancel_requested:
+                raise Stop("Cancelled on request.")
+            if time.time() > end:
+                raise StrixStop("Strix did not stop at its own time limit.", "timed_out")
+        a.log = (a.log + st["log"][-5000:])[-50_000:]
+        rep = ex.strix_report(run_id)
+        keep(db, a, "strix-run.json", json.dumps(rep["report"], indent=1) if rep["report"] else "{}")
+        for name, txt in (rep.get("files") or {}).items():
+            keep(db, a, "strix/" + name, txt)
+        finished = st["state"] == "ok" and bool(rep["report"])
+        if not finished:
+            keep(db, a, "strix-failure.txt", (st.get("log") or "")[-20_000:])
+            raise StrixStop(exploit.strix_failure({**st, "log": st.get("log", "")}, timeout_min, max_budget) + " No findings were changed.", "failed")
+        report_text = exploit.strix_report_summary(rep["report"])
+        stage(db, a, "extracting")
+        ext = gateway.complete(db, entry, exploit.EXTRACT_SYSTEM, exploit.extract_user(a.target, report_text, rep.get("files") or {}), "sast_extract", a.id, 8000)
+        keep(db, a, "extraction-raw.txt", ext.get("text") or f"(no text; outcome {ext['outcome']})")
+        items = exploit.sast_items(ext["text"]) if ext["outcome"] == "ok" else None
+        if items is None:
+            raise StrixStop(f"Strix finished, but {entry.name} did not return a readable list of its findings ({ext['outcome']}). Existing findings were left unchanged; the raw reply and Strix's report are in the evidence.", "requires_intervention")
+        r = scans.ingest(db, a.application_id, scans.KINDS["ai-sast"]["source"], a.target, sha, items)
+        db.refresh(a)
+        a.summary = f"{r['total']} findings ({r['created']} new)"
+        a.config = {**a.config, "scope": f"Strix ({scan_mode} scan) read the source of {a.target} at commit {sha[:12]}. The application was not built or run; findings are an AI reading of the code, not confirmed exploits. "
+                                         f"{len(items)} reported: {r['created']} new, {r['updated']} still present; {r['no_longer_detected']} earlier AI-scan findings no longer reported."}
+        log(db, a, f"{r['total']} findings: {r['created']} new, {r['updated']} still present, {r['no_longer_detected']} no longer detected.")
+        a.status, a.finished_at = "completed", now()
+        db.commit()
+    finally:
+        if run_id:
+            try:
+                ex.strix_destroy(run_id)
+            except compute.ProviderError as e:
+                log(db, a, f"WARNING: Strix run {run_id} not confirmed destroyed ({e}).")
+        shutil.rmtree(work, ignore_errors=True)
+
+
 def retained_plan(db, target: str) -> tuple[dict, int, dict, list] | None:
     """The plan of the latest run of this repository that actually worked: a build check whose probes all passed, or a DSARI test whose sandbox checks all passed.
     Its plan is stored as evidence (the last attempt's, which is the one that passed). Saves the model's cost, and its non-determinism, on every later run."""
@@ -681,7 +754,7 @@ def main():
                 a = claim(db)
                 if a:
                     try:
-                        {"strix": run_stub, "dynamic": run_dynamic, "code-review": run_code_review, "exploit": run_exploit_live}.get(a.kind, run_repo_scan)(db, a)
+                        {"strix": run_stub, "dynamic": run_dynamic, "code-review": run_code_review, "ai-sast": run_ai_sast, "exploit": run_exploit_live}.get(a.kind, run_repo_scan)(db, a)
                     except Stop as s:
                         db.rollback()
                         a = db.get(Assessment, a.id)
