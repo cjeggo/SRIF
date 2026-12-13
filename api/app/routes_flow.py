@@ -252,7 +252,7 @@ def get_assessment(asm_id: int, db: Session = Depends(get_db), user: User = Depe
         raise HTTPException(404)
     app = db.get(Application, a.application_id) if a.application_id else None
     out = asm_out(a, app.name if app else "", with_log=True)
-    if a.kind in ("dynamic", "exploit") and user.role not in SECURITY:  # Decision 26: the conclusion for everyone, the detail for security roles
+    if a.kind in ("dynamic", "exploit", "code-review") and user.role not in SECURITY:  # Decision 26: the conclusion for everyone, the detail for security roles
         out["log"] = ""
     return out
 

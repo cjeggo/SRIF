@@ -229,7 +229,7 @@ class Assessment(Base):
     target: Mapped[str] = mapped_column(String(256))
     environment: Mapped[str] = mapped_column(String(16), default="")
     profile: Mapped[str] = mapped_column(String(32))
-    kind: Mapped[str] = mapped_column(String(16), default="strix")  # strix | sast | repo-scan | web-scan | dynamic | exploit
+    kind: Mapped[str] = mapped_column(String(16), default="strix")  # strix (live pentest) | sast | repo-scan | web-scan | dynamic | code-review (Strix on source) | exploit (DSARI, running app; not built)
     finding_id: Mapped[int | None] = mapped_column(ForeignKey("findings.id", ondelete="SET NULL"), nullable=True)  # exploit kind: the finding this run is targeted at
     status: Mapped[str] = mapped_column(String(24), default="queued")  # queued | running | completed | failed | cancelled | timed_out | requires_intervention
     stage: Mapped[str] = mapped_column(String(32), default="")

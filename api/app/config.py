@@ -46,10 +46,10 @@ REGISTRY = {
                                    "or one image such as docker.io/bitnami/kafka. Private registries need credentials, which are not supported yet."),
     "dsari.allow_notes": dict(group="Registry allow-lists", label="Descriptions of allow-list entries", secret=False, default="",
                               hint="What each allow-list entry is, shown next to it in Admin > Registries. Kept as JSON: {\"entry\": \"description\"}."),
-    "dsari.strix_scan_mode": dict(group="Test exploitability (Strix)", label="Test exploitability: scan depth", secret=False, default="quick", hint="quick, standard or deep. Quick is cheapest; raise it once accuracy work starts."),
-    "dsari.strix_max_budget_usd": dict(group="Test exploitability (Strix)", label="Test exploitability: Strix's max spend per test (USD)", secret=False, default="3", number=True,
-                                       hint="What Strix itself may spend on its model during one Test exploitability run. Not the live pentest profiles, and not SRIF's own model calls (brief and conclusion), which have their own budget under Models."),
-    "dsari.strix_timeout_minutes": dict(group="Test exploitability (Strix)", label="Test exploitability: time limit per test (minutes)", secret=False, default="20", number=True),
+    "dsari.strix_scan_mode": dict(group="Strix tests (code review, exploitability)", label="Strix test: scan depth", secret=False, default="quick", hint="quick, standard or deep. Quick is cheapest; raise it once accuracy work starts."),
+    "dsari.strix_max_budget_usd": dict(group="Strix tests (code review, exploitability)", label="Strix test: Strix's max spend per run (USD)", secret=False, default="3", number=True,
+                                       hint="What Strix itself may spend on its model during one AI code review or exploitability run. Not the live pentest profiles, and not SRIF's own model calls (brief and conclusion), which have their own budget under Models."),
+    "dsari.strix_timeout_minutes": dict(group="Strix tests (code review, exploitability)", label="Strix test: time limit per run (minutes)", secret=False, default="20", number=True),
     "models.uses": dict(group="Models", label="Which model does what", secret=False, default="", hint="JSON of task to model entry id. Set in Admin > Models."),
     "models.budget_usd": dict(group="Models", label="SRIF's own model calls: budget per run (USD)", secret=False, default="5", number=True,
                               hint="Covers SRIF's own model calls in one run (repository analysis, build plans, the exploitability brief and conclusion). It does not limit what Strix itself spends: that is set per flow under Strix limits."),
@@ -62,7 +62,7 @@ REGISTRY = {
 # Assessment profiles: budget and time limit are editable here; the launch form and the worker read them from these settings.
 PROFILE_DEFAULTS = {"quick": (2, 10, "Fast, shallow pass"), "standard": (10, 45, "Broad assessment"), "targeted": (5, 20, "Retest of a specific issue")}
 for _p, (_b, _m, _d) in PROFILE_DEFAULTS.items():
-    REGISTRY[f"strix.profile.{_p}.budget_usd"] = dict(group="Live pentest budgets (Strix)", label=f"Live pentest, {_p} profile: budget (USD)", secret=False, default=str(_b), number=True, hint=f"Live pentest only; Test exploitability has its own budget. {_d}")
+    REGISTRY[f"strix.profile.{_p}.budget_usd"] = dict(group="Live pentest budgets (Strix)", label=f"Live pentest, {_p} profile: budget (USD)", secret=False, default=str(_b), number=True, hint=f"Live pentest only; the Strix test settings have their own budget. {_d}")
     REGISTRY[f"strix.profile.{_p}.max_minutes"] = dict(group="Live pentest budgets (Strix)", label=f"Live pentest, {_p} profile: run time (minutes)", secret=False, default=str(_m), number=True)
 
 

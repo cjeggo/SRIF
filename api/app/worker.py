@@ -39,7 +39,7 @@ def claim(db) -> Assessment | None:
         return None
     a = db.query(Assessment).filter_by(status="queued").order_by(Assessment.id).with_for_update(skip_locked=True).first()
     if a:
-        a.status, a.started_at, a.runner = "running", now(), "stub" if a.kind == "strix" else scans.KINDS.get(a.kind, {}).get("source", a.kind)  # exploit has no scan-kind entry
+        a.status, a.started_at, a.runner = "running", now(), "stub" if a.kind == "strix" else scans.KINDS.get(a.kind, {}).get("source", a.kind)  # code-review has no scan-kind entry
         log(db, a, f"Claimed by worker. Profile {a.profile}, target {a.target} ({a.environment}).")
     return a
 
@@ -343,8 +343,8 @@ def revise(db, a: Assessment, entry, src: str, prev: dict | None, failure: str, 
     return p
 
 
-def run_exploit(db, a: Assessment):
-    """Targeted exploitability test for one finding (DSARI Phase 3 design section 3, "Test exploitability"). v1: Strix examines
+def run_code_review(db, a: Assessment):
+    """AI code review for one finding (SAST page; was the first "Test exploitability"). Strix examines
     a source checkout of the finding's own commit; it does not build or deploy the application (that is the next increment).
     Brief, Strix run and conclusion all use the one model entry set for task 'dsari_exploit' (Admin > Models)."""
     f = db.get(Finding, a.finding_id)
@@ -553,7 +553,7 @@ def main():
                 a = claim(db)
                 if a:
                     try:
-                        {"strix": run_stub, "dynamic": run_dynamic, "exploit": run_exploit}.get(a.kind, run_repo_scan)(db, a)
+                        {"strix": run_stub, "dynamic": run_dynamic, "code-review": run_code_review}.get(a.kind, run_repo_scan)(db, a)
                     except Stop as s:
                         db.rollback()
                         a = db.get(Assessment, a.id)

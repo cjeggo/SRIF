@@ -44,7 +44,7 @@ export default function Assessments({ me }: { me: Me }) {
   return (
     <>
       <h2>SAST</h2>
-      <p className="muted small">Static scans of source code and repositories. Jobs are queued by the API and run by a separate worker; scans are real and read-only. Dynamic testing (sandbox runs, exploitability) is on the DSARI page. The AI penetration test is on the DSARI page.</p>
+      <p className="muted small">Static scans of source code and repositories, including AI code review of a finding (launched from the finding). Jobs are queued by the API and run by a separate worker; scans are real and read-only. Dynamic testing (sandbox runs, exploitability) is on the DSARI page. The AI penetration test is on the DSARI page.</p>
       {me.can_cve && (
         <form className="card grid" onSubmit={launch}>
           <label className="wide">Scan type
@@ -88,7 +88,7 @@ export default function Assessments({ me }: { me: Me }) {
             <tr key={a.id} className="click" onClick={() => api<Assessment>(`/assessments/${a.id}`).then(setOpen)}>
               <td>{a.id}</td>
               <td><b>{a.application}</b><br /><span className="muted small">{a.environment}: {a.target}</span></td>
-              <td>{kinds[a.kind]?.label ?? a.kind}{a.kind === "strix" && <><br /><span className="muted small">{a.profile}</span></>}</td>
+              <td>{a.kind === "code-review" ? "AI code review (Strix, source only)" : kinds[a.kind]?.label ?? a.kind}{a.kind === "strix" && <><br /><span className="muted small">{a.profile}</span></>}</td>
               <td><span className={`pill st-${a.status}`}>{a.status.replace("_", " ")}{a.cancel_requested && a.status === "running" ? " (cancelling)" : ""}</span>{a.status === "running" && a.stage && <><br /><span className="muted small">{a.stage.replace("_", " ")}</span></>}{a.runner === "stub" && <span className="pill stale"> stub</span>}</td>
               <td>{a.initiator}</td><td className="small">{new Date(a.created_at).toLocaleString()}</td>
               <td>{me.can_cve && (a.status === "queued" || a.status === "running") && <button onClick={(e) => { e.stopPropagation(); cancel(a.id); }}>Cancel</button>}</td>
@@ -101,7 +101,12 @@ export default function Assessments({ me }: { me: Me }) {
         <div className="card">
           <div className="row"><h3>Scan #{open.id}</h3><button onClick={() => setOpen(null)}>Close</button></div>
           {open.justification && <p className="small">Justification: {open.justification}</p>}
+          {open.kind === "code-review" && <p className="small muted">{open.finding ?? ""} Strix read the source only; the application was never built or run. The finding card shows the conclusion; the brief, log and evidence stay here.</p>}
+          {open.kind === "code-review" && typeof open.config?.scope === "string" && (
+            <div className="small"><b>Scope of this result</b><pre style={{ whiteSpace: "pre-wrap", margin: "4px 0 10px" }}>{open.config.scope}</pre></div>
+          )}
           <pre className="log">{open.log || "No output yet."}</pre>
+          {open.kind === "code-review" && <Evidence id={open.id} status={open.status} />}
           <details><summary className="small muted">Authorised configuration (immutable snapshot)</summary><pre className="log">{JSON.stringify(open.config, null, 2)}</pre></details>
         </div>
       )}

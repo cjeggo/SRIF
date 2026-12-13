@@ -233,8 +233,8 @@ def findings_freshness(application_id: int | None = None, product: str = "", db:
     return [{"id": a.id, "name": a.name, **{k: last.get((f"application:{a.id}", act)) for act, k in FRESH.items()}, "auto_failed": failed(a)} for a in apps]
 
 
-def _latest_exploit(db: Session, finding_id: int) -> dict | None:
-    a = db.query(Assessment).filter_by(kind="exploit", finding_id=finding_id).order_by(Assessment.id.desc()).first()
+def _latest_review(db: Session, finding_id: int) -> dict | None:
+    a = db.query(Assessment).filter_by(kind="code-review", finding_id=finding_id).order_by(Assessment.id.desc()).first()
     if not a:
         return None
     last = next((ln for ln in reversed((a.log or "").splitlines()) if ln.strip()), "")
@@ -243,22 +243,22 @@ def _latest_exploit(db: Session, finding_id: int) -> dict | None:
             "conclusion": (a.config or {}).get("conclusion"), "scope": (a.config or {}).get("scope")}
 
 
-@router.post("/findings/{finding_id}/test-exploitability", status_code=201)
-def test_exploitability(finding_id: int, db: Session = Depends(get_db), user: User = Depends(require(*SECURITY))):
-    """Launch a targeted exploitability test (Strix) for this one finding (DSARI Phase 3, section 3). v1: a source checkout
-    of the finding's own commit; no live deployment yet."""
+@router.post("/findings/{finding_id}/code-review", status_code=201)
+def code_review(finding_id: int, db: Session = Depends(get_db), user: User = Depends(require(*SECURITY))):
+    """Launch an AI code review (Strix reading the source at the finding's own commit) for this one finding. Source only: it never builds
+    or runs the application. DSARI exploitability testing, which does, is a separate flow (Decision 37)."""
     f = db.get(Finding, finding_id)
     if not f:
         raise HTTPException(404, "Finding not found")
     if not f.repository:
         raise HTTPException(422, "this finding has no repository to test")
-    if db.query(Assessment).filter_by(kind="exploit", finding_id=f.id).filter(Assessment.status.in_(("queued", "running"))).first():
+    if db.query(Assessment).filter_by(kind="code-review", finding_id=f.id).filter(Assessment.status.in_(("queued", "running"))).first():
         raise HTTPException(409, "a test for this finding is already queued or running")
-    a = Assessment(application_id=f.application_id, target=f.repository, environment="repository", profile="exploit", kind="exploit",
+    a = Assessment(application_id=f.application_id, target=f.repository, environment="repository", profile="code-review", kind="code-review",
                    finding_id=f.id, initiator=user.username, config={"finding": f.source_id, "application": f.application_id})
     db.add(a)
     db.flush()
-    audit(db, user, "findings.test_exploitability", f"finding:{f.id}", {"assessment_id": a.id})
+    audit(db, user, "findings.code_review", f"finding:{f.id}", {"assessment_id": a.id})
     db.commit()
     return {"id": a.id, "status": a.status}
 
@@ -282,7 +282,7 @@ def finding_detail(finding_id: int, db: Session = Depends(get_db), _: User = Dep
     out["source_url"] = (f"{config.get('gitlab.url').rstrip('/')}/{f.repository}/-/blob/{f.commit_sha or 'HEAD'}/{path}{line}" if path else "")  # HEAD = latest when no commit was recorded
     out["risks"] = [{"id": r.id, "title": r.title, "residual": r.residual, "status": r.status}
                     for r in db.query(Risk).join(RiskFinding, RiskFinding.risk_id == Risk.id).filter(RiskFinding.finding_id == f.id)]
-    out["exploit_test"] = _latest_exploit(db, f.id)
+    out["code_review"] = _latest_review(db, f.id)
     return out
 
 
