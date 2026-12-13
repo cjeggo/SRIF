@@ -685,7 +685,7 @@ def run_dynamic(db, a: Assessment):
         archive = os.path.join(work, "src.tar.gz")
         with tarfile.open(archive, "w:gz") as t:
             t.add(src, arcname=".")
-        attempts = MAX_ATTEMPTS if entry else 1
+        attempts = (6 if a.kind == "app-test" else MAX_ATTEMPTS) if entry else 1  # a whole application has more to get wrong: more revisions
         regs = planlib.hosts([urlparse(base).hostname or ""] + planlib.hosts(config.get("dsari.registries"))[0]
                              + [urlparse(c.url).hostname or "" for c in conns if c.purpose in ("packages", "both")])[0]
         creds = [{"name": c.name, "kind": c.kind, "host": urlparse(c.url).hostname or "", "url": c.url, "purpose": c.purpose, "username": c.username, "token": config.decrypt(c.token)}
