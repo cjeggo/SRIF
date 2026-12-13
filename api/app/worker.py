@@ -370,7 +370,7 @@ def run_exploit(db, a: Assessment):
 
         stage(db, a, "briefing")
         description = (f.detail or {}).get("description") or f.title
-        brief = gateway.complete(db, entry, exploit.BRIEF_SYSTEM, exploit.brief_user(f, f.repository, sha, description), "exploit_brief", a.id, 1500)
+        brief = gateway.complete(db, entry, exploit.BRIEF_SYSTEM, exploit.brief_user(f, f.repository, sha, description), "exploit_brief", a.id, 4000)
         if brief["outcome"] != "ok":
             raise Stop(f"{entry.name} did not return a testing brief ({brief['outcome']}).", "requires_intervention")
         brief_text = brief["text"].strip()
@@ -411,7 +411,8 @@ def run_exploit(db, a: Assessment):
             raise Stop(exploit.strix_failure({**st, "log": st.get("log", "")}, timeout_min, max_budget), "failed")
 
         stage(db, a, "concluding")
-        concl = gateway.complete(db, entry, exploit.CONCLUDE_SYSTEM, exploit.conclude_user(f, brief_text, strix_summary, finished), "exploit_conclude", a.id, 800)
+        concl = gateway.complete(db, entry, exploit.CONCLUDE_SYSTEM, exploit.conclude_user(f, brief_text, strix_summary, finished), "exploit_conclude", a.id, 4000)  # a reasoning model spends part of this thinking: 800 cut the JSON off mid-reply
+        keep(db, a, "conclusion-raw.txt", concl.get("text") or f"(no text; outcome {concl['outcome']})")
         result = exploit.parse_conclusion(concl["text"]) if concl["outcome"] == "ok" else {"outcome": "insufficient_evidence", "confidence": "low",
                  "rationale": f"The conclusion step did not return an answer ({concl['outcome']}); recorded as insufficient evidence, never as safe."}
         if not finished and result["outcome"] not in ("insufficient_evidence",):
