@@ -609,7 +609,7 @@ def run_dynamic(db, a: Assessment):
         subs = {s.source: s.target for s in db.query(ImageSubstitution)}
         proposed, basis = prepare.prepare(src, bases, subs)
         retained = None
-        if not basis.startswith(".srif/plan.json"):  # a plan the team wrote in the repository is theirs; otherwise reuse the last one that worked
+        if not basis.startswith(".srif/plan.json") and a.kind != "app-test":  # a plan the team wrote in the repository is theirs; otherwise reuse the last one that worked (not for a full application test: it must re-analyse what else to build)
             hit = retained_plan(db, a.target)
             if hit:
                 rp, rerrs = planlib.validate(hit[0])
