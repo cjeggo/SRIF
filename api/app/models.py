@@ -224,7 +224,8 @@ class Assessment(Base):
 
     __tablename__ = "assessments"
     id: Mapped[int] = mapped_column(primary_key=True)
-    application_id: Mapped[int] = mapped_column(ForeignKey("applications.id"), index=True)
+    application_id: Mapped[int | None] = mapped_column(ForeignKey("applications.id"), index=True, nullable=True)  # empty for a live pentest: it belongs to a product, not one application (Decision 36)
+    product: Mapped[str] = mapped_column(String(64), default="")  # set for a live pentest
     target: Mapped[str] = mapped_column(String(256))
     environment: Mapped[str] = mapped_column(String(16), default="")
     profile: Mapped[str] = mapped_column(String(32))

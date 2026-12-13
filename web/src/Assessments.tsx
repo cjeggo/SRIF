@@ -9,14 +9,14 @@ export default function Assessments({ me }: { me: Me }) {
   const [profiles, setProfiles] = useState<Record<string, Profile>>({});
   const [rows, setRows] = useState<Assessment[]>([]);
   const [open, setOpen] = useState<Assessment | null>(null);
-  const [f, setF] = useState({ kind: "strix", app: "", target: "", profile: "standard", justification: "" });
+  const [f, setF] = useState({ kind: "", app: "", target: "", profile: "standard", justification: "" });
   const [kinds, setKinds] = useState<Record<string, AssessmentKind>>({});
   const [repos, setRepos] = useState<string[]>([]);
   const [err, setErr] = useState("");
   const [prod, setProd] = useState("");
 
-  const load = () => api<Assessment[]>("/assessments").then((r) => setRows(r.filter((a) => a.kind !== "dynamic")));  // dynamic runs live on the DSARI page
-  useEffect(() => { api<Application[]>("/applications").then(setApps); api<Record<string, Profile>>("/assessment-profiles").then(setProfiles); api<Record<string, AssessmentKind>>("/assessment-kinds").then(setKinds); load(); }, []);
+  const load = () => api<Assessment[]>("/assessments").then((r) => setRows(r.filter((a) => a.kind !== "dynamic" && a.kind !== "strix")));  // dynamic runs live on the DSARI page
+  useEffect(() => { api<Application[]>("/applications").then(setApps); api<Record<string, Profile>>("/assessment-profiles").then(setProfiles); api<Record<string, AssessmentKind>>("/assessment-kinds").then((k) => { setKinds(k); const first = Object.keys(k).find((x) => x !== "dynamic" && x !== "strix"); if (first) setF((p) => ({ ...p, kind: first })); }); load(); }, []);
   useEffect(() => { if (f.app) api<string[]>(`/applications/${f.app}/scan-repositories`).then(setRepos); else setRepos([]); }, [f.app]);
 
   const active = rows.some((r) => r.status === "queued" || r.status === "running");
@@ -44,12 +44,12 @@ export default function Assessments({ me }: { me: Me }) {
   return (
     <>
       <h2>SAST</h2>
-      <p className="muted small">Static scans of source code and repositories. Jobs are queued by the API and run by a separate worker; scans are real and read-only. Dynamic testing (sandbox runs, exploitability) is on the DSARI page. The AI penetration test runner below is still a <b>stub</b> and is moving to DSARI.</p>
+      <p className="muted small">Static scans of source code and repositories. Jobs are queued by the API and run by a separate worker; scans are real and read-only. Dynamic testing (sandbox runs, exploitability) is on the DSARI page. The AI penetration test is on the DSARI page.</p>
       {me.can_cve && (
         <form className="card grid" onSubmit={launch}>
           <label className="wide">Scan type
             <select value={f.kind} onChange={(e) => setF({ ...f, kind: e.target.value, target: "" })}>
-              {Object.entries(kinds).filter(([k]) => k !== "dynamic").map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}
+              {Object.entries(kinds).filter(([k]) => k !== "dynamic" && k !== "strix").map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}
             </select>
             {kind && <span className="small">{kind.description}{kind.active && " Production targets need CISO/CTO authorisation."}</span>}
           </label>

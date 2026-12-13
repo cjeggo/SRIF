@@ -21,6 +21,8 @@ MIGRATIONS = [
     "ALTER TABLE findings ALTER COLUMN source_id TYPE varchar(200)",
     "ALTER TABLE findings ADD COLUMN IF NOT EXISTS detail json NOT NULL DEFAULT '{}'::json",
     "ALTER TABLE assessments ADD COLUMN IF NOT EXISTS kind varchar(16) NOT NULL DEFAULT 'strix'",
+    "ALTER TABLE assessments ADD COLUMN IF NOT EXISTS product varchar(64) NOT NULL DEFAULT ''",
+    "ALTER TABLE assessments ALTER COLUMN application_id DROP NOT NULL",
     "ALTER TABLE findings ADD COLUMN IF NOT EXISTS kind varchar(16) NOT NULL DEFAULT 'dependency'",
     "ALTER TABLE findings ADD COLUMN IF NOT EXISTS location varchar(300) NOT NULL DEFAULT ''",
     "ALTER TABLE applications ADD COLUMN IF NOT EXISTS product varchar(64) NOT NULL DEFAULT ''",

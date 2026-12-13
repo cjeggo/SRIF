@@ -4,6 +4,7 @@ Rules from the design: Jira closure moves work to 'awaiting_verification', never
 repeat requests must not create duplicate tickets (FR-JIRA-05); the API queues assessments but never runs scanners.
 """
 from datetime import date
+from urllib.parse import urlparse
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
@@ -201,7 +202,7 @@ ACTIVE = ("queued", "running")
 
 
 def asm_out(a: Assessment, app_name: str = "", with_log: bool = False) -> dict:
-    out = {"id": a.id, "application_id": a.application_id, "application": app_name, "target": a.target, "environment": a.environment,
+    out = {"id": a.id, "application_id": a.application_id, "application": app_name, "product": a.product, "target": a.target, "environment": a.environment,
            "profile": a.profile, "kind": a.kind, "status": a.status, "stage": a.stage, "summary": a.summary, "cancel_requested": a.cancel_requested, "runner": a.runner, "initiator": a.initiator,
            "created_at": a.created_at, "started_at": a.started_at, "finished_at": a.finished_at, "config": a.config}
     if with_log:
@@ -235,10 +236,10 @@ def profiles(_: User = Depends(current_user)):
 
 @router.get("/assessments")
 def list_assessments(application_id: int | None = None, db: Session = Depends(get_db), _: User = Depends(current_user)):
-    st = db.query(Assessment, Application.name).join(Application)
+    st = db.query(Assessment, Application.name).outerjoin(Application)
     if application_id:
         st = st.filter(Assessment.application_id == application_id)
-    return [asm_out(a, n) for a, n in st.order_by(Assessment.id.desc()).limit(200)]
+    return [asm_out(a, n or "") for a, n in st.order_by(Assessment.id.desc()).limit(200)]
 
 
 @router.get("/assessments/{asm_id}")
@@ -246,7 +247,8 @@ def get_assessment(asm_id: int, db: Session = Depends(get_db), user: User = Depe
     a = db.get(Assessment, asm_id)
     if not a:
         raise HTTPException(404)
-    out = asm_out(a, db.get(Application, a.application_id).name, with_log=True)
+    app = db.get(Application, a.application_id) if a.application_id else None
+    out = asm_out(a, app.name if app else "", with_log=True)
     if a.kind == "dynamic" and user.role not in SECURITY:  # Decision 26: the conclusion for everyone, the detail for security roles
         out["log"] = ""
     return out
@@ -271,8 +273,8 @@ def launch(app_id: int, b: AssessmentIn, db: Session = Depends(get_db), user: Us
     app = db.get(Application, app_id)
     if not app:
         raise HTTPException(404)
-    if b.kind not in scans.KINDS:
-        raise HTTPException(422, f"kind must be one of {', '.join(scans.KINDS)}")
+    if b.kind not in scans.KINDS or b.kind == "strix":  # the live pentest is launched per product, below
+        raise HTTPException(422, f"kind must be one of {', '.join(k for k in scans.KINDS if k != 'strix')}")
     if db.query(Assessment).filter(Assessment.target == b.target, Assessment.kind == b.kind, Assessment.status.in_(ACTIVE)).first():
         raise HTTPException(409, "an assessment of this target is already queued or running")
     base = {"kind": b.kind, "target": b.target, "application": app.name, "testing_policy": app.testing_policy,
@@ -302,6 +304,54 @@ def launch(app_id: int, b: AssessmentIn, db: Session = Depends(get_db), user: Us
     audit(db, user, "assessment.launch", f"assessment:{a.id}", {"kind": a.kind, "target": a.target, "profile": a.profile, "environment": a.environment})
     db.commit()
     return asm_out(a, app.name)
+
+
+class PentestIn(BaseModel):
+    product: str
+    target: str
+    profile: str
+    justification: str = ""
+    authorised: bool = False  # "I am authorised to test this host"
+
+
+def _norm_url(u: str) -> str:
+    return u.strip().lower().rstrip("/")
+
+
+@router.post("/pentests", status_code=201)
+def launch_pentest(b: PentestIn, db: Session = Depends(get_db), user: User = Depends(require(*SECURITY))):
+    """Live pentest of a product's running system (Decision 36). The target is typed, so the production gate is decided here:
+    only a target that matches a non-production environment of one of the product's applications skips CISO/CTO authorisation."""
+    apps = [a for a in db.scalars(select(Application)) if a.product and a.product.lower() == b.product.strip().lower()]
+    if not apps:
+        raise HTTPException(422, "unknown product")
+    u = urlparse(b.target.strip())
+    if u.scheme not in ("http", "https") or not u.hostname:
+        raise HTTPException(422, "target must be an http(s) URL")
+    profs = config.profiles()
+    if b.profile not in profs:
+        raise HTTPException(422, f"profile must be one of {', '.join(profs)}")
+    if not b.authorised:
+        raise HTTPException(422, "confirm you are authorised to test this host")
+    env = next((e for a in apps for e in a.environments if e.target and _norm_url(e.target) == _norm_url(b.target)), None)
+    env_type = env.type if env else "unlisted"  # ponytail: no host deny-list yet; unlisted counts as production-like
+    if env_type in ("prod", "unlisted"):
+        if user.role not in ACCEPTERS:
+            raise HTTPException(403, "this target is production or not a listed environment of the product: CISO/CTO authorisation is needed")
+        if not b.justification.strip():
+            raise HTTPException(422, "a justification is required for production or unlisted targets")
+    target = b.target.strip()
+    if db.query(Assessment).filter(Assessment.target == target, Assessment.kind == "strix", Assessment.status.in_(ACTIVE)).first():
+        raise HTTPException(409, "a pentest of this target is already queued or running")
+    cfg = {"kind": "strix", "target": target, "product": apps[0].product, "profile": b.profile, **profs[b.profile], "environment": env_type,
+           "authorised_by": user.username, "authorised_on": str(date.today()), "authorised_host_confirmed": True}
+    a = Assessment(product=apps[0].product, target=target, environment=env_type, profile=b.profile, kind="strix", initiator=user.username,
+                   justification=b.justification.strip(), config=cfg)
+    db.add(a)
+    db.flush()
+    audit(db, user, "assessment.launch", f"assessment:{a.id}", {"kind": "strix", "product": a.product, "target": a.target, "profile": a.profile, "environment": env_type})
+    db.commit()
+    return asm_out(a)
 
 
 @router.post("/assessments/{asm_id}/cancel")
