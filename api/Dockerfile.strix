@@ -4,5 +4,12 @@
 # on 2026-12-13. The executor invokes this image per Strix run over the same Docker socket it already owns (api/app/executor.py
 # `_run_strix_subprocess`); strix-agent manages its own further sandbox container through that same socket, mounted in below.
 FROM python:3.13-slim
+# The executor's start-up image sweep spares images with this label.
+LABEL srif.keep="true"
+ARG DOCKER_VERSION=27.5.1
+# Strix starts its own sandbox container, so it needs the Docker CLI (same static binary the executor image uses).
+RUN ARCH=$(uname -m) \
+ && apt-get update && apt-get install -y --no-install-recommends curl ca-certificates && rm -rf /var/lib/apt/lists/* \
+ && curl -fsSL "https://download.docker.com/linux/static/stable/${ARCH}/docker-${DOCKER_VERSION}.tgz" | tar -xz -C /usr/local/bin --strip-components=1 docker/docker
 RUN pip install --no-cache-dir strix-agent==1.8.0
 ENTRYPOINT ["strix"]

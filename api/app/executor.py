@@ -708,7 +708,8 @@ def reap_all():
     os.makedirs(STRIX_WORKDIR, exist_ok=True)
     subprocess.run(["docker", "builder", "prune", "-af"], capture_output=True)
     # pulled base images are tracked in memory only, so after a restart every image no container uses is removed (the executor's own is in use)
-    subprocess.run(["docker", "image", "prune", "-af"], capture_output=True)
+    # ...except the Strix runner image (built by hand, label srif.keep): its removal here made every later test fail with exit 125
+    subprocess.run(["docker", "image", "prune", "-af", "--filter", "label!=srif.keep=true"], capture_output=True)
 
 
 def reaper():
