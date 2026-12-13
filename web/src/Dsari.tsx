@@ -21,11 +21,7 @@ export default function Dsari({ me }: { me: Me }) {
       </nav>
       {section === "dynamic" && <Dynamic me={me} />}
       {section === "pentest" && <Pentest me={me} />}
-      {section === "exploitability" && (
-        <div className="card"><h3>Exploitability Intelligence</h3>
-          <p>Establishes whether a finding is exploitable in its application: is the component present, is the vulnerable code reachable, can attacker input reach it, do the preconditions hold, and do controls prevent it. Conclusions: confirmed exploitable, demonstrated to be prevented, likely, potentially, not currently exploitable on the evidence, or insufficient evidence. A failed exploit attempt is never treated as proof of safety.</p>
-          <p className="muted small">Not built yet (Phase 3). It runs on top of Dynamic Assessment.</p></div>
-      )}
+      {section === "exploitability" && <Exploitability me={me} />}
       {section === "remediation" && (
         <div className="card"><h3>Remediation Intelligence</h3>
           <p>Separates "the library maintainer has fixed it" from "the vendor has shipped a product release that contains the fix", keeps the upstream, vendor, validation and deployment dates apart, watches vendor releases, and checks a candidate fix against the vulnerable baseline under the same tests.</p>
@@ -187,6 +183,67 @@ function Pentest({ me }: { me: Me }) {
           {open.justification && <p className="small">Justification: {open.justification}</p>}
           <pre className="log">{open.log || "No output yet."}</pre>
           <details><summary className="small muted">Authorised configuration (immutable snapshot)</summary><pre className="log">{JSON.stringify(open.config, null, 2)}</pre></details>
+        </div>
+      )}
+    </>
+  );
+}
+
+/** Targeted exploitability tests (launched from a finding). The detail lives here only; the finding shows the conclusion. */
+function Exploitability({ me }: { me: Me }) {
+  const [apps, setApps] = useState<Application[]>([]);
+  const [rows, setRows] = useState<Assessment[]>([]);
+  const [open, setOpen] = useState<Assessment | null>(null);
+  const [prod, setProd] = useState("");
+  const [appId, setAppId] = useState("");
+  const [err, setErr] = useState("");
+  const load = () => api<Assessment[]>("/assessments").then((r) => setRows(r.filter((a) => a.kind === "exploit")));
+  useEffect(() => { api<Application[]>("/applications").then(setApps); load(); }, []);
+  const busy = rows.some((r) => ACTIVE.includes(r.status));
+  useEffect(() => {
+    if (!busy && !open) return;
+    const t = setInterval(() => { load(); if (open) api<Assessment>(`/assessments/${open.id}`).then(setOpen); }, 3000);
+    return () => clearInterval(t);
+  }, [busy, open?.id]);
+  const cancel = async (id: number) => { try { await api(`/assessments/${id}/cancel`, "POST"); load(); } catch (x) { setErr((x as Error).message); } };
+  const shown = rows.filter((a) => (!appId || String(a.application_id) === appId) && (!prod || apps.find((x) => x.id === a.application_id)?.product.toLowerCase() === prod.toLowerCase()));
+  const concl = open?.config?.conclusion as { outcome: string; confidence: string; rationale: string } | undefined;
+  return (
+    <>
+      <p className="small">Does this vulnerability actually work in this application? Start a test from a finding (open it, then <b>Test exploitability</b>). Strix examines a source checkout of the finding's own commit.
+        The result shows on the finding; the brief, the run log and the evidence stay here. A failed attempt is never treated as proof of safety.</p>
+      <div className="row"><ProductApp apps={apps} product={prod} appId={appId} onChange={(p, a) => { setProd(p); setAppId(a); }} /></div>
+      {err && <p className="error">{err}</p>}
+      <table>
+        <thead><tr><th>#</th><th>Finding</th><th>Application / repository</th><th>Status</th><th>Result</th><th>Started by</th><th>When</th><th /></tr></thead>
+        <tbody>
+          {shown.map((a) => (
+            <tr key={a.id} className="click" onClick={() => api<Assessment>(`/assessments/${a.id}`).then(setOpen)}>
+              <td>{a.id}</td>
+              <td className="small">{a.finding ?? `finding ${a.finding_id ?? "(deleted)"}`}</td>
+              <td><b>{a.application}</b><br /><span className="muted small">{a.target}</span></td>
+              <td><span className={`pill st-${a.status}`}>{a.status.replace("_", " ")}</span>{ACTIVE.includes(a.status) && a.stage && <><br /><span className="muted small">{a.stage}</span></>}</td>
+              <td className="small">{a.summary}</td>
+              <td>{a.initiator}</td><td className="small">{new Date(a.created_at).toLocaleString()}</td>
+              <td>{me.can_cve && ACTIVE.includes(a.status) && <button onClick={(e) => { e.stopPropagation(); cancel(a.id); }}>Cancel</button>}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {shown.length === 0 && <p className="muted">No exploitability tests yet.</p>}
+      {open && (
+        <div className="card">
+          <div className="row"><h3>Exploitability test #{open.id}</h3><button onClick={() => setOpen(null)}>Close</button></div>
+          <p className="small">{open.finding ?? ""} · {open.target}</p>
+          <p><span className={`pill st-${open.status}`}>{open.status.replace("_", " ")}</span> {open.summary}</p>
+          {concl && <p className="small">{concl.rationale}</p>}
+          {typeof open.config?.scope === "string" && (
+            <div className="small"><b>Scope of this result</b>
+              <pre style={{ whiteSpace: "pre-wrap", margin: "4px 0 10px" }}>{open.config.scope}</pre></div>
+          )}
+          {me.can_cve
+            ? <><pre className="log">{open.log || "No output yet."}</pre><Evidence id={open.id} status={open.status} /></>
+            : <p className="muted small">The run log, brief and evidence are visible to the security, CISO/CTO and admin roles.</p>}
         </div>
       )}
     </>

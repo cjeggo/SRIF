@@ -202,7 +202,7 @@ ACTIVE = ("queued", "running")
 
 
 def asm_out(a: Assessment, app_name: str = "", with_log: bool = False) -> dict:
-    out = {"id": a.id, "application_id": a.application_id, "application": app_name, "product": a.product, "target": a.target, "environment": a.environment,
+    out = {"id": a.id, "application_id": a.application_id, "application": app_name, "product": a.product, "finding_id": a.finding_id, "target": a.target, "environment": a.environment,
            "profile": a.profile, "kind": a.kind, "status": a.status, "stage": a.stage, "summary": a.summary, "cancel_requested": a.cancel_requested, "runner": a.runner, "initiator": a.initiator,
            "created_at": a.created_at, "started_at": a.started_at, "finished_at": a.finished_at, "config": a.config}
     if with_log:
@@ -239,7 +239,10 @@ def list_assessments(application_id: int | None = None, db: Session = Depends(ge
     st = db.query(Assessment, Application.name).outerjoin(Application)
     if application_id:
         st = st.filter(Assessment.application_id == application_id)
-    return [asm_out(a, n or "") for a, n in st.order_by(Assessment.id.desc()).limit(200)]
+    rows = st.order_by(Assessment.id.desc()).limit(200).all()
+    fids = {a.finding_id for a, _ in rows if a.finding_id}
+    fnd = {f.id: f for f in db.query(Finding).filter(Finding.id.in_(fids))} if fids else {}
+    return [{**asm_out(a, n or ""), **({"finding": f"{fnd[a.finding_id].cve_id or fnd[a.finding_id].source_id} · {fnd[a.finding_id].component} {fnd[a.finding_id].version}"} if a.finding_id in fnd else {})} for a, n in rows]
 
 
 @router.get("/assessments/{asm_id}")
@@ -249,7 +252,7 @@ def get_assessment(asm_id: int, db: Session = Depends(get_db), user: User = Depe
         raise HTTPException(404)
     app = db.get(Application, a.application_id) if a.application_id else None
     out = asm_out(a, app.name if app else "", with_log=True)
-    if a.kind == "dynamic" and user.role not in SECURITY:  # Decision 26: the conclusion for everyone, the detail for security roles
+    if a.kind in ("dynamic", "exploit") and user.role not in SECURITY:  # Decision 26: the conclusion for everyone, the detail for security roles
         out["log"] = ""
     return out
 

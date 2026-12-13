@@ -30,7 +30,7 @@ export type Remediation = {
 export type AssessmentKind = { label: string; target: "url" | "repository"; active: boolean; source: string; description: string };
 export type Assessment = {
   kind: string;
-  id: number; application_id: number | null; application: string; product: string; target: string; environment: string; profile: string; status: string; stage: string; summary: string;
+  id: number; application_id: number | null; application: string; product: string; finding_id: number | null; finding?: string; target: string; environment: string; profile: string; status: string; stage: string; summary: string;
   cancel_requested: boolean; runner: string; initiator: string; created_at: string; started_at: string | null; finished_at: string | null;
   config: Record<string, unknown>; log?: string; justification?: string;
 };

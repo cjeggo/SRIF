@@ -155,6 +155,7 @@ export default function FindingCard({ id, onClose, onOpenRisk, typeLabel, source
                           {f.exploit_test.scope && <details className="small"><summary className="muted">Scope of this result</summary><pre style={{ whiteSpace: "pre-wrap" }}>{f.exploit_test.scope}</pre></details>}
                         </>
                       : <p className="small error">Test {f.exploit_test.status.replace(/_/g, " ")}: no conclusion was produced.{f.exploit_test.reason && <> {f.exploit_test.reason}</>}</p>}
+                    <p className="muted small">Run #{f.exploit_test.id}: the brief, log and evidence are on the DSARI page (Exploitability Intelligence).</p>
                     {canWrite && !["queued", "running"].includes(f.exploit_test.status) && <button onClick={testExploitability}>Test again</button>}
                   </>
                 )}

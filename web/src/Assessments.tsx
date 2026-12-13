@@ -15,7 +15,7 @@ export default function Assessments({ me }: { me: Me }) {
   const [err, setErr] = useState("");
   const [prod, setProd] = useState("");
 
-  const load = () => api<Assessment[]>("/assessments").then((r) => setRows(r.filter((a) => a.kind !== "dynamic" && a.kind !== "strix")));  // dynamic runs live on the DSARI page
+  const load = () => api<Assessment[]>("/assessments").then((r) => setRows(r.filter((a) => a.kind !== "dynamic" && a.kind !== "strix" && a.kind !== "exploit")));  // dynamic runs live on the DSARI page
   useEffect(() => { api<Application[]>("/applications").then(setApps); api<Record<string, Profile>>("/assessment-profiles").then(setProfiles); api<Record<string, AssessmentKind>>("/assessment-kinds").then((k) => { setKinds(k); const first = Object.keys(k).find((x) => x !== "dynamic" && x !== "strix"); if (first) setF((p) => ({ ...p, kind: first })); }); load(); }, []);
   useEffect(() => { if (f.app) api<string[]>(`/applications/${f.app}/scan-repositories`).then(setRepos); else setRepos([]); }, [f.app]);
 
