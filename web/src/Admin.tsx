@@ -8,6 +8,8 @@ const ALLOW_LISTS = "Registry allow-lists";
 const MODELS = "Models";
 type Tab = "users" | "registries" | "models" | "audit";
 
+const STRIX = ["Test exploitability (Strix)", "Live pentest (Strix)", "Live pentest budgets (Strix)"];  // every Strix limit is shown together, on the Models tab
+
 export default function Admin({ meName }: { meName: string }) {
   const [tab, setTab] = useState<Tab>("users");
   return (
@@ -16,9 +18,9 @@ export default function Admin({ meName }: { meName: string }) {
         {([["users", "Users and settings"], ["registries", "Registries"], ["models", "Models"], ["audit", "Audit"]] as [Tab, string][]).map(([t, l]) =>
           <button key={t} className={tab === t ? "active" : ""} onClick={() => setTab(t)}>{l}</button>)}
       </nav>
-      {tab === "users" && <><Users meName={meName} /><Settings hide={[ALLOW_LISTS, MODELS, "Strix", "Strix budgets"]} /></>}
+      {tab === "users" && <><Users meName={meName} /><Settings hide={[ALLOW_LISTS, MODELS, ...STRIX]} /></>}
       {tab === "registries" && <Registries />}
-      {tab === "models" && <><Models /><h2>Strix limits</h2><Settings only={["Strix", "Strix budgets"]} /></>}
+      {tab === "models" && <><Models /><h2>Strix limits</h2><Settings only={STRIX} /></>}
       {tab === "audit" && <Audit />}
     </>
   );
