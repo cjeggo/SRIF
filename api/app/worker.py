@@ -624,8 +624,9 @@ def run_exploit_live(db, a: Assessment):
         db.refresh(a)
         if a.cancel_requested:
             raise
-        first = str(s).replace(" Launch again with 'Try anyway' to build it regardless.", "").strip().splitlines()[0]  # the rest is container-status noise; the run's evidence has it all
-        reason = " ".join(first.split())[:500]
+        lines = str(s).replace(" Launch again with 'Try anyway' to build it regardless.", "").strip().splitlines()
+        keep_ = [lines[0]] + [ln.strip() for ln in lines[1:] if ln.strip().startswith("- ")][:5]  # the first line, plus any bullet reasons; the rest is container-status noise (the evidence has it)
+        reason = " ".join(" ".join(keep_).split())[:700]
         raise Stop(REFUSED.format(why=reason), "requires_intervention")
 
 
