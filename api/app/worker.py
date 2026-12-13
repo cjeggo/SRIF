@@ -285,7 +285,7 @@ def analyse_repo(db, a: Assessment, entry, src: str, siblings: list, starting: d
     log(db, a, f"Analysing with {entry.name}: {len(ctx['files'])} key files ({ctx['bytes']} characters; {ctx['redactions']} secret-looking values replaced; {len(ctx['skipped'])} withheld) and the names of {len(siblings)} other repositories.")
     record = {"model": entry.name, "files_sent": [f["path"] for f in ctx["files"]], "withheld": ctx["skipped"], "redactions": ctx["redactions"], "sibling_names_sent": siblings}
     try:
-        reply = modelprep.analyse(db, entry, ctx, siblings, starting, a.id)
+        reply = modelprep.analyse(db, entry, ctx, siblings, starting, a.id, a.kind == "app-test")
         record["outcome"], record["cost_usd"] = reply["outcome"], reply["cost_usd"]
         if reply["outcome"] != "ok":
             raise ValueError(f"the model returned no answer ({reply['outcome']})")
@@ -319,7 +319,7 @@ def revise(db, a: Assessment, entry, src: str, prev: dict | None, failure: str, 
     log(db, a, f"Sending {len(ctx['files'])} key files ({ctx['bytes']} characters; {ctx['redactions']} secret-looking values replaced; {len(ctx['skipped'])} files withheld) to {entry.name}.")
     record = {"model": entry.name, "attempt": n, "files_sent": [f["path"] for f in ctx["files"]], "withheld": ctx["skipped"], "redactions": ctx["redactions"]}
     try:
-        reply = modelprep.propose(db, entry, ctx, prev, failure, logs, a.id, analysis, siblings, sibling_ctx)
+        reply = modelprep.propose(db, entry, ctx, prev, failure, logs, a.id, analysis, siblings, sibling_ctx, a.kind == "app-test")
         record["outcome"], record["cost_usd"] = reply["outcome"], reply["cost_usd"]
         if reply["outcome"] != "ok":
             raise Stop(f"{entry.name} did not return a plan ({reply['outcome']}). Recorded as insufficient evidence, not as safe.", "requires_intervention")

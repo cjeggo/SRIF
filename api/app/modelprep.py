@@ -114,7 +114,7 @@ def _files_part(ctx: dict) -> list[str]:
     return parts
 
 
-def build_messages(ctx: dict, prev_plan: dict | None, failure: str, logs: str, analysis: dict | None = None, siblings: list | None = None, sibling_ctx: dict | None = None, allowed: list | None = None) -> tuple[str, str]:
+def build_messages(ctx: dict, prev_plan: dict | None, failure: str, logs: str, analysis: dict | None = None, siblings: list | None = None, sibling_ctx: dict | None = None, allowed: list | None = None, full: bool = False) -> tuple[str, str]:
     """The plan request. First plan (no failure yet): prev_plan is only a starting point SRIF worked out without a model. Revision: it is what was tried."""
     system = SYSTEM.replace("{images}", ", ".join(planlib.DEFAULT_ALLOWED_IMAGES)).replace("{allow}", ", ".join(allowed or planlib.DEFAULT_ALLOWED_IMAGES))
     parts = _files_part(ctx)
@@ -130,6 +130,8 @@ def build_messages(ctx: dict, prev_plan: dict | None, failure: str, logs: str, a
         parts.append("## How it failed\n" + failure[-MAX_LOG:])
     if logs:
         parts.append("## Application and build log (end)\n" + logs[-MAX_LOG:])
+    if full:
+        parts.append("## This is a FULL APPLICATION TEST\nThe whole application will be attacked from outside, so build as much of it as the sandbox can hold: add as siblings EVERY listed repository this service talks to at run time (not only at start-up), with the infrastructure and seed data they need. Leave one out only if it truly cannot run here, and say why in \"unknowns\".")
     return system, "\n\n".join(parts) + ("\n\nReturn the revised plan as one JSON object." if failure else "\n\nReturn the plan as one JSON object.")
 
 
@@ -147,9 +149,9 @@ def parse_json(text: str) -> dict:
     return plan
 
 
-def propose(db, entry, ctx: dict, prev_plan: dict | None, failure: str, logs: str, assessment_id: int, analysis: dict | None = None, siblings: list | None = None, sibling_ctx: dict | None = None) -> dict:
+def propose(db, entry, ctx: dict, prev_plan: dict | None, failure: str, logs: str, assessment_id: int, analysis: dict | None = None, siblings: list | None = None, sibling_ctx: dict | None = None, full: bool = False) -> dict:
     """One model call. Returns the gateway answer (text, cost, outcome). A refusal or empty answer comes back with outcome 'refused': it is never read as a plan."""
-    system, user = build_messages(ctx, prev_plan, failure, logs, analysis, siblings, sibling_ctx, planlib.image_patterns(config.get("dsari.base_images"))[0])
+    system, user = build_messages(ctx, prev_plan, failure, logs, analysis, siblings, sibling_ctx, planlib.image_patterns(config.get("dsari.base_images"))[0], full)
     return gateway.complete(db, entry, system, user, "plan", assessment_id, 8000)  # room for a whole Dockerfile and a reasoning model's thinking
 
 
@@ -177,11 +179,13 @@ What does make it false: it needs another service of this application running at
 """
 
 
-def analyse_messages(ctx: dict, siblings: list, starting_point: dict | None) -> tuple[str, str]:
+def analyse_messages(ctx: dict, siblings: list, starting_point: dict | None, full: bool = False) -> tuple[str, str]:
     parts = _files_part(ctx)
     parts.append("## Other repositories in the same application\n" + ("\n".join(siblings) if siblings else "(none)"))
     if starting_point:
         parts.append("## What SRIF's own preparer found without a model\n" + json.dumps({k: starting_point.get(k) for k in ("app", "unknowns")}, indent=1)[:3000])
+    if full:
+        parts.append("## This is a FULL APPLICATION TEST\nThe whole application will be attacked from outside. In \"sibling_services\" name EVERY listed repository this service talks to at run time, not only those it needs to start.")
     return ANALYSE_SYSTEM.replace("{images}", ", ".join(planlib.DEFAULT_ALLOWED_IMAGES)), "\n\n".join(parts) + "\n\nReturn the analysis as one JSON object."
 
 
@@ -200,8 +204,8 @@ def clean_analysis(raw: dict, siblings: list) -> dict:
             "confidence": raw.get("confidence") if raw.get("confidence") in ("high", "medium", "low") else "low", "reasons": strs(raw.get("reasons"))}
 
 
-def analyse(db, entry, ctx: dict, siblings: list, starting_point: dict | None, assessment_id: int) -> dict:
-    system, user = analyse_messages(ctx, siblings, starting_point)
+def analyse(db, entry, ctx: dict, siblings: list, starting_point: dict | None, assessment_id: int, full: bool = False) -> dict:
+    system, user = analyse_messages(ctx, siblings, starting_point, full)
     return gateway.complete(db, entry, system, user, "analyse", assessment_id, 2000)
 
 
