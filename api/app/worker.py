@@ -202,6 +202,14 @@ def ensure_siblings(db, a: Assessment, p: dict, work: str, base: str, token: str
             os.mkdir(d)
             log(db, a, f"Fetching sibling repository {repo}.")
             cache[repo] = fetch_repo(db, a, d, base, token, target=repo)[0]
+        mt = ((a.config if a else {}).get("sibling_dockerfiles") or {}).get(sb["name"])
+        if mt and (sb.get("build") or {}).get("dockerfile") == prepare.MODEL_DOCKERFILE:  # the model wrote this sibling's recipe
+            bad = [i for i in planlib.dockerfile_images(planlib.SYNTAX.sub("", mt))[0] if not planlib.base_image_allowed(i, bases)]
+            if bad:
+                raise Stop(f"The model-written Dockerfile for sibling {sb['name']} starts from {', '.join(bad)}, which is not on the base-image allow-list.", "requires_intervention")
+            os.makedirs(os.path.join(cache[repo], ".srif"), exist_ok=True)
+            with open(os.path.join(cache[repo], prepare.MODEL_DOCKERFILE), "w") as fh:
+                fh.write(mt)
         if not sb.get("build") or (sb.get("http", True) and not sb.get("port")):
             prop, _ = prepare.prepare(cache[repo], bases, subs)
             found = prop.get("app")
@@ -338,13 +346,23 @@ def revise(db, a: Assessment, entry, src: str, prev: dict | None, failure: str, 
     dtext = proposed.pop("dockerfile_text", None) or app_.pop("dockerfile_text", None)  # not part of the plan format: applied here, then recorded as stand-ins (models sometimes nest them in app)
     dsubs = proposed.pop("image_substitutions", None) or app_.pop("image_substitutions", None)
     ddiff = proposed.pop("runtime_differences", None) or app_.pop("runtime_differences", None)
+    sib_texts = {}  # a sibling's model-written Dockerfile: held until its repository is fetched (ensure_siblings writes it), disclosed as a stand-in
+    for sb in proposed.get("siblings") if isinstance(proposed.get("siblings"), list) else []:
+        if isinstance(sb, dict):
+            b_ = sb.get("build") if isinstance(sb.get("build"), dict) else {}
+            t_ = sb.pop("dockerfile_text", None) or b_.pop("dockerfile_text", None)
+            if isinstance(t_, str) and t_.strip() and len(t_) <= prepare.MAX_DOCKERFILE and isinstance(sb.get("name"), str):
+                sib_texts[sb["name"]] = t_
+                sb["build"] = {"dockerfile": prepare.MODEL_DOCKERFILE}
     pre = "" if n == 1 else f"attempt{n}/"
     standins, berrs, bfiles = prepare.apply_model_build(src, proposed, dtext, dsubs, planlib.image_patterns(config.get("dsari.base_images"))[0], entry.name, ddiff) if (dtext or dsubs or ddiff) else ([], [], {})
     p, errs = planlib.validate(proposed, repositories=set(siblings or []), partial=True)  # a sibling's Dockerfile and port are filled in from its repository afterwards
     errs = berrs + errs
+    a.config = {**a.config, "sibling_dockerfiles": sib_texts or a.config.get("sibling_dockerfiles", {})}
     df0 = (p.get("app", {}).get("build") or {}).get("dockerfile")
     if not (dtext or dsubs or ddiff):  # nothing new this attempt: the earlier model-written recipe (and its stand-ins) still applies only if the plan still points at it
         standins = a.config.get("standins", []) if df0 in (prepare.MODEL_DOCKERFILE, prepare.MODEL_SUBSTITUTED) else []
+    standins = standins + [{"kind": "dockerfile", "what": f"the build recipe (Dockerfile) of sibling {nm} was written by the model; the repository's own was not used", "by": entry.name} for nm in a.config.get("sibling_dockerfiles", {}) if nm in {x.get("name") for x in p.get("siblings", [])}]
     if not berrs:
         a.config = {**a.config, "standins": standins}  # the current attempt's stand-ins: what the result must disclose
         keep(db, a, pre + "standins.json", json.dumps(standins, indent=1))
