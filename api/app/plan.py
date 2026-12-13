@@ -10,7 +10,7 @@ Plan shape:
            "http": true | false (false for a batch job or worker with no web server: port and health_path are ignored), "stay_seconds": 20},
    "services": [{"name": "db", "image": "postgres:16", "env": {...}, "command": ["postgres", "-c", "fsync=off"], "healthcheck": ["pg_isready", "-U", "app"]}],
    "siblings": [{"name": "decision-engine", "repository": "group/decision-engine", "build": {"dockerfile": "Dockerfile"}, "port": 8081, "env": {...}, "health_path": "/", "depends_on": ["db"]}]
-              (other repositories of the same application, built from source and run beside the app; at most 3),
+              (other repositories of the same application, built from source and run beside the app; at most 5),
    "setup": [{"service": "app", "command": ["./migrate.sh"]}],
    "tests": [{"name": "home page", "method": "GET", "path": "/", "expect_status": 200}, {"name": "stays running", "type": "process"}],
    "unknowns": ["what the preparer could not establish"]}
