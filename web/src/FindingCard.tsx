@@ -154,7 +154,7 @@ export default function FindingCard({ id, onClose, onOpenRisk, typeLabel, source
                           <p className="small">{f.exploit_test.conclusion.rationale}</p>
                           {f.exploit_test.scope && <details className="small"><summary className="muted">Scope of this result</summary><pre style={{ whiteSpace: "pre-wrap" }}>{f.exploit_test.scope}</pre></details>}
                         </>
-                      : <p className="small error">{f.exploit_test.status.replace(/_/g, " ")}: no conclusion was produced.</p>}
+                      : <p className="small error">Test {f.exploit_test.status.replace(/_/g, " ")}: no conclusion was produced.{f.exploit_test.reason && <> {f.exploit_test.reason}</>}</p>}
                     {canWrite && !["queued", "running"].includes(f.exploit_test.status) && <button onClick={testExploitability}>Test again</button>}
                   </>
                 )}

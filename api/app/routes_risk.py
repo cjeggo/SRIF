@@ -237,7 +237,9 @@ def _latest_exploit(db: Session, finding_id: int) -> dict | None:
     a = db.query(Assessment).filter_by(kind="exploit", finding_id=finding_id).order_by(Assessment.id.desc()).first()
     if not a:
         return None
-    return {"id": a.id, "status": a.status, "summary": a.summary, "created_at": a.created_at,
+    last = next((ln for ln in reversed((a.log or "").splitlines()) if ln.strip()), "")
+    why = last.split("] ", 1)[1] if last.startswith("[") and "] " in last else last  # the run's last log line: the reason it stopped
+    return {"id": a.id, "status": a.status, "summary": a.summary, "created_at": a.created_at, "reason": why if a.status not in ("queued", "running", "completed") else "",
             "conclusion": (a.config or {}).get("conclusion"), "scope": (a.config or {}).get("scope")}
 
 

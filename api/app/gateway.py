@@ -87,16 +87,27 @@ def key_of(e: ModelEntry) -> str:
     return config.decrypt(e.credential.api_key) if e.credential else ''
 
 
-def entry_for(db: Session, task: str, data: str = "source") -> ModelEntry | None:
-    """The model set for a task in Admin > Models, if it is usable now and approved to receive this kind of data. None otherwise."""
+def check_for(db: Session, task: str, data: str = "source") -> tuple[ModelEntry | None, str]:
+    """The model set for a task in Admin > Models, if usable now and approved for this kind of data; otherwise None and the specific reason."""
+    label = TASKS.get(task, task)
     try:
         mid = json.loads(config.get("models.uses") or "{}").get(task)
     except ValueError:
-        return None
+        mid = None
     e = db.get(ModelEntry, mid) if mid else None
-    if e and status(e) == "approved" and data in (e.data_allowed or []) and (e.route == "local" or key_of(e)):
-        return e
-    return None
+    if not e:
+        return None, f"No model is assigned to the task '{label}'. Assign one in Admin > Models."
+    if status(e) != "approved":
+        return None, f"{e.name}, assigned to '{label}', is {status(e)}. Approve it in Admin > Models."
+    if data not in (e.data_allowed or []):
+        return None, f"{e.name}, assigned to '{label}', is not allowed to receive {data} data (allowed: {', '.join(e.data_allowed or []) or 'none'}). Add '{data}' to its allowed data in Admin > Models."
+    if e.route != "local" and not key_of(e):
+        return None, f"{e.name}, assigned to '{label}', has no API key. Add the credential in Admin > Models."
+    return e, ""
+
+
+def entry_for(db: Session, task: str, data: str = "source") -> ModelEntry | None:
+    return check_for(db, task, data)[0]
 
 
 def require_usable(e: ModelEntry):

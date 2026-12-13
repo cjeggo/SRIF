@@ -350,9 +350,9 @@ def run_exploit(db, a: Assessment):
     f = db.get(Finding, a.finding_id)
     if not f:
         raise Stop("The finding this test was for no longer exists.", "requires_intervention")
-    entry = gateway.entry_for(db, "dsari_exploit", "source")
+    entry, why = gateway.check_for(db, "dsari_exploit", "source")
     if not entry:
-        raise Stop("No approved model is set for task 'DSARI: targeted exploitability test' in Admin > Models.", "requires_intervention")
+        raise Stop(why, "requires_intervention")
     token, base = config.get("gitlab.token"), config.get("gitlab.url").rstrip("/")
     if not token:
         raise Stop("GitLab token is not configured (Admin > Settings).")
@@ -463,8 +463,10 @@ def run_dynamic(db, a: Assessment):
         log(db, a, f"Plan from {basis}.")
         for u in p.get("unknowns", []):
             log(db, a, f"Unknown: {u}")
-        entry = gateway.entry_for(db, "srif_standard", "source")
-        analyser = gateway.entry_for(db, "srif_analyse", "source")
+        entry, why_plan = gateway.check_for(db, "srif_standard", "source")
+        analyser, why_analyse = gateway.check_for(db, "srif_analyse", "source")
+        if not analyser:
+            log(db, a, f"Repository analysis skipped. {why_analyse}")
         siblings = sorted(r for (r,) in db.query(Observation.repository).filter_by(application_id=a.application_id).distinct() if r != a.target)  # the projects SRIF has seen for this application
         analysis = analyse_repo(db, a, analyser, src, siblings, proposed, can_build_siblings=bool(entry)) if analyser else None  # may stop the run early
         sib_cache: dict = {}  # sibling repository -> its checked-out source, fetched once per run
@@ -510,7 +512,7 @@ def run_dynamic(db, a: Assessment):
                 db.refresh(a)
                 if n == attempts or a.cancel_requested or not retryable(s):
                     if not entry and retryable(s):
-                        log(db, a, "No approved model is set for build plans (Admin > Models), so the plan was not revised.")
+                        log(db, a, f"The plan was not revised. {why_plan}")
                     raise
                 log(db, a, f"Attempt {n} failed. Asking {entry.name} to revise the plan (attempt {n + 1} of {attempts}).")
                 p = revise(db, a, entry, src, p, str(s), carry["logs"], n + 1, analysis, siblings, sibling_ctx=sib_ctx)
