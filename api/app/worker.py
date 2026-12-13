@@ -39,7 +39,7 @@ def claim(db) -> Assessment | None:
         return None
     a = db.query(Assessment).filter_by(status="queued").order_by(Assessment.id).with_for_update(skip_locked=True).first()
     if a:
-        a.status, a.started_at, a.runner = "running", now(), "stub" if a.kind == "strix" else scans.KINDS[a.kind]["source"]
+        a.status, a.started_at, a.runner = "running", now(), "stub" if a.kind == "strix" else scans.KINDS.get(a.kind, {}).get("source", a.kind)  # exploit has no scan-kind entry
         log(db, a, f"Claimed by worker. Profile {a.profile}, target {a.target} ({a.environment}).")
     return a
 
