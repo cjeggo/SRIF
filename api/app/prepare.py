@@ -218,7 +218,7 @@ MODEL_SUBSTITUTED = ".srif/model-substituted.Dockerfile"
 MAX_DOCKERFILE = 20_000
 
 
-def apply_model_build(src: str, plan: dict, dockerfile_text, substitutions, bases: list[str], model: str) -> tuple[list[dict], list[str], dict]:
+def apply_model_build(src: str, plan: dict, dockerfile_text, substitutions, bases: list[str], model: str, runtime_differences=None) -> tuple[list[dict], list[str], dict]:
     """The model may write the build recipe and choose base-image stand-ins. Returns (stand-ins, errors, {path in the repository: text written}).
     Nothing the model says is trusted: a substituted-in image must be on the base-image allow-list, an image to replace must really be in the Dockerfile,
     and every stand-in is recorded so the result can say exactly what was not the real thing."""
@@ -258,6 +258,9 @@ def apply_model_build(src: str, plan: dict, dockerfile_text, substitutions, base
                 wrote = True
                 if path != MODEL_DOCKERFILE:
                     path = MODEL_SUBSTITUTED
+    for d in (runtime_differences if isinstance(runtime_differences, list) else [])[:8]:
+        if isinstance(d, str) and d.strip():
+            standins.append({"kind": "runtime", "what": d.strip()[:300], "by": model})
     if errs:
         return [], errs, {}
     if wrote and text is not None:

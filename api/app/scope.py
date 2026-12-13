@@ -63,7 +63,10 @@ def standins_text(standins: list[dict]) -> str:
     for s in standins:
         if s.get("kind") == "base_image":
             lines.append(f"- Base image {s['from']} was replaced by {s['to']} (chosen by {s.get('by', 'the model')}): {s.get('reason', '')}")
+        elif s.get("kind") == "runtime":
+            lines.append(f"- Runtime difference: {s.get('what', '')} ({s.get('by', 'the model')})")
         else:
             lines.append(f"- {s.get('what', 'a build component was replaced')} ({s.get('by', 'the model')})")
-    lines.append("What that means: findings about the base image, operating system or runtime version are not assessed, and a 'not exploitable' result may not hold on the real runtime, so it is capped at low confidence.")
+    if any(s.get("kind") in ("base_image", "runtime") for s in standins):
+        lines.append("What that means: findings about the base image, operating system or runtime version are not assessed, and a 'not exploitable' result may not hold on the real runtime, so it is capped at low confidence.")
     return "\n".join(lines)

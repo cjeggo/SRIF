@@ -332,13 +332,16 @@ def revise(db, a: Assessment, entry, src: str, prev: dict | None, failure: str, 
     except Stop:
         keep(db, a, f"model-plan-attempt{n}.json", json.dumps(record, indent=1))
         raise
-    dtext, dsubs = proposed.pop("dockerfile_text", None), proposed.pop("image_substitutions", None)  # not part of the plan format: applied here, then recorded as stand-ins
+    app_ = proposed.get("app") if isinstance(proposed.get("app"), dict) else {}
+    dtext = proposed.pop("dockerfile_text", None) or app_.pop("dockerfile_text", None)  # not part of the plan format: applied here, then recorded as stand-ins (models sometimes nest them in app)
+    dsubs = proposed.pop("image_substitutions", None) or app_.pop("image_substitutions", None)
+    ddiff = proposed.pop("runtime_differences", None) or app_.pop("runtime_differences", None)
     pre = "" if n == 1 else f"attempt{n}/"
-    standins, berrs, bfiles = prepare.apply_model_build(src, proposed, dtext, dsubs, planlib.image_patterns(config.get("dsari.base_images"))[0], entry.name) if (dtext or dsubs) else ([], [], {})
+    standins, berrs, bfiles = prepare.apply_model_build(src, proposed, dtext, dsubs, planlib.image_patterns(config.get("dsari.base_images"))[0], entry.name, ddiff) if (dtext or dsubs or ddiff) else ([], [], {})
     p, errs = planlib.validate(proposed, repositories=set(siblings or []), partial=True)  # a sibling's Dockerfile and port are filled in from its repository afterwards
     errs = berrs + errs
     df0 = (p.get("app", {}).get("build") or {}).get("dockerfile")
-    if not (dtext or dsubs):  # nothing new this attempt: the earlier model-written recipe (and its stand-ins) still applies only if the plan still points at it
+    if not (dtext or dsubs or ddiff):  # nothing new this attempt: the earlier model-written recipe (and its stand-ins) still applies only if the plan still points at it
         standins = a.config.get("standins", []) if df0 in (prepare.MODEL_DOCKERFILE, prepare.MODEL_SUBSTITUTED) else []
     if not berrs:
         a.config = {**a.config, "standins": standins}  # the current attempt's stand-ins: what the result must disclose
