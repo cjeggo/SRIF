@@ -62,6 +62,9 @@ POLICY = {
     "strix_max_runs": int(_env("EXEC_STRIX_MAX_RUNS", "1")),
 }
 WORKDIR = _env("EXEC_WORKDIR", "/work")
+# Strix runs as a sibling container started over the Docker socket, so its bind mounts are resolved by the HOST's Docker: this directory
+# must be the same path on the host and inside the executor (compose mounts it at its own path). /work is inside the executor only.
+STRIX_WORKDIR = _env("EXEC_STRIX_WORKDIR", os.path.join(WORKDIR, "strix"))
 STEPS = ("build", "deploy", "setup", "test", "collect")
 LOG_KEEP = 200_000
 
@@ -132,7 +135,7 @@ class StrixRun:
 
     @property
     def dir(self) -> str:
-        return os.path.join(WORKDIR, "strix", self.id)
+        return os.path.join(STRIX_WORKDIR, self.id)
 
     def say(self, line: str):
         for v in self.llm_env.values():
@@ -701,7 +704,8 @@ def reap_all():
         subprocess.run(["docker", "rm", "-f", cid], capture_output=True)
     for cid in subprocess.run(["docker", "ps", "-aq", "--filter", "name=srif-strix-"], capture_output=True, text=True).stdout.split():
         subprocess.run(["docker", "rm", "-f", cid], capture_output=True)  # Strix's own wrapper container, if the executor crashed mid-run
-    shutil.rmtree(os.path.join(WORKDIR, "strix"), ignore_errors=True)
+    shutil.rmtree(STRIX_WORKDIR, ignore_errors=True)  # a mount point: its contents go, the directory itself may stay
+    os.makedirs(STRIX_WORKDIR, exist_ok=True)
     subprocess.run(["docker", "builder", "prune", "-af"], capture_output=True)
     # pulled base images are tracked in memory only, so after a restart every image no container uses is removed (the executor's own is in use)
     subprocess.run(["docker", "image", "prune", "-af"], capture_output=True)

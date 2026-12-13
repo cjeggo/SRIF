@@ -47,7 +47,8 @@ REGISTRY = {
     "dsari.allow_notes": dict(group="Registry allow-lists", label="Descriptions of allow-list entries", secret=False, default="",
                               hint="What each allow-list entry is, shown next to it in Admin > Registries. Kept as JSON: {\"entry\": \"description\"}."),
     "dsari.strix_scan_mode": dict(group="DSARI: Strix", label="Strix scan depth", secret=False, default="quick", hint="quick, standard or deep. Quick is cheapest; raise it once accuracy work starts."),
-    "dsari.strix_max_budget_usd": dict(group="DSARI: Strix", label="Max LLM spend per Strix run (USD)", secret=False, default="3", number=True),
+    "dsari.strix_max_budget_usd": dict(group="DSARI: Strix", label="Max LLM spend per Strix run (USD)", secret=False, default="3", number=True,
+                                       hint="Used by Test exploitability on a finding. The profile budgets under 'Strix budgets' are for live pentests only and do not affect this."),
     "dsari.strix_timeout_minutes": dict(group="DSARI: Strix", label="Strix run time limit (minutes)", secret=False, default="20", number=True),
     "models.uses": dict(group="Models", label="Which model does what", secret=False, default="", hint="JSON of task to model entry id. Set in Admin > Models."),
     "models.budget_usd": dict(group="Models", label="Model budget per assessment (USD)", secret=False, default="5", number=True,
@@ -61,7 +62,7 @@ REGISTRY = {
 # Assessment profiles: budget and time limit are editable here; the launch form and the worker read them from these settings.
 PROFILE_DEFAULTS = {"quick": (2, 10, "Fast, shallow pass"), "standard": (10, 45, "Broad assessment"), "targeted": (5, 20, "Retest of a specific issue")}
 for _p, (_b, _m, _d) in PROFILE_DEFAULTS.items():
-    REGISTRY[f"strix.profile.{_p}.budget_usd"] = dict(group="Strix budgets", label=f"{_p.title()} profile: budget (USD)", secret=False, default=str(_b), number=True, hint=_d)
+    REGISTRY[f"strix.profile.{_p}.budget_usd"] = dict(group="Strix budgets", label=f"{_p.title()} profile: budget (USD)", secret=False, default=str(_b), number=True, hint=f"Live pentest only (not Test exploitability, which uses 'Max LLM spend per Strix run'). {_d}")
     REGISTRY[f"strix.profile.{_p}.max_minutes"] = dict(group="Strix budgets", label=f"{_p.title()} profile: max run time (minutes)", secret=False, default=str(_m), number=True)
 
 
