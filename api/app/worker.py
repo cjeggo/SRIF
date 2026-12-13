@@ -406,6 +406,8 @@ def run_exploit(db, a: Assessment):
         finished = st["state"] == "ok" and bool(rep["report"])
         strix_summary = exploit.strix_report_summary(rep["report"]) if rep["report"] else f"Strix did not produce a report ({st.get('error') or 'no run.json'})."
         log(db, a, f"Strix finished: {'a report was produced' if finished else 'no usable report'}.")
+        if not rep["report"]:  # nothing to judge: say why, and do not ask a model to guess a conclusion from an empty run
+            raise Stop(exploit.strix_failure({**st, "log": st.get("log", "")}, timeout_min, max_budget), "failed")
 
         stage(db, a, "concluding")
         concl = gateway.complete(db, entry, exploit.CONCLUDE_SYSTEM, exploit.conclude_user(f, brief_text, strix_summary, finished), "exploit_conclude", a.id, 800)
