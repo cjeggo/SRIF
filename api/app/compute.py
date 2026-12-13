@@ -57,11 +57,12 @@ class Executor:
 
     # ---- Strix: targeted exploitability test ----
     def strix_create(self, label: str, llm_env: dict, scan_mode: str, max_budget: float, timeout_minutes: int, base_images: list[str], registries: list[str] | None = None,
-                    environment_id: str = "", target_url: str = "") -> dict:
+                    environment_id: str = "", target_url: str = "", target_urls: list[str] | None = None) -> dict:
         """registries: the one host (its model provider) this run's own container may reach through the egress proxy; nothing when the provider needs no egress (e.g. local)."""
         return self._call("POST", "/strix-runs", json={"label": label, "llm_env": llm_env, "scan_mode": scan_mode, "max_budget": max_budget,
                                                         "timeout_minutes": timeout_minutes, "base_images": base_images, "registries": registries or [],
-                                                        "environment_id": environment_id, "target_url": target_url})
+                                                        "environment_id": environment_id, "target_url": target_url,
+                                                        "blackbox": bool(target_urls), "target_urls": target_urls or []})
 
     def strix_upload(self, run_id: str, archive_path: str) -> dict:
         with open(archive_path, "rb") as fh:

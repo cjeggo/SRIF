@@ -211,7 +211,7 @@ def asm_out(a: Assessment, app_name: str = "", with_log: bool = False) -> dict:
 
 
 class AssessmentIn(BaseModel):
-    target: str
+    target: str = ""  # full application test: empty = SRIF picks the entry repository
     profile: str = ""
     kind: str = "strix"
     justification: str = ""
@@ -257,7 +257,7 @@ def get_assessment(asm_id: int, db: Session = Depends(get_db), user: User = Depe
     app = db.get(Application, a.application_id) if a.application_id else None
     out = asm_out(a, app.name if app else "", with_log=True)
     out["n"] = db.query(Assessment).filter(Assessment.kind == a.kind, Assessment.id <= a.id).count()
-    if a.kind in ("dynamic", "exploit", "code-review") and user.role not in SECURITY:  # Decision 26: the conclusion for everyone, the detail for security roles
+    if a.kind in ("dynamic", "exploit", "code-review", "app-test") and user.role not in SECURITY:  # Decision 26: the conclusion for everyone, the detail for security roles
         out["log"] = ""
     return out
 
@@ -283,6 +283,14 @@ def launch(app_id: int, b: AssessmentIn, db: Session = Depends(get_db), user: Us
         raise HTTPException(404)
     if b.kind not in scans.KINDS or b.kind == "strix":  # the live pentest is launched per product, below
         raise HTTPException(422, f"kind must be one of {', '.join(k for k in scans.KINDS if k != 'strix')}")
+    if b.kind == "app-test" and not b.target:  # black box, everything of the application: the entry repository is the one that last built, else the first
+        seen = scan_repositories(app.id, db)
+        built = [r for r in seen if db.query(Assessment.id).filter_by(kind="dynamic", target=r, status="completed").first()]
+        if not seen:
+            raise HTTPException(422, "this application has no repositories yet (run Sync from GitLab first)")
+        b.target = (built or seen)[0]
+    if b.kind == "app-test" and db.query(Assessment).filter(Assessment.kind == "app-test", Assessment.status.in_(ACTIVE)).first():
+        raise HTTPException(409, "a full application test is already queued or running (one at a time)")
     if db.query(Assessment).filter(Assessment.target == b.target, Assessment.kind == b.kind, Assessment.status.in_(ACTIVE)).first():
         raise HTTPException(409, "an assessment of this target is already queued or running")
     base = {"kind": b.kind, "target": b.target, "application": app.name, "testing_policy": app.testing_policy,
@@ -291,7 +299,7 @@ def launch(app_id: int, b: AssessmentIn, db: Session = Depends(get_db), user: Us
         # Read-only: the repository is cloned, scanned and deleted, so no production gate. Only repositories SRIF has seen for this application.
         if b.target not in scan_repositories(app.id, db):
             raise HTTPException(422, "target is not a repository synced for this application (run Sync from GitLab first)")
-        env_type, profile, cfg = "repository", "scan", {**base, "max_minutes": 60 if b.kind == "dynamic" else 20, **({"try_anyway": True} if b.try_anyway and b.kind == "dynamic" else {})}
+        env_type, profile, cfg = "repository", "scan", {**base, "max_minutes": {"dynamic": 60, "app-test": 150}.get(b.kind, 20), **({"try_anyway": True} if b.try_anyway and b.kind == "dynamic" else {})}
     else:
         profs = config.profiles()
         if b.profile not in profs:

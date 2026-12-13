@@ -6,8 +6,8 @@ import ProductApp from "./ProductApp";
 import { api, Application, Assessment, Me } from "./api";
 import { productsOf, sameProduct } from "./ProductApp";
 
-type Section = "dynamic" | "pentest" | "exploitability" | "remediation";
-const SECTIONS: [Section, string][] = [["dynamic", "Build check"], ["pentest", "Live pentest"], ["exploitability", "Exploitability Intelligence"], ["remediation", "Remediation Intelligence"]];
+type Section = "dynamic" | "apptest" | "pentest" | "exploitability" | "remediation";
+const SECTIONS: [Section, string][] = [["dynamic", "Build check"], ["apptest", "Full application test"], ["pentest", "Live pentest"], ["exploitability", "Exploitability Intelligence"], ["remediation", "Remediation Intelligence"]];
 const ACTIVE = ["queued", "running"];
 
 /** Dynamic Security Assessment & Remediation Intelligence (MVP Phase 2). Only Dynamic Assessment is built; the other two say what is coming. */
@@ -23,6 +23,7 @@ export default function Dsari({ me }: { me: Me }) {
         {SECTIONS.map(([s, label]) => <button key={s} className={section === s ? "active" : ""} onClick={() => setSection(s)}>{label}</button>)}
       </nav>
       {section === "dynamic" && <Dynamic me={me} />}
+      {section === "apptest" && <AppTest me={me} />}
       {section === "pentest" && <Pentest me={me} />}
       {section === "exploitability" && <Exploitability me={me} />}
       {section === "remediation" && (
@@ -257,6 +258,75 @@ function Exploitability({ me }: { me: Me }) {
           {me.can_cve
             ? <><pre className="log">{open.log || "No output yet."}</pre><Evidence id={open.id} status={open.status} /></>
             : <p className="muted small">The run log, brief and evidence are visible to the security, CISO/CTO and admin roles.</p>}
+        </div>
+      )}
+    </>
+  );
+}
+
+/** Full application test (Decision 39): the whole application built in the sandbox, attacked black box. Results become findings (source strix-app). Nothing live is touched. */
+function AppTest({ me }: { me: Me }) {
+  const [apps, setApps] = useState<Application[]>([]);
+  const [rows, setRows] = useState<Assessment[]>([]);
+  const [open, setOpen] = useState<Assessment | null>(null);
+  const [prod, setProd] = useState("");
+  const [appId, setAppId] = useState("");
+  const [pg, setPg] = useState(0);
+  const [err, setErr] = useState("");
+  useEffect(() => setPg(0), [prod, appId]);
+  const load = () => api<Assessment[]>("/assessments?kind=app-test").then(setRows);
+  useEffect(() => { api<Application[]>("/applications").then(setApps); load(); }, []);
+  const busy = rows.some((r) => ACTIVE.includes(r.status));
+  useEffect(() => {
+    if (!busy && !open) return;
+    const t = setInterval(() => { load(); if (open) api<Assessment>(`/assessments/${open.id}`).then(setOpen); }, 3000);
+    return () => clearInterval(t);
+  }, [busy, open?.id]);
+  const launch = async (e: React.FormEvent) => {
+    e.preventDefault(); setErr("");
+    try { const a = await api<Assessment>(`/applications/${appId}/assessments`, "POST", { kind: "app-test" }); await load(); setOpen(await api<Assessment>(`/assessments/${a.id}`)); }
+    catch (x) { setErr((x as Error).message); }
+  };
+  const cancel = async (id: number) => { try { await api(`/assessments/${id}/cancel`, "POST"); load(); } catch (x) { setErr((x as Error).message); } };
+  const shown = rows.filter((a) => (!appId || String(a.application_id) === appId) && (!prod || apps.find((x) => x.id === a.application_id)?.product.toLowerCase() === prod.toLowerCase()));
+  return (
+    <>
+      <p className="small"><b>What can an attacker do to this application?</b> SRIF builds the application with the services it needs in a disposable sandbox with no way out, and Strix attacks everything that listens <b>black box</b>: it is given addresses only, never the source. What it proves becomes <b>findings</b> (source Strix, Full application test, type Proven in sandbox) with the request and response as proof.
+        <b> Sandbox, nothing live is touched.</b> Stand-ins (a substituted base image, a made-up supporting service) are listed with every result. This is not the <b>Live pentest</b>, which is for a deployed system.</p>
+      <form className="card row" onSubmit={launch}>
+        <ProductApp apps={apps} product={prod} appId={appId} onChange={(p, a) => { setProd(p); setAppId(a); }} />
+        {me.can_cve && <button className="primary" disabled={!appId || busy} title={busy ? "One full application test runs at a time" : ""}>Run full application test</button>}
+      </form>
+      {err && <p className="error">{err}</p>}
+      <table>
+        <thead><tr><th>#</th><th>Application / entry repository</th><th>Stage</th><th>Status</th><th>Result</th><th>Started by</th><th>When</th><th /></tr></thead>
+        <tbody>
+          {shown.slice(pg * PAGE_SIZE, (pg + 1) * PAGE_SIZE).map((a) => (
+            <tr key={a.id} className="click" onClick={() => api<Assessment>(`/assessments/${a.id}`).then(setOpen)}>
+              <td title={`run id ${a.id}`}>{a.n ?? a.id}</td>
+              <td><b>{a.application}</b><br /><span className="muted small">{a.target}</span></td>
+              <td className="small">{ACTIVE.includes(a.status) ? a.stage.replace("_", " ") || "waiting" : ""}</td>
+              <td><span className={`pill st-${a.status}`}>{a.status.replace("_", " ")}</span></td>
+              <td className="small">{a.summary}{Array.isArray(a.config?.standins) && a.config.standins.length > 0 && <> <span className="pill stale" title="The sandbox used stand-ins. Open the run for what.">stand-in</span></>}</td>
+              <td>{a.initiator}</td><td className="small">{new Date(a.created_at).toLocaleString()}</td>
+              <td>{me.can_cve && ACTIVE.includes(a.status) && <button onClick={(e) => { e.stopPropagation(); cancel(a.id); }}>Cancel</button>}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <Pager total={shown.length} page={pg} onPage={setPg} />
+      {shown.length === 0 && <p className="muted">No full application tests yet.</p>}
+      {open && (
+        <div className="card">
+          <div className="row"><h3>Full application test #{open.n ?? open.id} <span className="muted small">run id {open.id}</span></h3><button onClick={() => setOpen(null)}>Close</button></div>
+          <StandIns list={open.config?.standins as never} />
+          <p><span className={`pill st-${open.status}`}>{open.status.replace("_", " ")}</span> {open.summary}</p>
+          {typeof open.config?.scope === "string" && (
+            <div className="small"><b>Scope of this result</b><pre style={{ whiteSpace: "pre-wrap", margin: "4px 0 10px" }}>{open.config.scope}</pre></div>
+          )}
+          {me.can_cve
+            ? <><pre className="log">{open.log || "No output yet."}</pre><Evidence id={open.id} status={open.status} /></>
+            : <p className="muted small">The run log and evidence are visible to the security, CISO/CTO and admin roles.</p>}
         </div>
       )}
     </>

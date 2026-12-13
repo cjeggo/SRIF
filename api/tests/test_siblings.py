@@ -20,8 +20,8 @@ def test_sibling_validation():
     assert validate({**PLAN, "siblings": [{**SIB, "name": "app"}]}, repositories=KNOWN)[1]
     assert validate({**PLAN, "siblings": [{**SIB, "repository": "../etc"}]}, repositories=KNOWN)[1]
     assert validate({**PLAN, "siblings": [{**SIB, "image": "evil"}]}, repositories=KNOWN)[1]  # a sibling is built from source, never an arbitrary image
-    four = [{**SIB, "name": f"s{i}"} for i in range(4)]
-    assert any("at most 3" in e for e in validate({**PLAN, "app": {**APP, "depends_on": []}, "siblings": four}, repositories=KNOWN)[1])
+    four = [{**SIB, "name": f"s{i}"} for i in range(6)]
+    assert any("at most 5" in e for e in validate({**PLAN, "app": {**APP, "depends_on": []}, "siblings": four}, repositories=KNOWN)[1])
     assert validate({**PLAN, "siblings": [{**SIB, "depends_on": ["nope"]}]}, repositories=KNOWN)[1]
 
 

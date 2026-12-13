@@ -1,6 +1,7 @@
 import { outcomePill } from "./RunBlock";
 import { useEffect, useState } from "react";
 import FindingCard from "./FindingCard";
+import { verdictPill, verdictWords } from "./Ladder";
 import ProductApp from "./ProductApp";
 import { ClockPill } from "./Clock";
 import { api, Application, Finding, Me, RefreshSummary } from "./api";
@@ -20,6 +21,8 @@ const riskCell = (f: Finding, open: (id: number) => void) => {
 const words = (o: string) => o.replace(/_/g, " ");
 /** The Tested column: only a DSARI test (a running application) gets a coloured result; a code review is shown beside it in grey, never in its place. */
 function testedCell(f: Finding) {
+  const b = f.tested?.best;
+  if (b) return <><span className={`pill ${verdictPill(b)}`} title={`${b.name} rung, the result with the most evidence: ${verdictWords(b)}, evidence ${b.strength}. ${b.text} Open the finding for the whole ladder.`}>{b.name}: {verdictWords(b)}</span><br /><span className="muted small">evidence {b.strength}{b.standins ? " · stand-in" : ""}</span></>;
   const d = f.tested?.dsari, r = f.tested?.review;
   const rv = r?.outcome ? <span className="muted small" title={`AI code review (source only, not a test): ${words(r.outcome)}, ${r.confidence} confidence`}>review: {words(r.outcome)}</span> : null;
   if (d?.outcome) return <><span className={`pill ${outcomePill(d.outcome)}`} title={`DSARI test against the running application: ${words(d.outcome)}, ${d.confidence} confidence${d.standins ? ". The sandbox used stand-ins (a substituted base image or build recipe): open the finding." : ""}`}>{words(d.outcome)}</span>{d.standins ? <><br /><span className="pill stale" title="The sandbox was not the real runtime: a substituted base image or a model-written build recipe. Open the finding for what.">stand-in</span></> : null}{rv && <><br />{rv}</>}</>;
@@ -200,13 +203,14 @@ const PAGE = 25;
 const SEVS: [string, string][] = [["critical", "Critical"], ["high", "High"], ["medium", "Medium"], ["low", "Low"], ["unrated", "Unrated"]];
 const LABEL: Record<string, string> = { CRITICAL: "lvl-Critical", HIGH: "lvl-High", MEDIUM: "lvl-Medium", MODERATE: "lvl-Medium", LOW: "lvl-Low" };
 const PKG = (k: string) => k === "dependency" || k === "container";
-const TYPE: Record<string, string> = { dependency: "Vulnerable dependency", container: "Container image vulnerability", code: "Code issue", secret: "Committed secret", misconfig: "Misconfiguration" };
+const TYPE: Record<string, string> = { dependency: "Vulnerable dependency", container: "Container image vulnerability", code: "Code issue", secret: "Committed secret", misconfig: "Misconfiguration", exploit: "Proven in sandbox" };
 // [name, short line for the table, what it is and where it comes from (shown in the legend)]
 const SOURCE: Record<string, [string, string, string]> = {
   "srif-osv": ["SRIF (OSV + KEV)", "dependency match", "SRIF's own check. It reads the packages and versions declared in each repository's build files (pom.xml, package-lock.json, requirements.txt) and matches them against the OSV advisory database, then flags anything on the CISA known-exploited list. It means: a declared component has a known vulnerability."],
   gitlab: ["GitLab", "vulnerability report", "Imported from GitLab's own vulnerability report, which comes from the scanners in your GitLab pipelines (dependency, container image, code and secret scanning). SRIF brings in only what GitLab still has open. It means: GitLab's scanners found this, and GitLab decides when it is resolved. A GitLab finding with no SRIF twin is normal: GitLab and OSV do not carry the same advisories (OSV has nothing for some old libraries such as c3p0, and is slower on very recent CVEs)."],
   semgrep: ["Semgrep", "code scan", "SRIF's on-demand code scan (SAST). It reads a repository's source for insecure patterns. It means: the code contains a risky pattern at this file and line."],
   "strix-sast": ["Strix (AI code scan)", "AI code scan", "Strix read the repository's source for vulnerabilities (SAST page). It means: an AI reading of the code found this; it is not a confirmed exploit. A later scan that no longer reports it marks it no longer detected."],
+  "strix-app": ["Strix (Full application test)", "sandbox attack", "Strix attacked the whole running application in a disposable sandbox, black box (DSARI > Full application test), and kept the proof. It means: this worked against the sandbox build; whether the real deployment behaves the same depends on the stand-ins listed on the run."],
   trivy: ["Trivy", "secrets / config scan", "SRIF's on-demand scan for committed secrets and Dockerfile or infrastructure misconfiguration (SAST). It means: a credential or an insecure setting is in the repository."],
   strix: ["Strix", "AI penetration test", "AI-driven penetration test of a running application. Not live yet: it is a stub until it is approved."],
 };

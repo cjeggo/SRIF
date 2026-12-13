@@ -6,7 +6,7 @@ from pydantic import BaseModel
 from sqlalchemy import func
 from sqlalchemy.orm import Session, defer
 
-from . import config, cve, cvss, deadline, enrich, fixdate, gitlab, gitlab_vulns, jira
+from . import config, cve, cvss, deadline, enrich, fixdate, gitlab, gitlab_vulns, jira, ladder
 from . import findings as fnd
 from . import risk as meth
 from .auth import ACCEPTERS, SECURITY, WRITERS, audit, current_user, require
@@ -136,8 +136,17 @@ def _test_summary(db: Session) -> dict[int, dict]:
         Assessment.finding_id.isnot(None), Assessment.kind.in_(("exploit", "code-review"))).order_by(Assessment.id)
     for aid, fid, kind, status, cfg in q:
         c = (cfg or {}).get("conclusion") or {}
-        out.setdefault(fid, {})["dsari" if kind == "exploit" else "review"] = {"id": aid, "status": status, "outcome": c.get("outcome", ""), "confidence": c.get("confidence", ""), "standins": len((cfg or {}).get("standins") or [])}
+        t = out.setdefault(fid, {})
+        t["dsari" if kind == "exploit" else "review"] = {"id": aid, "status": status, "outcome": c.get("outcome", ""), "confidence": c.get("confidence", ""), "standins": len((cfg or {}).get("standins") or [])}
+        if status == "completed" and c:
+            t.setdefault("runs", []).append({"id": aid, "kind": kind, "outcome": c.get("outcome", ""), "confidence": c.get("confidence", ""), "standins": len((cfg or {}).get("standins") or [])})
     return out
+
+
+def _tested(f: Finding, t: dict) -> dict:
+    """The run summary plus the ladder's headline (the verdict with the most evidence), for the Tested column."""
+    best = ladder.build(f.source, t.get("runs", []))["headline"]
+    return {**{k: v for k, v in t.items() if k != "runs"}, **({"best": best} if best else {})}
 
 
 def _find(db: Session, offset: int = 0, limit: int = 2000, hide_duplicates: bool = False, application_id: int | None = None, product: str = "", kind: str = "",
@@ -204,7 +213,7 @@ def _find(db: Session, offset: int = 0, limit: int = 2000, hide_duplicates: bool
     page = rows[offset:offset + limit]
     full = {f.id: f for f in db.query(Finding).filter(Finding.id.in_([f.id for f, _ in page]))} if page else {}  # the heavy columns, for this page only
     ck = clocks(db, list(full.values()))
-    return total, [{**finding_out(full[f.id], n), "also_found_by": _also(idx, f), "duplicate": _is_duplicate(f, _also(idx, f)), "in_risks": mine.get(f.id, []), "clock": ck[f.id], "tested": runs.get(f.id, {})} for f, n in page]
+    return total, [{**finding_out(full[f.id], n), "also_found_by": _also(idx, f), "duplicate": _is_duplicate(f, _also(idx, f)), "in_risks": mine.get(f.id, []), "clock": ck[f.id], "tested": _tested(f, runs.get(f.id, {}))} for f, n in page]
 
 
 @router.get("/findings")
@@ -326,6 +335,7 @@ def finding_detail(finding_id: int, db: Session = Depends(get_db), _: User = Dep
     out["source_url"] = (f"{config.get('gitlab.url').rstrip('/')}/{f.repository}/-/blob/{f.commit_sha or 'HEAD'}/{path}{line}" if path else "")  # HEAD = latest when no commit was recorded
     out["risks"] = [{"id": r.id, "title": r.title, "residual": r.residual, "status": r.status}
                     for r in db.query(Risk).join(RiskFinding, RiskFinding.risk_id == Risk.id).filter(RiskFinding.finding_id == f.id)]
+    out["ladder"] = ladder.build(f.source, _test_summary(db).get(f.id, {}).get("runs", []))
     out["code_review"] = _latest_run(db, f.id, "code-review")
     out["exploit_test"] = _latest_run(db, f.id, "exploit")
     return out

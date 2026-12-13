@@ -187,7 +187,7 @@ def wait_step(db, a: Assessment, ex: compute.Executor, env_id: str, step: str, e
 
 
 MAX_ATTEMPTS = 3  # the deterministic plan, then up to two revisions by the model
-MAX_SIBLINGS = 3  # other repositories of the application that one sandbox will build beside the one under test
+MAX_SIBLINGS = 5  # other repositories of the application that one sandbox will build beside the one under test
 
 
 def ensure_siblings(db, a: Assessment, p: dict, work: str, base: str, token: str, bases: list, subs: dict, known: set, cache: dict) -> tuple[dict, dict]:
@@ -667,6 +667,8 @@ def run_dynamic(db, a: Assessment):
         log(db, a, "Build may reach (HTTPS, through the executor's proxy): " + ", ".join(regs))
         log(db, a, "Base images allowed: " + (", ".join(bases) or "none"))
         carry = {"logs": ""}
+        if a.kind == "app-test":
+            carry["hook"] = lambda env_id, plan: strix_app(db, a, gateway.entry_for(db, "dsari_exploit", "source"), ex, env_id, plan, sha)
         if a.kind == "exploit":
             fx, xentry = db.get(Finding, a.finding_id), gateway.entry_for(db, "dsari_exploit", "source")
 
@@ -701,7 +703,7 @@ def run_dynamic(db, a: Assessment):
         text = scope.statement(a.target, sha, p, analysis, sib_cache, entry.name if entry else "", used, attempts, len(p.get("unknowns", [])), results)
         if a.config.get("standins"):
             text = scope.standins_text(a.config["standins"]) + "\n\n" + text
-        if a.kind == "exploit":  # the conclusion is the result; the sandbox's own scope statement follows the Strix one
+        if a.kind in ("exploit", "app-test"):  # the conclusion is the result; the sandbox's own scope statement follows the Strix one
             log(db, a, f"Sandbox checks: {passed} of {len(results)} probes passed.")
             a.config = {**a.config, "scope": a.config.get("scope", "") + "\n\nThe sandbox it ran in:\n" + text}
             keep(db, a, "sandbox-scope-statement.txt", text)
@@ -740,6 +742,84 @@ def run_exploit_live(db, a: Assessment):
         raise Stop(REFUSED.format(why=exploit.explain_refusal(str(s))), "requires_intervention")
 
 
+def strix_app(db, a: Assessment, entry, ex: compute.Executor, env_id: str, p: dict, sha: str):
+    """Full application test (Decision 39): Strix attacks everything that listens in the running sandbox, black box (URLs only, no source). Findings are
+    what it proved, ingested as source strix-app. Runs inside the sandbox's lifetime (the hook of run_dynamic); run_dynamic completes the run afterwards."""
+    if not entry:
+        raise StrixStop("No model is set up for the exploitability flow (Admin > Models).", "requires_intervention")
+    run_id = ""
+    try:
+        stage(db, a, "briefing")
+        targets = ([("app", f"http://app:{p['app']['port']}", "the application's main service")] if p["app"].get("http", True) else []) + \
+                  [(sb["name"], f"http://{sb['name']}:{sb['port']}", f"built from {sb['repository']}") for sb in p.get("siblings", []) if sb.get("http", True) and sb.get("port")]
+        if not targets:
+            raise Stop("Nothing in this application listens on a port (it is a batch job or worker), so there is nothing for Strix to attack over the network.", "requires_intervention")
+        standins = a.config.get("standins") or []
+        brief = exploit.app_brief(db.get(Application, a.application_id).name, targets, scope.standins_text(standins))
+        keep(db, a, "exploit/brief.txt", brief)
+        log(db, a, f"Black-box brief written from the sandbox layout (no model call, no source). Targets: {', '.join(u for _, u, _ in targets)}.")
+        stage(db, a, "assessing")
+        bases = planlib.image_patterns(config.get("dsari.base_images"))[0]
+        scan_mode, max_budget, timeout_min = config.get("dsari.strix_scan_mode"), float(config.get("dsari.app_max_budget_usd")), int(float(config.get("dsari.app_timeout_minutes")))
+        llm_host = gateway.llm_host(entry)
+        run_id = ex.strix_create(f"app-{a.id}", gateway.strix_env(entry), scan_mode, max_budget, timeout_min, bases, registries=[llm_host] if llm_host else [],
+                                 environment_id=env_id, target_url=targets[0][1], target_urls=[u for _, u, _ in targets])["id"]
+        log(db, a, f"Strix run {run_id} provisioned, black box (scan mode {scan_mode}, max budget ${max_budget:.2f}, {timeout_min} min limit).")
+        ex.strix_start(run_id, brief)
+        end = time.time() + timeout_min * 60 + 120
+        while True:
+            time.sleep(5)
+            st = ex.strix_status(run_id)
+            if st["state"] != "running":
+                break
+            db.refresh(a)
+            if a.cancel_requested:
+                raise Stop("Cancelled on request.")
+            if time.time() > end:
+                raise StrixStop("Strix did not stop at its own time limit.", "timed_out")
+        a.log = (a.log + st["log"][-5000:])[-50_000:]
+        rep = ex.strix_report(run_id)
+        keep(db, a, "exploit/strix-run.json", json.dumps(rep["report"], indent=1) if rep["report"] else "{}")
+        for name, txt in (rep.get("files") or {}).items():
+            keep(db, a, "exploit/strix/" + name, txt)
+        if not (st["state"] == "ok" and rep["report"]):
+            keep(db, a, "exploit/strix-failure.txt", (st.get("log") or "")[-20_000:])
+            raise StrixStop(exploit.strix_failure({**st, "log": st.get("log", "")}, timeout_min, max_budget) + " No findings were changed.", "failed")
+        items = exploit.app_items(rep.get("files") or {})
+        r = scans.ingest(db, a.application_id, scans.KINDS["app-test"]["source"], a.target, sha, items)
+        db.refresh(a)
+        a.summary = f"{r['total']} proven in the sandbox ({r['created']} new)" if r["total"] else "nothing proven in the sandbox"
+        a.config = {**a.config, "scope": f"Strix ({scan_mode} scan) attacked {len(targets)} service(s) of {a.target}'s sandbox black box, without the source: {', '.join(t for t, _, _ in targets)}. "
+                                         f"It reported {len(items)}: {r['created']} new, {r['updated']} still present; {r['no_longer_detected']} earlier ones not reported this time (an AI run is not deterministic, so that is not proof of a fix). "
+                                         "A finding here was proven against the sandbox, not the real deployment. Nothing found does NOT mean safe: it means this attacker, this budget and this build found nothing."}
+        log(db, a, f"{a.summary}: {r['created']} new, {r['updated']} still present, {r['no_longer_detected']} no longer reported.")
+        db.commit()
+    except compute.ProviderError as e:
+        raise StrixStop(f"The executor refused or lost the Strix run: {e}", "failed")
+    finally:
+        if run_id:
+            try:
+                ex.strix_destroy(run_id)
+            except compute.ProviderError as e:
+                log(db, a, f"WARNING: Strix run {run_id} not confirmed destroyed ({e}).")
+
+
+def run_app_test(db, a: Assessment):
+    """DSARI Full application test: build the application with what it needs, run it in the sandbox, Strix attacks it black box. Refused with the reason if it will not start."""
+    entry, why = gateway.check_for(db, "dsari_exploit", "source")
+    if not entry:
+        raise Stop(why, "requires_intervention")
+    try:
+        run_dynamic(db, a)
+    except StrixStop:
+        raise
+    except Stop as s:
+        db.refresh(a)
+        if a.cancel_requested:
+            raise
+        raise Stop(REFUSED.format(why=exploit.explain_refusal(str(s))), "requires_intervention")
+
+
 def main():
     print("srif worker started", flush=True)
     while True:
@@ -758,7 +838,7 @@ def main():
                 a = claim(db)
                 if a:
                     try:
-                        {"strix": run_stub, "dynamic": run_dynamic, "code-review": run_code_review, "ai-sast": run_ai_sast, "exploit": run_exploit_live}.get(a.kind, run_repo_scan)(db, a)
+                        {"strix": run_stub, "dynamic": run_dynamic, "app-test": run_app_test, "code-review": run_code_review, "ai-sast": run_ai_sast, "exploit": run_exploit_live}.get(a.kind, run_repo_scan)(db, a)
                     except Stop as s:
                         db.rollback()
                         a = db.get(Assessment, a.id)

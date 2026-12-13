@@ -1,4 +1,5 @@
 import RunBlock from "./RunBlock";
+import Ladder from "./Ladder";
 import { useEffect, useState } from "react";
 import RiskStatus from "./RiskStatus";
 import { ClockPill, clockWhy } from "./Clock";
@@ -135,6 +136,8 @@ export default function FindingCard({ id, onClose, onOpenRisk, typeLabel, source
               {f.commit_sha && <tr><td>Commit</td><td>{f.commit_sha.slice(0, 12)}</td></tr>}
               {f.source_url && <tr><td>Source</td><td><a href={f.source_url} target="_blank" rel="noreferrer">Open in GitLab</a></td></tr>}
             </tbody></table>
+
+            <Ladder ladder={f.ladder} claimedBy={sourceLabel} />
 
             {(canWrite || f.exploit_test) && (
               <RunBlock title="Test exploitability" note="DSARI, runs the application" run={f.exploit_test} canRun={canWrite} button="Test exploitability" where="DSARI page (Exploitability Intelligence)"

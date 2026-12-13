@@ -32,7 +32,7 @@ DEFAULT_ALLOWED_IMAGES = ("postgres", "mysql", "mariadb", "mongo", "redis", "rab
 DEFAULT_HEALTH = {"postgres": ["pg_isready"], "mysql": ["mysqladmin", "ping", "-h", "localhost"], "mariadb": ["healthcheck.sh", "--connect"],
                   "redis": ["redis-cli", "ping"], "mongo": ["mongosh", "--quiet", "--eval", "db.runCommand({ping:1})"],
                   "rabbitmq": ["rabbitmq-diagnostics", "-q", "ping"], "pulsar": ["curl", "-sf", "http://localhost:8080/admin/v2/brokers/health"]}
-LIMITS = {"siblings": 3, "services": 6, "setup": 10, "tests": 30, "env": 50, "argv": 30, "arg_len": 1000, "env_len": 2000, "unknowns": 30}
+LIMITS = {"siblings": 5, "services": 6, "setup": 10, "tests": 30, "env": 50, "argv": 30, "arg_len": 1000, "env_len": 2000, "unknowns": 30}
 
 
 def _repo(image: str) -> str:

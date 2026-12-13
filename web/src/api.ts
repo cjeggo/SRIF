@@ -65,11 +65,12 @@ export type Impact = {
 export type Standin = { kind: string; from?: string; to?: string; reason?: string; what?: string; by?: string };
 export type RunSummary = { standins?: Standin[]; id: number; status: string; summary: string; reason: string; created_at: string; conclusion: { outcome: string; confidence: string; rationale: string } | null; scope: string | null };
 export type TestBit = { id: number; status: string; outcome: string; confidence: string; standins?: number };
+export type Rung = { rung: number; name: string; run: number | null; source: string; verdict: "confirmed" | "possible" | "not_confirmed" | "unable"; confidence: string; standins: number; strength: "strong" | "moderate" | "weak" | "none"; text: string };
 export type Finding = {
   id: number; application_id: number; application: string; source: string; source_id: string; cve_id: string | null;
   kind: string; location: string; vuln_ids: string[]; title: string; ecosystem: string; component: string; version: string; fixed_version: string;
   repository: string; manifest_paths: string[]; commit_sha: string; cvss_score: number | null; severity_label: string;
-  kev: boolean; kev_date_added: string; state: string; also_found_by?: string[]; duplicate?: boolean; tested?: { dsari?: TestBit; review?: TestBit };
+  kev: boolean; kev_date_added: string; state: string; also_found_by?: string[]; duplicate?: boolean; tested?: { dsari?: TestBit; review?: TestBit; best?: Rung };
   clock?: Clock;
   in_risks?: { id: number; title: string; status: string; expires_on: string | null; expired: boolean }[];
   kev_detail: { added?: string; due?: string; ransomware?: string; action?: string; name?: string }; first_seen: string; last_seen: string; observed_at: string;
@@ -80,6 +81,7 @@ export type FindingDetail = Finding & {
   advisory: { summary?: string; details?: string; published?: string; modified?: string; aliases?: string[]; cwe?: string[]; references?: string[] };
   consequence: { text: string; basis: string[]; grounded: boolean };
   source_url: string; risks: { id: number; title: string; residual: string; status: string }[];
+  ladder: { rungs: Rung[]; headline: Rung | null; sufficient: boolean; next: number };
   code_review: RunSummary | null;
   exploit_test: RunSummary | null;
 };

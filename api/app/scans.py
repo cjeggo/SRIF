@@ -14,6 +14,8 @@ KINDS = {
                   "description": "Scans a repository for committed secrets and Dockerfile/Terraform/Kubernetes misconfiguration. Read-only."},
     "ai-sast": {"label": "AI code scan (Strix)", "target": "repository", "active": False, "source": "strix-sast",
                 "description": "Strix reads the whole repository's source for vulnerabilities (the application is never built or run). Read-only. What it reports becomes findings; ones a later scan no longer reports become no longer detected. Spends an LLM budget."},
+    "app-test": {"label": "Full application test (sandbox)", "target": "repository", "active": False, "source": "strix-app",
+                 "description": "Builds everything of one application in the disposable sandbox and lets Strix attack it black box (URLs only, no source). Touches no live system. What it proves becomes findings. Spends an LLM budget."},
     "dynamic": {"label": "Dynamic assessment (sandbox)", "target": "repository", "active": False, "source": "sandbox",
                 "description": "Builds the repository and runs it in a disposable sandbox on the execution VM, probes it, keeps the evidence and destroys the sandbox. "
                                "Touches no live system. The plan comes from the repository's Dockerfile or .srif/plan.json; no AI model is used yet."},

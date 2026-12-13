@@ -133,6 +133,8 @@ class StrixRun:
     registries: list = field(default_factory=list)  # hosts this run may reach through the proxy (its configured LLM provider, nothing else)
     env_id: str = ""  # DSARI: the running sandbox this run attacks (Strix's own attack sandbox joins that internal network only)
     target_url: str = ""  # DSARI: http://app:<port>, on that network
+    blackbox: bool = False  # Full application test: Strix gets only the URLs in target_urls, no source
+    target_urls: list = field(default_factory=list)  # http://<service>:<port> of everything that listens in the sandbox
     proxy_secret: str = field(default_factory=lambda: secrets.token_urlsafe(24))
     egress: dict = field(default_factory=dict)
 
@@ -1053,11 +1055,14 @@ def strix_create(body: dict):
         get(env_id)  # 404 if the sandbox is gone
         if not re.fullmatch(r"http://app:\d{1,5}(/\S*)?", target_url):
             raise HTTPException(422, "target_url must be http://app:<port>[/path]: the application's service name on its sandbox network")
+    blackbox, urls = bool(body.get("blackbox")), [str(u) for u in (body.get("target_urls") or [])][:12]
+    if blackbox and (not env_id or not urls or not all(re.fullmatch(r"http://[a-z0-9][a-z0-9_.-]*:\d{1,5}", u) for u in urls)):
+        raise HTTPException(422, "a black-box run needs environment_id and target_urls like http://<service>:<port>")
     with LOCK:
         if sum(1 for r in STRIX_RUNS.values() if not r.destroyed and r.state == "running") >= POLICY["strix_max_runs"]:
             raise HTTPException(429, f"executor is at its limit of {POLICY['strix_max_runs']} concurrent Strix run(s)")
         run = StrixRun(id=uuid.uuid4().hex[:12], label=str(body.get("label", ""))[:80], llm_env=llm_env, scan_mode=scan_mode, max_budget=max_budget,
-                       timeout_minutes=timeout_minutes, registries=regs, env_id=env_id, target_url=target_url)
+                       timeout_minutes=timeout_minutes, registries=regs, env_id=env_id, target_url=target_url, blackbox=blackbox, target_urls=urls)
         STRIX_RUNS[run.id] = run
     os.makedirs(run.dir)
     run.say(f"Strix run provisioned ({image}, scan mode {scan_mode}, max budget ${max_budget:.2f}).")
@@ -1107,7 +1112,7 @@ def _run_strix_subprocess(run: StrixRun, instr_path: str, t: int):
     # reach the build proxy, its one route out); STRIX_DOCKER_SANDBOX_NETWORK puts Strix's own attack sandbox on the internal network ONLY.
     net = f"{get(run.env_id).project}_sbx" if live else ""
     cmd = ["docker", "create" if live else "run", *([] if live else ["--rm"]), *(["--network", net] if live else []), "--name", container, "-v", "/var/run/docker.sock:/var/run/docker.sock",
-           "-v", f"{src}:{src}", "-v", f"{instr_path}:/workspace/instruction.txt:ro",
+           *([] if run.blackbox else ["-v", f"{src}:{src}"]), "-v", f"{instr_path}:/workspace/instruction.txt:ro",
            "-v", f"{outdir}:/workspace/run", "-w", "/workspace/run"]
     for k, v in run.llm_env.items():
         cmd += ["-e", f"{k}={v}"]
@@ -1117,7 +1122,7 @@ def _run_strix_subprocess(run: StrixRun, instr_path: str, t: int):
     if live:
         cmd += ["-e", f"STRIX_DOCKER_SANDBOX_NETWORK={net}"]
     cmd += ["-e", f"STRIX_IMAGE={POLICY['strix_image']}", "-e", "STRIX_TELEMETRY=0",
-            STRIX_RUNNER_IMAGE, "-n", "--target", src, *(["--target", run.target_url] if live else []), "--instruction-file", "/workspace/instruction.txt",
+            STRIX_RUNNER_IMAGE, "-n", *([] if run.blackbox else ["--target", src]), *[x for u in (run.target_urls if run.blackbox else [run.target_url] if live else []) for x in ("--target", u)], "--instruction-file", "/workspace/instruction.txt",
             "--scan-mode", run.scan_mode, "--max-budget", str(run.max_budget), "--max-turns", "150"]
     if live:
         for step in (cmd, ["docker", "network", "connect", "bridge", container]):
@@ -1187,7 +1192,7 @@ def _run_strix(run: StrixRun):
 @app.post("/strix-runs/{run_id}/start", status_code=202, dependencies=[Depends(auth)])
 def strix_start(run_id: str, body: dict):
     run = get_strix(run_id)
-    if not run.has_source:
+    if not run.has_source and not run.blackbox:
         raise HTTPException(409, "upload the source first")
     with LOCK:
         if run.state == "running":
