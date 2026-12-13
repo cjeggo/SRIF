@@ -526,12 +526,16 @@ def run_ai_sast(db, a: Assessment):
             keep(db, a, "strix-failure.txt", (st.get("log") or "")[-20_000:])
             raise StrixStop(exploit.strix_failure({**st, "log": st.get("log", "")}, timeout_min, max_budget) + " No findings were changed.", "failed")
         report_text = exploit.strix_report_summary(rep["report"])
-        stage(db, a, "extracting")
-        ext = gateway.complete(db, entry, exploit.EXTRACT_SYSTEM, exploit.extract_user(a.target, report_text, rep.get("files") or {}), "sast_extract", a.id, 8000)
-        keep(db, a, "extraction-raw.txt", ext.get("text") or f"(no text; outcome {ext['outcome']})")
-        items = exploit.sast_items(ext["text"]) if ext["outcome"] == "ok" else None
-        if items is None:
-            raise StrixStop(f"Strix finished, but {entry.name} did not return a readable list of its findings ({ext['outcome']}). Existing findings were left unchanged; the raw reply and Strix's report are in the evidence.", "requires_intervention")
+        items = exploit.strix_md_items(rep.get("files") or {})
+        if items:
+            log(db, a, f"{len(items)} findings read directly from Strix's own vulnerability files (no model needed).")
+        else:  # no vulnerability files: the model reads Strix's report instead
+          stage(db, a, "extracting")
+          ext = gateway.complete(db, entry, exploit.EXTRACT_SYSTEM, exploit.extract_user(a.target, report_text, rep.get("files") or {}), "sast_extract", a.id, 8000)
+          keep(db, a, "extraction-raw.txt", ext.get("text") or f"(no text; outcome {ext['outcome']})")
+          items = exploit.sast_items(ext["text"]) if ext["outcome"] == "ok" else None
+          if items is None:
+              raise StrixStop(f"Strix finished, but {entry.name} did not return a readable list of its findings ({ext['outcome']}). Existing findings were left unchanged; the raw reply and Strix's report are in the evidence.", "requires_intervention")
         r = scans.ingest(db, a.application_id, scans.KINDS["ai-sast"]["source"], a.target, sha, items)
         db.refresh(a)
         a.summary = f"{r['total']} findings ({r['created']} new)"
