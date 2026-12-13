@@ -603,8 +603,8 @@ def run_dynamic(db, a: Assessment):
         shutil.rmtree(work, ignore_errors=True)
 
 
-REFUSED = ("Test refused: SRIF could not get this application running in a sandbox, so there is nothing to attack. Reason: {why}\n"
-           "For a source-only opinion on this finding, use AI code review on the finding (results are on the SAST page).")
+REFUSED = ("Test refused: SRIF could not get this application running in a sandbox, so there is nothing to attack.\n{why}\n"
+           "Alternative: AI code review on the finding gives a source-only opinion (results are on the SAST page); it is not a test.")
 
 
 def run_exploit_live(db, a: Assessment):
@@ -624,10 +624,7 @@ def run_exploit_live(db, a: Assessment):
         db.refresh(a)
         if a.cancel_requested:
             raise
-        lines = str(s).replace(" Launch again with 'Try anyway' to build it regardless.", "").strip().splitlines()
-        keep_ = [lines[0]] + [ln.strip() for ln in lines[1:] if ln.strip().startswith("- ")][:5]  # the first line, plus any bullet reasons; the rest is container-status noise (the evidence has it)
-        reason = " ".join(" ".join(keep_).split())[:700]
-        raise Stop(REFUSED.format(why=reason), "requires_intervention")
+        raise Stop(REFUSED.format(why=exploit.explain_refusal(str(s))), "requires_intervention")
 
 
 def main():
