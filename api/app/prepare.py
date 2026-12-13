@@ -249,7 +249,7 @@ def apply_model_build(src: str, plan: dict, dockerfile_text, substitutions, base
                 continue
             lit = present.get(planlib.image_ref(sub["from"]))
             if not lit:
-                errs.append(f"image_substitutions: {sub['from']} is not an image the Dockerfile fetches")
+                continue  # naming an image the Dockerfile does not fetch changes nothing: ignored, and never recorded as a stand-in
             elif not planlib.base_image_allowed(sub["to"], bases):
                 errs.append(f"image_substitutions: {sub['to']} is not on the base-image allow-list (Admin > Settings > Dynamic assessment > Allowed base images)")
             else:
