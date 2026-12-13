@@ -330,7 +330,7 @@ def revise(db, a: Assessment, entry, src: str, prev: dict | None, failure: str, 
         reply = modelprep.propose(db, entry, ctx, prev, failure, logs, a.id, analysis, siblings, sibling_ctx, a.kind == "app-test")
         record["outcome"], record["cost_usd"] = reply["outcome"], reply["cost_usd"]
         if reply["outcome"] != "ok":
-            raise Stop(f"{entry.name} did not return a plan ({reply['outcome']}). Recorded as insufficient evidence, not as safe.", "requires_intervention")
+            raise Stop(f"{entry.name} did not return a plan ({reply['outcome']}{": " + reply["note"] if reply.get("note") else ""}). Recorded as insufficient evidence, not as safe.", "requires_intervention")
         record["reply"] = reply["text"][:8000]
         proposed = modelprep.parse_plan(reply["text"])
     except gateway.GatewayError as e:

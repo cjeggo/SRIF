@@ -205,6 +205,8 @@ def complete(db: Session, e: ModelEntry, system: str, user: str, purpose: str, a
     call.tokens_in, call.tokens_out, call.host = out["tokens_in"], out["tokens_out"], out["host"][:120]
     call.cost_usd = (out["tokens_in"] * e.price_in + out["tokens_out"] * e.price_out) / 1e6
     call.outcome = "refused" if out["refused"] or not out["text"].strip() else "ok"  # an empty or refused answer is "insufficient evidence", never "safe"
+    if call.outcome == "refused" and not out["refused"] and out["tokens_out"] >= max_tokens * 0.95:
+        call.note = f"no answer: the model used all {max_tokens} output tokens (thinking) before replying; the limit is too low, not a refusal"
     if e.route == "openrouter" and not host_matches(e, out["host"]):
         call.note = f"answered by '{out['host']}', which is not on this entry's allow-list: check the slugs"
     db.commit()

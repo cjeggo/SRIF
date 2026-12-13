@@ -152,7 +152,7 @@ def parse_json(text: str) -> dict:
 def propose(db, entry, ctx: dict, prev_plan: dict | None, failure: str, logs: str, assessment_id: int, analysis: dict | None = None, siblings: list | None = None, sibling_ctx: dict | None = None, full: bool = False) -> dict:
     """One model call. Returns the gateway answer (text, cost, outcome). A refusal or empty answer comes back with outcome 'refused': it is never read as a plan."""
     system, user = build_messages(ctx, prev_plan, failure, logs, analysis, siblings, sibling_ctx, planlib.image_patterns(config.get("dsari.base_images"))[0], full)
-    return gateway.complete(db, entry, system, user, "plan", assessment_id, 8000)  # room for a whole Dockerfile and a reasoning model's thinking
+    return gateway.complete(db, entry, system, user, "plan", assessment_id, 24000)  # room for a whole Dockerfile and a reasoning model's thinking
 
 
 # ---- analysis before building: can this repository start on its own, and what does it need? ----
