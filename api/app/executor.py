@@ -539,9 +539,10 @@ def step_build(env: Env, t: int):
         buildable.append(sb["name"])
     pull_images(env, list(dict.fromkeys(images)), POLICY["minutes"]["pull"] * 60)
     if buildable:
-        rc, _ = _run(env, _dc(env, "build", *buildable), t)  # no --pull: only the images pulled above are used
+        rc, out = _run(env, _dc(env, "build", *buildable), t)  # no --pull: only the images pulled above are used
         if rc:
-            raise RuntimeError(f"build failed (exit {rc})")
+            why = [l.strip()[:240] for l in (out or "").splitlines() if re.search(r"error|failed|unauthorized|forbidden|not found|denied", l, re.I)][-4:]
+            raise RuntimeError(f"build failed (exit {rc})" + (": " + " | ".join(why) if why else ""))
 
 
 def app_state(env: Env, service: str = "app") -> tuple[str, str]:
