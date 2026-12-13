@@ -33,7 +33,7 @@ export default function App() {
 
   const tabs: [Page, string][] = [
     ["dashboard", "Dashboard"], ["applications", "Applications"], ["graph", "Relationships"],
-    ["assessments", "Assessments"], ["findings", "Findings"], ["risks", "Risk register"], ["dsari", "DSARI"],
+    ["assessments", "SAST"], ["findings", "Findings"], ["risks", "Risk register"], ["dsari", "DSARI"],
     ["cve", "CVE impact"], ["inventory", "Inventory"],
   ];
   const go = (p: Page) => { setRiskId(null); setDashApp(null); setPage(p); };

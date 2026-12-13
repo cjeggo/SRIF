@@ -186,8 +186,8 @@ const TYPE: Record<string, string> = { dependency: "Vulnerable dependency", cont
 const SOURCE: Record<string, [string, string, string]> = {
   "srif-osv": ["SRIF (OSV + KEV)", "dependency match", "SRIF's own check. It reads the packages and versions declared in each repository's build files (pom.xml, package-lock.json, requirements.txt) and matches them against the OSV advisory database, then flags anything on the CISA known-exploited list. It means: a declared component has a known vulnerability."],
   gitlab: ["GitLab", "vulnerability report", "Imported from GitLab's own vulnerability report, which comes from the scanners in your GitLab pipelines (dependency, container image, code and secret scanning). SRIF brings in only what GitLab still has open. It means: GitLab's scanners found this, and GitLab decides when it is resolved. A GitLab finding with no SRIF twin is normal: GitLab and OSV do not carry the same advisories (OSV has nothing for some old libraries such as c3p0, and is slower on very recent CVEs)."],
-  semgrep: ["Semgrep", "code scan", "SRIF's on-demand code scan (Assessments). It reads a repository's source for insecure patterns. It means: the code contains a risky pattern at this file and line."],
-  trivy: ["Trivy", "secrets / config scan", "SRIF's on-demand scan for committed secrets and Dockerfile or infrastructure misconfiguration (Assessments). It means: a credential or an insecure setting is in the repository."],
+  semgrep: ["Semgrep", "code scan", "SRIF's on-demand code scan (SAST). It reads a repository's source for insecure patterns. It means: the code contains a risky pattern at this file and line."],
+  trivy: ["Trivy", "secrets / config scan", "SRIF's on-demand scan for committed secrets and Dockerfile or infrastructure misconfiguration (SAST). It means: a credential or an insecure setting is in the repository."],
   strix: ["Strix", "AI penetration test", "AI-driven penetration test of a running application. Not live yet: it is a stub until it is approved."],
 };
 

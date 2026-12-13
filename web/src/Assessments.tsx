@@ -43,11 +43,11 @@ export default function Assessments({ me }: { me: Me }) {
 
   return (
     <>
-      <h2>Assessments</h2>
-      <p className="muted small">Jobs are queued by the API and run by a separate worker. Code and repository scans are real and read-only. The AI penetration test runner is still a <b>stub</b>: it exercises launch, monitor and cancel but tests nothing. Sandbox runs are on the DSARI page.</p>
+      <h2>SAST</h2>
+      <p className="muted small">Static scans of source code and repositories. Jobs are queued by the API and run by a separate worker; scans are real and read-only. Dynamic testing (sandbox runs, exploitability) is on the DSARI page. The AI penetration test runner below is still a <b>stub</b> and is moving to DSARI.</p>
       {me.can_cve && (
         <form className="card grid" onSubmit={launch}>
-          <label className="wide">Assessment type
+          <label className="wide">Scan type
             <select value={f.kind} onChange={(e) => setF({ ...f, kind: e.target.value, target: "" })}>
               {Object.entries(kinds).filter(([k]) => k !== "dynamic").map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}
             </select>
@@ -77,7 +77,7 @@ export default function Assessments({ me }: { me: Me }) {
             </label>
           )}
           {!isRepo && app && app.environments.every((e) => !e.target) && <p className="muted small wide">This application has no environment targets. Add a URL to an environment on the Applications page; only listed targets can be tested.</p>}
-          <div className="wide"><button className="primary">Launch assessment</button></div>
+          <div className="wide"><button className="primary">Launch scan</button></div>
         </form>
       )}
       {err && <p className="error">{err}</p>}
@@ -96,10 +96,10 @@ export default function Assessments({ me }: { me: Me }) {
           ))}
         </tbody>
       </table>
-      {rows.length === 0 && <p className="muted">No assessments yet.</p>}
+      {rows.length === 0 && <p className="muted">No scans yet.</p>}
       {open && (
         <div className="card">
-          <div className="row"><h3>Assessment #{open.id}</h3><button onClick={() => setOpen(null)}>Close</button></div>
+          <div className="row"><h3>Scan #{open.id}</h3><button onClick={() => setOpen(null)}>Close</button></div>
           {open.justification && <p className="small">Justification: {open.justification}</p>}
           <pre className="log">{open.log || "No output yet."}</pre>
           <details><summary className="small muted">Authorised configuration (immutable snapshot)</summary><pre className="log">{JSON.stringify(open.config, null, 2)}</pre></details>
