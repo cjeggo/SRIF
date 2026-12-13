@@ -1054,8 +1054,9 @@ def _run_strix_subprocess(run: StrixRun, instr_path: str, t: int):
     outdir = os.path.join(run.dir, "run")
     os.makedirs(outdir, exist_ok=True)
     proxy = f"http://{run.id}:{run.proxy_secret}@{POLICY['proxy_host']}:{POLICY['proxy_port']}"
+    src = os.path.join(run.dir, "src")  # mounted at its own host path: Strix passes its target path on to the HOST's Docker for its own sandbox
     cmd = ["docker", "run", "--rm", "--name", container, "-v", "/var/run/docker.sock:/var/run/docker.sock",
-           "-v", f"{os.path.join(run.dir, 'src')}:/workspace/target", "-v", f"{instr_path}:/workspace/instruction.txt:ro",
+           "-v", f"{src}:{src}", "-v", f"{instr_path}:/workspace/instruction.txt:ro",
            "-v", f"{outdir}:/workspace/run", "-w", "/workspace/run"]
     for k, v in run.llm_env.items():
         cmd += ["-e", f"{k}={v}"]
@@ -1063,7 +1064,7 @@ def _run_strix_subprocess(run: StrixRun, instr_path: str, t: int):
         for var in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"):
             cmd += ["-e", f"{var}={proxy}"]
     cmd += ["-e", f"STRIX_IMAGE={POLICY['strix_image']}", "-e", "STRIX_TELEMETRY=0",
-            STRIX_RUNNER_IMAGE, "-n", "--target", "/workspace/target", "--instruction-file", "/workspace/instruction.txt",
+            STRIX_RUNNER_IMAGE, "-n", "--target", src, "--instruction-file", "/workspace/instruction.txt",
             "--scan-mode", run.scan_mode, "--max-budget", str(run.max_budget), "--max-turns", "150"]
     p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
     out: list[str] = []

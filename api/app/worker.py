@@ -406,7 +406,8 @@ def run_exploit(db, a: Assessment):
         finished = st["state"] == "ok" and bool(rep["report"])
         strix_summary = exploit.strix_report_summary(rep["report"]) if rep["report"] else f"Strix did not produce a report ({st.get('error') or 'no run.json'})."
         log(db, a, f"Strix finished: {'a report was produced' if finished else 'no usable report'}.")
-        if not rep["report"]:  # nothing to judge: say why, and do not ask a model to guess a conclusion from an empty run
+        if not finished:  # a failed run (even one that left a partial run.json) is not evidence: say why, never ask a model to conclude from it
+            keep(db, a, "strix-failure.txt", (st.get("log") or "")[-20_000:])
             raise Stop(exploit.strix_failure({**st, "log": st.get("log", "")}, timeout_min, max_budget), "failed")
 
         stage(db, a, "concluding")
