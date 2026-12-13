@@ -41,3 +41,15 @@ def exploit_statement(repository: str, commit: str, outcome: str, confidence: st
         "Reading this: 'confirmed exploitable' or 'demonstrated prevented' is strong for the code itself; 'not currently exploitable' and 'insufficient evidence' are weak and are never proof of safety.",
     ]
     return "\n".join(lines)
+
+
+def exploit_live_statement(repository: str, commit: str, outcome: str, confidence: str, scan_mode: str, finished: bool, url: str) -> str:
+    """Scope statement for a DSARI exploitability test: Strix against the application built from the repository and run in a sandbox.
+    Built only from what the run recorded. The dynamic run's own statement (what was real, what was a stand-in) follows it."""
+    return "\n".join([
+        f"Tested: {repository} at commit {_commit(commit) or 'unknown'}, built and run in a disposable sandbox with no way out; Strix attacked the running application at {url} and could also read its source. No live system was touched.",
+        f"Strix scan mode: {scan_mode}. Run " + ("finished normally." if finished else "did not finish (stopped early, timed out, or over budget): treat the conclusion as weaker than usual."),
+        f"Result: {outcome.replace('_', ' ')} (confidence {confidence}).",
+        "Not assessed: the real production configuration, data and versions; protection by a WAF, gateway, authentication or network segmentation that exists only outside this sandbox; any supporting service that was a stand-in (see below).",
+        "Reading this: 'confirmed exploitable' rests on a request to the running application; 'demonstrated prevented' on a real attempt the application itself blocked. 'Not currently exploitable' and 'insufficient evidence' are weak and are never proof of safety.",
+    ])

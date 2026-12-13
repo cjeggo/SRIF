@@ -62,6 +62,7 @@ export type Impact = {
     rule_version: string; evidence: Evidence[];
   }[];
 };
+export type RunSummary = { id: number; status: string; summary: string; reason: string; created_at: string; conclusion: { outcome: string; confidence: string; rationale: string } | null; scope: string | null };
 export type Finding = {
   id: number; application_id: number; application: string; source: string; source_id: string; cve_id: string | null;
   kind: string; location: string; vuln_ids: string[]; title: string; ecosystem: string; component: string; version: string; fixed_version: string;
@@ -77,7 +78,8 @@ export type FindingDetail = Finding & {
   advisory: { summary?: string; details?: string; published?: string; modified?: string; aliases?: string[]; cwe?: string[]; references?: string[] };
   consequence: { text: string; basis: string[]; grounded: boolean };
   source_url: string; risks: { id: number; title: string; residual: string; status: string }[];
-  code_review: { id: number; status: string; summary: string; reason: string; created_at: string; conclusion: { outcome: string; confidence: string; rationale: string } | null; scope: string | null } | null;
+  code_review: RunSummary | null;
+  exploit_test: RunSummary | null;
 };
 export type RefreshSummary = { components_checked: number; created: number; updated: number; no_longer_detected: number; kev_hits: number; kev_feed: string };
 export type Control = {

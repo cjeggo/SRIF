@@ -130,6 +130,8 @@ class StrixRun:
     instruction: str = ""
     destroyed: bool = False
     registries: list = field(default_factory=list)  # hosts this run may reach through the proxy (its configured LLM provider, nothing else)
+    env_id: str = ""  # DSARI: the running sandbox this run attacks (Strix's own attack sandbox joins that internal network only)
+    target_url: str = ""  # DSARI: http://app:<port>, on that network
     proxy_secret: str = field(default_factory=lambda: secrets.token_urlsafe(24))
     egress: dict = field(default_factory=dict)
 
@@ -1006,11 +1008,16 @@ def strix_create(body: dict):
         raise HTTPException(422, {"errors": rerrs})
     if POLICY["registry_ceiling"] and any(not planlib.host_allowed(h, POLICY["registry_ceiling"]) for h in regs):
         raise HTTPException(422, "registries: above this executor's ceiling (EXEC_REGISTRY_CEILING)")
+    env_id, target_url = str(body.get("environment_id") or ""), str(body.get("target_url") or "")
+    if env_id:
+        get(env_id)  # 404 if the sandbox is gone
+        if not re.fullmatch(r"http://app:\d{1,5}(/\S*)?", target_url):
+            raise HTTPException(422, "target_url must be http://app:<port>[/path]: the application's service name on its sandbox network")
     with LOCK:
         if sum(1 for r in STRIX_RUNS.values() if not r.destroyed and r.state == "running") >= POLICY["strix_max_runs"]:
             raise HTTPException(429, f"executor is at its limit of {POLICY['strix_max_runs']} concurrent Strix run(s)")
         run = StrixRun(id=uuid.uuid4().hex[:12], label=str(body.get("label", ""))[:80], llm_env=llm_env, scan_mode=scan_mode, max_budget=max_budget,
-                       timeout_minutes=timeout_minutes, registries=regs)
+                       timeout_minutes=timeout_minutes, registries=regs, env_id=env_id, target_url=target_url)
         STRIX_RUNS[run.id] = run
     os.makedirs(run.dir)
     run.say(f"Strix run provisioned ({image}, scan mode {scan_mode}, max budget ${max_budget:.2f}).")
@@ -1055,7 +1062,11 @@ def _run_strix_subprocess(run: StrixRun, instr_path: str, t: int):
     os.makedirs(outdir, exist_ok=True)
     proxy = f"http://{run.id}:{run.proxy_secret}@{POLICY['proxy_host']}:{POLICY['proxy_port']}"
     src = os.path.join(run.dir, "src")  # mounted at its own host path: Strix passes its target path on to the HOST's Docker for its own sandbox
-    cmd = ["docker", "run", "--rm", "--name", container, "-v", "/var/run/docker.sock:/var/run/docker.sock",
+    live = bool(run.env_id)
+    # live (DSARI): the wrapper sits on the sandbox's internal network (to reach the app by name) and, added below, the default bridge (only to
+    # reach the build proxy, its one route out); STRIX_DOCKER_SANDBOX_NETWORK puts Strix's own attack sandbox on the internal network ONLY.
+    net = f"{get(run.env_id).project}_sbx" if live else ""
+    cmd = ["docker", "create" if live else "run", *([] if live else ["--rm"]), *(["--network", net] if live else []), "--name", container, "-v", "/var/run/docker.sock:/var/run/docker.sock",
            "-v", f"{src}:{src}", "-v", f"{instr_path}:/workspace/instruction.txt:ro",
            "-v", f"{outdir}:/workspace/run", "-w", "/workspace/run"]
     for k, v in run.llm_env.items():
@@ -1063,9 +1074,19 @@ def _run_strix_subprocess(run: StrixRun, instr_path: str, t: int):
     if run.registries:  # its one configured model-provider host, through the same build proxy; nothing to set when there is nothing to allow
         for var in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"):
             cmd += ["-e", f"{var}={proxy}"]
+    if live:
+        cmd += ["-e", f"STRIX_DOCKER_SANDBOX_NETWORK={net}"]
     cmd += ["-e", f"STRIX_IMAGE={POLICY['strix_image']}", "-e", "STRIX_TELEMETRY=0",
-            STRIX_RUNNER_IMAGE, "-n", "--target", src, "--instruction-file", "/workspace/instruction.txt",
+            STRIX_RUNNER_IMAGE, "-n", "--target", src, *(["--target", run.target_url] if live else []), "--instruction-file", "/workspace/instruction.txt",
             "--scan-mode", run.scan_mode, "--max-budget", str(run.max_budget), "--max-turns", "150"]
+    if live:
+        for step in (cmd, ["docker", "network", "connect", "bridge", container]):
+            r = subprocess.run(step, capture_output=True, text=True)
+            if r.returncode:
+                subprocess.run(["docker", "rm", "-f", container], capture_output=True)
+                run.say(f"could not set up Strix's container on the sandbox network: {(r.stderr or r.stdout).strip()[-400:]}")
+                return 125
+        cmd = ["docker", "start", "-a", container]
     p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
     out: list[str] = []
     reader = threading.Thread(target=lambda: out.extend(p.stdout), daemon=True)
@@ -1077,12 +1098,16 @@ def _run_strix_subprocess(run: StrixRun, instr_path: str, t: int):
             p.wait()
             reader.join(5)
             run.say("stopped: " + ("environment destroyed" if run.destroyed else f"exceeded the {t // 60} minute limit"))
+            if live:
+                subprocess.run(["docker", "rm", "-f", container], capture_output=True)
             return 1
         time.sleep(1)
     reader.join(5)
     text = "".join(out)
     if text.strip():
         run.say(text.strip()[-20_000:])
+    if live:
+        subprocess.run(["docker", "rm", "-f", container], capture_output=True)
     return p.returncode
 
 

@@ -1,3 +1,4 @@
+import RunBlock from "./RunBlock";
 import { useEffect, useState } from "react";
 import RiskStatus from "./RiskStatus";
 import { ClockPill, clockWhy } from "./Clock";
@@ -16,18 +17,19 @@ export default function FindingCard({ id, onClose, onOpenRisk, typeLabel, source
   const [err, setErr] = useState("");
   const [risk, setRisk] = useState<{ title: string; scenario: string } | null>(null);
   const [existing, setExisting] = useState<{ options: RiskRow[]; pick: string } | null>(null);
-  const [testErr, setTestErr] = useState("");
+  const [testErr, setTestErr] = useState<[string, string]>(["", ""]);
   const reload = () => api<FindingDetail>(`/findings/${id}`).then(setF);
-  const testExploitability = async () => {
-    setTestErr("");
-    try { await api(`/findings/${id}/code-review`, "POST"); await reload(); }
-    catch (x) { setTestErr((x as Error).message); }
+  const launch = async (path: string, slot: 0 | 1) => {
+    setTestErr(["", ""]);
+    try { await api(`/findings/${id}/${path}`, "POST"); await reload(); }
+    catch (x) { setTestErr(slot === 0 ? [(x as Error).message, ""] : ["", (x as Error).message]); }
   };
   useEffect(() => {
-    if (!f?.code_review || !["queued", "running"].includes(f.code_review.status)) return;
+    const live = [f?.code_review, f?.exploit_test].some((r) => r && ["queued", "running"].includes(r.status));
+    if (!live) return;
     const t = setInterval(reload, 4000);
     return () => clearInterval(t);
-  }, [f?.code_review?.status, id]);
+  }, [f?.code_review?.status, f?.exploit_test?.status, id]);
   const startExisting = async (f: FindingDetail) => {
     const mine = new Set(f.risks.map((r) => r.id));
     const rows = await api<RiskRow[]>(`/risks?application_id=${f.application_id}`);
@@ -134,33 +136,15 @@ export default function FindingCard({ id, onClose, onOpenRisk, typeLabel, source
               {f.source_url && <tr><td>Source</td><td><a href={f.source_url} target="_blank" rel="noreferrer">Open in GitLab</a></td></tr>}
             </tbody></table>
 
+            {(canWrite || f.exploit_test) && (
+              <RunBlock title="Test exploitability" note="DSARI, runs the application" run={f.exploit_test} canRun={canWrite} button="Test exploitability" where="DSARI page (Exploitability Intelligence)"
+                disabledWhy={f.repository ? "" : "This finding has no repository"} error={testErr[0]} onRun={() => launch("test-exploitability", 0)}
+                intro="Not tested yet. SRIF builds the application from this finding's own commit, runs it in a disposable sandbox with no way out, and has Strix (an AI security tester) attack the running application for this one vulnerability. If the application cannot be started the test is refused with the reason, and AI code review (below) is the alternative. No live system is touched." />
+            )}
             {(canWrite || f.code_review) && (
-              <>
-                <h4>AI code review <span className="muted small">(source only)</span></h4>
-                {!f.code_review && (
-                  <>
-                    <p className="small muted" style={{ marginTop: 0 }}>Not reviewed yet. Strix (an AI security tester) reads the source at this finding's own commit for this one vulnerability, in a disposable sandbox. It never builds or runs the application, so it cannot prove anything is exploitable: that is what a DSARI exploitability test is for (needs a running application; not built yet). No live system is touched.</p>
-                    {canWrite && <button disabled={!f.repository} title={f.repository ? "" : "This finding has no repository"} onClick={testExploitability}>Run AI code review</button>}
-                  </>
-                )}
-                {f.code_review && (
-                  <>
-                    {["queued", "running"].includes(f.code_review.status)
-                      ? <p className="small">{f.code_review.status === "queued" ? "Queued…" : "Running…"} started {new Date(f.code_review.created_at).toLocaleString()}.</p>
-                      : f.code_review.conclusion
-                      ? <>
-                          <p><span className={`pill ${f.code_review.conclusion.outcome.includes("exploitable") && !f.code_review.conclusion.outcome.startsWith("not_") ? "lvl-Critical" : f.code_review.conclusion.outcome === "demonstrated_prevented" ? "lvl-Low" : "stale"}`}>
-                            {f.code_review.conclusion.outcome.replace(/_/g, " ")}</span> <span className="muted small">confidence: {f.code_review.conclusion.confidence}</span></p>
-                          <p className="small">{f.code_review.conclusion.rationale}</p>
-                          {f.code_review.scope && <details className="small"><summary className="muted">Scope of this result</summary><pre style={{ whiteSpace: "pre-wrap" }}>{f.code_review.scope}</pre></details>}
-                        </>
-                      : <p className="small error">Review {f.code_review.status.replace(/_/g, " ")}: no conclusion was produced.{f.code_review.reason && <> {f.code_review.reason}</>}</p>}
-                    <p className="muted small">Run #{f.code_review.id}: the brief, log and evidence are on the SAST page.</p>
-                    {canWrite && !["queued", "running"].includes(f.code_review.status) && <button onClick={testExploitability}>Test again</button>}
-                  </>
-                )}
-                {testErr && <p className="error small">{testErr}</p>}
-              </>
+              <RunBlock title="AI code review" note="SAST, source only" run={f.code_review} canRun={canWrite} button="Run AI code review" where="SAST page"
+                disabledWhy={f.repository ? "" : "This finding has no repository"} error={testErr[1]} onRun={() => launch("code-review", 1)}
+                intro="Not reviewed yet. Strix reads the source at this finding's own commit for this one vulnerability, in a disposable sandbox. It never builds or runs the application, so it cannot prove anything is exploitable. No live system is touched." />
             )}
 
             <h4>How to fix</h4>

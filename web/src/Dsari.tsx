@@ -210,8 +210,8 @@ function Exploitability({ me }: { me: Me }) {
   const concl = open?.config?.conclusion as { outcome: string; confidence: string; rationale: string } | undefined;
   return (
     <>
-      <p className="small">Does this vulnerability actually work in this application? A DSARI exploitability test builds the application, runs it in a disposable sandbox and has Strix test the <b>running</b> application for this one vulnerability.
-        <b> This is not built yet.</b> If an application cannot be started, the test will be refused with the reason, not answered from the source. For a source-only opinion use <b>AI code review</b> on the finding (results on the SAST page).</p>
+      <p className="small">Does this vulnerability actually work in this application? Open a finding and press <b>Test exploitability</b>. SRIF builds the application, runs it in a disposable sandbox with no way out, and Strix attacks the <b>running</b> application for that one vulnerability.
+        If the application cannot be started the test is <b>refused with the reason</b>; use <b>AI code review</b> on the finding for a source-only opinion (results on the SAST page). The result shows on the finding; the brief, log and evidence stay here.</p>
       <div className="row"><ProductApp apps={apps} product={prod} appId={appId} onChange={(p, a) => { setProd(p); setAppId(a); }} /></div>
       {err && <p className="error">{err}</p>}
       <table>
@@ -230,7 +230,7 @@ function Exploitability({ me }: { me: Me }) {
           ))}
         </tbody>
       </table>
-      {shown.length === 0 && <p className="muted">No exploitability tests yet (not built).</p>}
+      {shown.length === 0 && <p className="muted">No exploitability tests yet.</p>}
       {open && (
         <div className="card">
           <div className="row"><h3>Exploitability test #{open.id}</h3><button onClick={() => setOpen(null)}>Close</button></div>

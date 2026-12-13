@@ -1,3 +1,4 @@
+import re
 from datetime import date, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -233,13 +234,13 @@ def findings_freshness(application_id: int | None = None, product: str = "", db:
     return [{"id": a.id, "name": a.name, **{k: last.get((f"application:{a.id}", act)) for act, k in FRESH.items()}, "auto_failed": failed(a)} for a in apps]
 
 
-def _latest_review(db: Session, finding_id: int) -> dict | None:
-    a = db.query(Assessment).filter_by(kind="code-review", finding_id=finding_id).order_by(Assessment.id.desc()).first()
+def _latest_run(db: Session, finding_id: int, kind: str) -> dict | None:
+    a = db.query(Assessment).filter_by(kind=kind, finding_id=finding_id).order_by(Assessment.id.desc()).first()
     if not a:
         return None
-    last = next((ln for ln in reversed((a.log or "").splitlines()) if ln.strip()), "")
-    why = last.split("] ", 1)[1] if last.startswith("[") and "] " in last else last  # the run's last log line: the reason it stopped
-    return {"id": a.id, "status": a.status, "summary": a.summary, "created_at": a.created_at, "reason": why if a.status not in ("queued", "running", "completed") else "",
+    entries = re.split(r"(?m)^\[\d\d:\d\d:\d\d\] ", a.log or "")  # log lines are timestamped; a Stop message can span several lines
+    why = entries[-1].strip() if len(entries) > 1 else ""  # the run's last entry: the reason it stopped
+    return {"id": a.id, "status": a.status, "summary": a.summary, "created_at": a.created_at, "reason": why[:1500] if a.status not in ("queued", "running", "completed") else "",
             "conclusion": (a.config or {}).get("conclusion"), "scope": (a.config or {}).get("scope")}
 
 
@@ -263,6 +264,26 @@ def code_review(finding_id: int, db: Session = Depends(get_db), user: User = Dep
     return {"id": a.id, "status": a.status}
 
 
+@router.post("/findings/{finding_id}/test-exploitability", status_code=201)
+def test_exploitability(finding_id: int, db: Session = Depends(get_db), user: User = Depends(require(*SECURITY))):
+    """DSARI: build and run the application in a sandbox and have Strix test this one vulnerability against the running app (Decision 37).
+    Refused with a reason, by the worker, if the application cannot be started."""
+    f = db.get(Finding, finding_id)
+    if not f:
+        raise HTTPException(404, "Finding not found")
+    if not f.repository:
+        raise HTTPException(422, "this finding has no repository to test")
+    if db.query(Assessment).filter_by(kind="exploit", finding_id=f.id).filter(Assessment.status.in_(("queued", "running"))).first():
+        raise HTTPException(409, "an exploitability test for this finding is already queued or running")
+    a = Assessment(application_id=f.application_id, target=f.repository, environment="repository", profile="exploit", kind="exploit",
+                   finding_id=f.id, initiator=user.username, config={"finding": f.source_id, "application": f.application_id, "max_minutes": 90})
+    db.add(a)
+    db.flush()
+    audit(db, user, "findings.test_exploitability", f"finding:{f.id}", {"assessment_id": a.id})
+    db.commit()
+    return {"id": a.id, "status": a.status}
+
+
 @router.get("/findings/{finding_id}")
 def finding_detail(finding_id: int, db: Session = Depends(get_db), _: User = Depends(current_user)):
     """Everything the finding card shows. Scanner text is stored on the finding; CVE text is fetched from OSV (cached)."""
@@ -282,7 +303,8 @@ def finding_detail(finding_id: int, db: Session = Depends(get_db), _: User = Dep
     out["source_url"] = (f"{config.get('gitlab.url').rstrip('/')}/{f.repository}/-/blob/{f.commit_sha or 'HEAD'}/{path}{line}" if path else "")  # HEAD = latest when no commit was recorded
     out["risks"] = [{"id": r.id, "title": r.title, "residual": r.residual, "status": r.status}
                     for r in db.query(Risk).join(RiskFinding, RiskFinding.risk_id == Risk.id).filter(RiskFinding.finding_id == f.id)]
-    out["code_review"] = _latest_review(db, f.id)
+    out["code_review"] = _latest_run(db, f.id, "code-review")
+    out["exploit_test"] = _latest_run(db, f.id, "exploit")
     return out
 
 
