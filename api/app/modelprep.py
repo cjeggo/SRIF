@@ -11,7 +11,7 @@ import json
 import os
 import re
 
-from . import gateway
+from . import config, gateway
 from . import plan as planlib
 
 SKIP_DIRS = {".git", "node_modules", "target", "build", ".gradle", ".idea", ".vscode", "dist", "vendor", "__pycache__", ".venv", "venv", "test", "tests"}
@@ -90,7 +90,9 @@ You are given the repository's key files (secret values already removed), the pl
 Reply with ONE JSON object only, no prose, in exactly this shape:
 """ + (planlib.__doc__.split("Plan shape:", 1)[1].split('"""')[0] if "Plan shape:" in (planlib.__doc__ or "") else "{}") + """
 Rules:
-- Keep app.build.dockerfile as in the previous plan, or name a Dockerfile that appears in the file list. You cannot create files.
+- app.build.dockerfile: keep the previous plan's, or name a Dockerfile that appears in the file list.
+- You MAY write the build recipe yourself: put the complete Dockerfile text in "dockerfile_text" (then app.build.dockerfile is ignored). Do this when the repository has no usable Dockerfile (none at all, or one that needs an artifact built elsewhere, or an image that is not available). Build from source with the repository's own build tool (multi-stage: build, then run). Download nothing except through that build tool. Every FROM image must be on this build allow-list: {allow}.
+- If the Dockerfile (yours or the repository's) needs a base image that is NOT on that allow-list, choose the closest allowed image and list it in "image_substitutions": [{"from": "the image exactly as written", "to": "an allowed image", "reason": "one sentence on what differs: version, operating system, JDK"}]. Prefer the same major version. If the real runtime cannot be matched (for example Java 6 replaced by Java 8), say so plainly in the reason: SRIF shows every substitution to the user and treats results from a stand-in runtime as weaker.
 - Supporting services (databases, queues) may only use these images: {images}. Give them synthetic credentials made up by you.
 - Every environment variable the application needs to start must be set in app.env or the services' env, using made-up values. Never invent real-looking secrets.
 - Commands are argument lists, never shell strings. No volumes, ports, privileged mode, networks or host settings: they are not in the format and are refused.
@@ -109,9 +111,9 @@ def _files_part(ctx: dict) -> list[str]:
     return parts
 
 
-def build_messages(ctx: dict, prev_plan: dict | None, failure: str, logs: str, analysis: dict | None = None, siblings: list | None = None, sibling_ctx: dict | None = None) -> tuple[str, str]:
+def build_messages(ctx: dict, prev_plan: dict | None, failure: str, logs: str, analysis: dict | None = None, siblings: list | None = None, sibling_ctx: dict | None = None, allowed: list | None = None) -> tuple[str, str]:
     """The plan request. First plan (no failure yet): prev_plan is only a starting point SRIF worked out without a model. Revision: it is what was tried."""
-    system = SYSTEM.replace("{images}", ", ".join(planlib.DEFAULT_ALLOWED_IMAGES))
+    system = SYSTEM.replace("{images}", ", ".join(planlib.DEFAULT_ALLOWED_IMAGES)).replace("{allow}", ", ".join(allowed or planlib.DEFAULT_ALLOWED_IMAGES))
     parts = _files_part(ctx)
     if siblings:
         parts.append("## Other repositories in the same application (names only)\n" + "\n".join(siblings))
@@ -144,8 +146,8 @@ def parse_json(text: str) -> dict:
 
 def propose(db, entry, ctx: dict, prev_plan: dict | None, failure: str, logs: str, assessment_id: int, analysis: dict | None = None, siblings: list | None = None, sibling_ctx: dict | None = None) -> dict:
     """One model call. Returns the gateway answer (text, cost, outcome). A refusal or empty answer comes back with outcome 'refused': it is never read as a plan."""
-    system, user = build_messages(ctx, prev_plan, failure, logs, analysis, siblings, sibling_ctx)
-    return gateway.complete(db, entry, system, user, "plan", assessment_id, 4000)
+    system, user = build_messages(ctx, prev_plan, failure, logs, analysis, siblings, sibling_ctx, planlib.image_patterns(config.get("dsari.base_images"))[0])
+    return gateway.complete(db, entry, system, user, "plan", assessment_id, 8000)  # room for a whole Dockerfile and a reasoning model's thinking
 
 
 # ---- analysis before building: can this repository start on its own, and what does it need? ----

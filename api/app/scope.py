@@ -43,13 +43,27 @@ def exploit_statement(repository: str, commit: str, outcome: str, confidence: st
     return "\n".join(lines)
 
 
-def exploit_live_statement(repository: str, commit: str, outcome: str, confidence: str, scan_mode: str, finished: bool, url: str) -> str:
+def exploit_live_statement(repository: str, commit: str, outcome: str, confidence: str, scan_mode: str, finished: bool, url: str, standins: list | None = None) -> str:
     """Scope statement for a DSARI exploitability test: Strix against the application built from the repository and run in a sandbox.
     Built only from what the run recorded. The dynamic run's own statement (what was real, what was a stand-in) follows it."""
-    return "\n".join([
+    return "\n".join(([standins_text(standins), ""] if standins else []) + [
         f"Tested: {repository} at commit {_commit(commit) or 'unknown'}, built and run in a disposable sandbox with no way out; Strix attacked the running application at {url} and could also read its source. No live system was touched.",
         f"Strix scan mode: {scan_mode}. Run " + ("finished normally." if finished else "did not finish (stopped early, timed out, or over budget): treat the conclusion as weaker than usual."),
         f"Result: {outcome.replace('_', ' ')} (confidence {confidence}).",
         "Not assessed: the real production configuration, data and versions; protection by a WAF, gateway, authentication or network segmentation that exists only outside this sandbox; any supporting service that was a stand-in (see below).",
         "Reading this: 'confirmed exploitable' rests on a request to the running application; 'demonstrated prevented' on a real attempt the application itself blocked. 'Not currently exploitable' and 'insufficient evidence' are weak and are never proof of safety.",
     ])
+
+
+def standins_text(standins: list[dict]) -> str:
+    """Plain words for every stand-in a model put into the sandbox, so a result never reads as if it ran on the real thing. Empty when there are none."""
+    if not standins:
+        return ""
+    lines = ["STAND-INS: this sandbox is NOT the application's real build or runtime:"]
+    for s in standins:
+        if s.get("kind") == "base_image":
+            lines.append(f"- Base image {s['from']} was replaced by {s['to']} (chosen by {s.get('by', 'the model')}): {s.get('reason', '')}")
+        else:
+            lines.append(f"- {s.get('what', 'a build component was replaced')} ({s.get('by', 'the model')})")
+    lines.append("What that means: findings about the base image, operating system or runtime version are not assessed, and a 'not exploitable' result may not hold on the real runtime, so it is capped at low confidence.")
+    return "\n".join(lines)

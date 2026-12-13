@@ -332,7 +332,21 @@ def revise(db, a: Assessment, entry, src: str, prev: dict | None, failure: str, 
     except Stop:
         keep(db, a, f"model-plan-attempt{n}.json", json.dumps(record, indent=1))
         raise
+    dtext, dsubs = proposed.pop("dockerfile_text", None), proposed.pop("image_substitutions", None)  # not part of the plan format: applied here, then recorded as stand-ins
+    pre = "" if n == 1 else f"attempt{n}/"
+    standins, berrs, bfiles = prepare.apply_model_build(src, proposed, dtext, dsubs, planlib.image_patterns(config.get("dsari.base_images"))[0], entry.name) if (dtext or dsubs) else ([], [], {})
     p, errs = planlib.validate(proposed, repositories=set(siblings or []), partial=True)  # a sibling's Dockerfile and port are filled in from its repository afterwards
+    errs = berrs + errs
+    df0 = (p.get("app", {}).get("build") or {}).get("dockerfile")
+    if not (dtext or dsubs):  # nothing new this attempt: the earlier model-written recipe (and its stand-ins) still applies only if the plan still points at it
+        standins = a.config.get("standins", []) if df0 in (prepare.MODEL_DOCKERFILE, prepare.MODEL_SUBSTITUTED) else []
+    if not berrs:
+        a.config = {**a.config, "standins": standins}  # the current attempt's stand-ins: what the result must disclose
+        keep(db, a, pre + "standins.json", json.dumps(standins, indent=1))
+        for path, text in bfiles.items():
+            keep(db, a, pre + path.rsplit("/", 1)[-1], text)  # kept so a plan that worked can be reused later with its Dockerfile
+        for sd in standins:
+            log(db, a, "STAND-IN: " + (f"base image {sd['from']} replaced by {sd['to']} ({sd['reason']})" if sd["kind"] == "base_image" else sd["what"]))
     df = (p.get("app", {}).get("build") or {}).get("dockerfile")
     if not errs and df and not os.path.isfile(os.path.join(src, df)):
         errs.append(f"app.build.dockerfile {df} does not exist in the repository")
@@ -357,7 +371,9 @@ def strix_test(db, a: Assessment, f: Finding, entry, ex: compute.Executor, src: 
     try:
         stage(db, a, "briefing")
         description = (f.detail or {}).get("description") or f.title
-        bsys, busr = ((exploit.BRIEF_LIVE_SYSTEM, exploit.brief_live_user(f, f.repository, sha, description, live["url"])) if live
+        standins = a.config.get("standins") or [] if live else []
+        sin_txt = scope.standins_text(standins)
+        bsys, busr = ((exploit.BRIEF_LIVE_SYSTEM, exploit.brief_live_user(f, f.repository, sha, description, live["url"], sin_txt)) if live
                       else (exploit.BRIEF_SYSTEM, exploit.brief_user(f, f.repository, sha, description)))
         brief = gateway.complete(db, entry, bsys, busr, "exploit_brief", a.id, 4000)
         if brief["outcome"] != "ok":
@@ -398,13 +414,14 @@ def strix_test(db, a: Assessment, f: Finding, entry, ex: compute.Executor, src: 
             raise StrixStop(exploit.strix_failure({**st, "log": st.get("log", "")}, timeout_min, max_budget), "failed")
 
         stage(db, a, "concluding")
-        concl = gateway.complete(db, entry, exploit.CONCLUDE_SYSTEM, exploit.conclude_user(f, brief_text, strix_summary, finished), "exploit_conclude", a.id, 4000)  # a reasoning model spends part of this thinking: 800 cut the JSON off mid-reply
+        concl = gateway.complete(db, entry, exploit.CONCLUDE_SYSTEM, exploit.conclude_user(f, brief_text, strix_summary, finished, sin_txt), "exploit_conclude", a.id, 4000)  # a reasoning model spends part of this thinking: 800 cut the JSON off mid-reply
         keep(db, a, pre + "conclusion-raw.txt", concl.get("text") or f"(no text; outcome {concl['outcome']})")
         result = exploit.parse_conclusion(concl["text"]) if concl["outcome"] == "ok" else {"outcome": "insufficient_evidence", "confidence": "low",
                  "rationale": f"The conclusion step did not return an answer ({concl['outcome']}); recorded as insufficient evidence, never as safe."}
+        result = exploit.cap_for_standins(result, standins)
         if not finished and result["outcome"] not in ("insufficient_evidence",):
             result["rationale"] += " (Strix's run did not finish normally; this reading is weaker than usual.)"
-        stmt = (scope.exploit_live_statement(f.repository, sha, result["outcome"], result["confidence"], scan_mode, finished, live["url"]) if live
+        stmt = (scope.exploit_live_statement(f.repository, sha, result["outcome"], result["confidence"], scan_mode, finished, live["url"], standins) if live
                 else scope.exploit_statement(f.repository, sha, result["outcome"], result["confidence"], scan_mode, finished))
         keep(db, a, pre + "conclusion.json", json.dumps(result, indent=1))
         keep(db, a, pre + "scope-statement.txt", stmt)
@@ -454,7 +471,7 @@ def run_code_review(db, a: Assessment):
         shutil.rmtree(work, ignore_errors=True)
 
 
-def retained_plan(db, target: str) -> tuple[dict, int] | None:
+def retained_plan(db, target: str) -> tuple[dict, int, dict, list] | None:
     """The plan of the latest run of this repository that actually worked: a build check whose probes all passed, or a DSARI test whose sandbox checks all passed.
     Its plan is stored as evidence (the last attempt's, which is the one that passed). Saves the model's cost, and its non-determinism, on every later run."""
     for r in db.query(Assessment).filter(Assessment.target == target, Assessment.kind.in_(("dynamic", "exploit")), Assessment.status == "completed").order_by(Assessment.id.desc()).limit(15):
@@ -462,15 +479,22 @@ def retained_plan(db, target: str) -> tuple[dict, int] | None:
         if not m or m.group(1) != m.group(2) or m.group(1) == "0":
             continue
         best, plan = -1, None
-        for e in db.query(EvidenceArtifact).filter(EvidenceArtifact.assessment_id == r.id, EvidenceArtifact.name.like("%plan.json")):
-            k = re.fullmatch(r"(?:attempt(\d+)/)?plan\.json", e.name)
+        ev = {e.name: e.content for e in db.query(EvidenceArtifact).filter(EvidenceArtifact.assessment_id == r.id)}
+        for name, content in ev.items():
+            k = re.fullmatch(r"(?:attempt(\d+)/)?plan\.json", name)
             if k and int(k.group(1) or 1) > best:
                 try:
-                    best, plan = int(k.group(1) or 1), json.loads(e.content)
+                    best, plan = int(k.group(1) or 1), json.loads(content)
                 except ValueError:
                     pass
         if plan:
-            return plan, r.id
+            pre = "" if best == 1 else f"attempt{best}/"
+            files = {f".srif/{n}": ev[pre + n] for n in ("model.Dockerfile", "model-substituted.Dockerfile") if pre + n in ev}  # a Dockerfile the model wrote for the plan that worked
+            try:
+                standins = json.loads(ev.get(pre + "standins.json", "[]"))
+            except ValueError:
+                standins = []
+            return plan, r.id, files, standins
     return None
 
 
@@ -508,8 +532,13 @@ def run_dynamic(db, a: Assessment):
             if hit:
                 rp, rerrs = planlib.validate(hit[0])
                 df = ((rp.get("app") or {}).get("build") or {}).get("dockerfile")
+                for path, text in hit[2].items():  # restore the model-written Dockerfile the plan refers to
+                    os.makedirs(os.path.join(src, ".srif"), exist_ok=True)
+                    with open(os.path.join(src, path), "w") as fh:
+                        fh.write(text)
                 if not rerrs and (not df or os.path.isfile(os.path.join(src, df))):
                     retained, proposed, basis = hit[1], hit[0], f"the plan that worked in run id {hit[1]} (retained)"
+                    a.config = {**a.config, "standins": hit[3]}
         p, errs = planlib.validate(proposed)
         keep(db, a, "preparation.json", json.dumps({"basis": basis, "commit": sha, "proposed": proposed, "validated": p, "errors": errs}, indent=1))
         log(db, a, f"Plan from {basis}.")
@@ -588,6 +617,8 @@ def run_dynamic(db, a: Assessment):
         for r in results:
             log(db, a, f"{'PASS' if r['passed'] else 'FAIL'} {r['name']}: " + (r["body_excerpt"] if r.get("type") == "process" else f"{r['method']} {r['path']} -> {r['status']}"))
         text = scope.statement(a.target, sha, p, analysis, sib_cache, entry.name if entry else "", used, attempts, len(p.get("unknowns", [])), results)
+        if a.config.get("standins"):
+            text = scope.standins_text(a.config["standins"]) + "\n\n" + text
         if a.kind == "exploit":  # the conclusion is the result; the sandbox's own scope statement follows the Strix one
             log(db, a, f"Sandbox checks: {passed} of {len(results)} probes passed.")
             a.config = {**a.config, "scope": a.config.get("scope", "") + "\n\nThe sandbox it ran in:\n" + text}

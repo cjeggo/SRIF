@@ -211,3 +211,59 @@ def expose_port(dockerfile: str) -> int | None:
     stage = re.split(r"(?im)^\s*FROM\s", dockerfile)[-1]
     m = re.search(r"(?im)^\s*EXPOSE\s+(\d{1,5})(?:/tcp)?\b", stage)
     return int(m.group(1)) if m and 0 < int(m.group(1)) < 65536 else None
+
+
+MODEL_DOCKERFILE = ".srif/model.Dockerfile"
+MODEL_SUBSTITUTED = ".srif/model-substituted.Dockerfile"
+MAX_DOCKERFILE = 20_000
+
+
+def apply_model_build(src: str, plan: dict, dockerfile_text, substitutions, bases: list[str], model: str) -> tuple[list[dict], list[str], dict]:
+    """The model may write the build recipe and choose base-image stand-ins. Returns (stand-ins, errors, {path in the repository: text written}).
+    Nothing the model says is trusted: a substituted-in image must be on the base-image allow-list, an image to replace must really be in the Dockerfile,
+    and every stand-in is recorded so the result can say exactly what was not the real thing."""
+    errs, standins, files = [], [], {}
+    app = plan.get("app")
+    if not isinstance(app, dict):
+        return [], ["the plan has no app section to build"], {}
+    build = app.setdefault("build", {})
+    if not isinstance(build, dict):
+        return [], ["app.build must be an object"], {}
+    path, text, wrote = build.get("dockerfile"), None, False
+    if dockerfile_text not in (None, ""):
+        if not isinstance(dockerfile_text, str) or len(dockerfile_text) > MAX_DOCKERFILE or "\x00" in dockerfile_text:
+            return [], [f"dockerfile_text must be text of at most {MAX_DOCKERFILE} characters"], {}
+        path, text, wrote = MODEL_DOCKERFILE, dockerfile_text, True
+        standins.append({"kind": "dockerfile", "what": "the build recipe (Dockerfile) was written by the model; the repository's own was not used", "by": model})
+    elif isinstance(path, str) and os.path.isfile(os.path.join(src, path)):
+        with open(os.path.join(src, path), errors="replace") as fh:
+            text = fh.read(MAX_DOCKERFILE * 5)
+    subs = substitutions if isinstance(substitutions, list) else []
+    if subs and text is None:
+        errs.append("image_substitutions given but there is no Dockerfile to apply them to")
+    elif subs:
+        present = {planlib.image_ref(i): i for i in planlib.dockerfile_images(planlib.SYNTAX.sub("", text))[0]}
+        for sub in subs[:10]:
+            if not isinstance(sub, dict) or not all(isinstance(sub.get(k), str) for k in ("from", "to", "reason")):
+                errs.append("each image_substitution needs from, to and reason (text)")
+                continue
+            lit = present.get(planlib.image_ref(sub["from"]))
+            if not lit:
+                errs.append(f"image_substitutions: {sub['from']} is not an image the Dockerfile fetches")
+            elif not planlib.base_image_allowed(sub["to"], bases):
+                errs.append(f"image_substitutions: {sub['to']} is not on the base-image allow-list (Admin > Settings > Dynamic assessment > Allowed base images)")
+            else:
+                text = text.replace(lit, sub["to"].strip())
+                standins.append({"kind": "base_image", "from": lit, "to": sub["to"].strip(), "reason": sub["reason"].strip()[:300], "by": model})
+                wrote = True
+                if path != MODEL_DOCKERFILE:
+                    path = MODEL_SUBSTITUTED
+    if errs:
+        return [], errs, {}
+    if wrote and text is not None:
+        os.makedirs(os.path.join(src, ".srif"), exist_ok=True)
+        with open(os.path.join(src, path), "w") as fh:
+            fh.write(text)
+        files[path] = text
+        build["dockerfile"] = path
+    return standins, [], files

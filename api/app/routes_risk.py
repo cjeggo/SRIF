@@ -136,7 +136,7 @@ def _test_summary(db: Session) -> dict[int, dict]:
         Assessment.finding_id.isnot(None), Assessment.kind.in_(("exploit", "code-review"))).order_by(Assessment.id)
     for aid, fid, kind, status, cfg in q:
         c = (cfg or {}).get("conclusion") or {}
-        out.setdefault(fid, {})["dsari" if kind == "exploit" else "review"] = {"id": aid, "status": status, "outcome": c.get("outcome", ""), "confidence": c.get("confidence", "")}
+        out.setdefault(fid, {})["dsari" if kind == "exploit" else "review"] = {"id": aid, "status": status, "outcome": c.get("outcome", ""), "confidence": c.get("confidence", ""), "standins": len((cfg or {}).get("standins") or [])}
     return out
 
 
@@ -264,7 +264,7 @@ def _latest_run(db: Session, finding_id: int, kind: str) -> dict | None:
     entries = re.split(r"(?m)^\[\d\d:\d\d:\d\d\] ", a.log or "")  # log lines are timestamped; a Stop message can span several lines
     why = entries[-1].strip() if len(entries) > 1 else ""  # the run's last entry: the reason it stopped
     return {"id": a.id, "status": a.status, "summary": a.summary, "created_at": a.created_at, "reason": why[:1500] if a.status not in ("queued", "running", "completed") else "",
-            "conclusion": (a.config or {}).get("conclusion"), "scope": (a.config or {}).get("scope")}
+            "conclusion": (a.config or {}).get("conclusion"), "scope": (a.config or {}).get("scope"), "standins": (a.config or {}).get("standins") or []}
 
 
 @router.post("/findings/{finding_id}/code-review", status_code=201)

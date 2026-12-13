@@ -62,8 +62,9 @@ export type Impact = {
     rule_version: string; evidence: Evidence[];
   }[];
 };
-export type RunSummary = { id: number; status: string; summary: string; reason: string; created_at: string; conclusion: { outcome: string; confidence: string; rationale: string } | null; scope: string | null };
-export type TestBit = { id: number; status: string; outcome: string; confidence: string };
+export type Standin = { kind: string; from?: string; to?: string; reason?: string; what?: string; by?: string };
+export type RunSummary = { standins?: Standin[]; id: number; status: string; summary: string; reason: string; created_at: string; conclusion: { outcome: string; confidence: string; rationale: string } | null; scope: string | null };
+export type TestBit = { id: number; status: string; outcome: string; confidence: string; standins?: number };
 export type Finding = {
   id: number; application_id: number; application: string; source: string; source_id: string; cve_id: string | null;
   kind: string; location: string; vuln_ids: string[]; title: string; ecosystem: string; component: string; version: string; fixed_version: string;

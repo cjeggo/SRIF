@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Evidence } from "./Assessments";
 import Pager, { PAGE_SIZE } from "./Pager";
+import { StandIns } from "./RunBlock";
 import ProductApp from "./ProductApp";
 import { api, Application, Assessment, Me } from "./api";
 import { productsOf, sameProduct } from "./ProductApp";
@@ -90,7 +91,7 @@ function Dynamic({ me }: { me: Me }) {
               <td><b>{a.application}</b><br /><span className="muted small">{a.target}</span></td>
               <td className="small">{ACTIVE.includes(a.status) ? a.stage.replace("_", " ") || "waiting" : ""}</td>
               <td><span className={`pill st-${a.status}`}>{a.status.replace("_", " ")}{a.cancel_requested && a.status === "running" ? " (cancelling)" : ""}</span></td>
-              <td className="small">{a.summary}</td>
+              <td className="small">{a.summary}{Array.isArray(a.config?.standins) && a.config.standins.length > 0 && <> <span className="pill stale" title="The sandbox used stand-ins (a substituted base image or a model-written build recipe). Open the run for what.">stand-in</span></>}</td>
               <td>{a.initiator}</td><td className="small">{new Date(a.created_at).toLocaleString()}</td>
               <td>{me.can_cve && ACTIVE.includes(a.status) && <button onClick={(e) => { e.stopPropagation(); cancel(a.id); }}>Cancel</button>}</td>
             </tr>
@@ -102,6 +103,7 @@ function Dynamic({ me }: { me: Me }) {
       {open && (
         <div className="card">
           <div className="row"><h3>Build check #{open.n ?? open.id} <span className="muted small">run id {open.id}</span></h3><button onClick={() => setOpen(null)}>Close</button></div>
+          <StandIns list={open.config?.standins as never} />
           <p><span className={`pill st-${open.status}`}>{open.status.replace("_", " ")}</span> {open.summary}</p>
           {typeof open.config?.scope === "string" && (
             <div className="small"><b>Scope of this result</b> <span className="muted">(what was real, what was a stand-in, what was not assessed; visible to everyone)</span>
@@ -232,7 +234,7 @@ function Exploitability({ me }: { me: Me }) {
               <td className="small">{a.finding ?? `finding ${a.finding_id ?? "(deleted)"}`}</td>
               <td><b>{a.application}</b><br /><span className="muted small">{a.target}</span></td>
               <td><span className={`pill st-${a.status}`}>{a.status.replace("_", " ")}</span>{ACTIVE.includes(a.status) && a.stage && <><br /><span className="muted small">{a.stage}</span></>}</td>
-              <td className="small">{a.summary}</td>
+              <td className="small">{a.summary}{Array.isArray(a.config?.standins) && a.config.standins.length > 0 && <> <span className="pill stale" title="The sandbox used stand-ins (a substituted base image or a model-written build recipe). Open the run for what.">stand-in</span></>}</td>
               <td>{a.initiator}</td><td className="small">{new Date(a.created_at).toLocaleString()}</td>
               <td>{me.can_cve && ACTIVE.includes(a.status) && <button onClick={(e) => { e.stopPropagation(); cancel(a.id); }}>Cancel</button>}</td>
             </tr>
@@ -245,6 +247,7 @@ function Exploitability({ me }: { me: Me }) {
         <div className="card">
           <div className="row"><h3>Exploitability test #{open.n ?? open.id} <span className="muted small">run id {open.id}</span></h3><button onClick={() => setOpen(null)}>Close</button></div>
           <p className="small">{open.finding ?? ""} · {open.target}</p>
+          <StandIns list={open.config?.standins as never} />
           <p><span className={`pill st-${open.status}`}>{open.status.replace("_", " ")}</span> {open.summary}</p>
           {concl && <p className="small">{concl.rationale}</p>}
           {typeof open.config?.scope === "string" && (

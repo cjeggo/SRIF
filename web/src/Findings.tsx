@@ -22,7 +22,7 @@ const words = (o: string) => o.replace(/_/g, " ");
 function testedCell(f: Finding) {
   const d = f.tested?.dsari, r = f.tested?.review;
   const rv = r?.outcome ? <span className="muted small" title={`AI code review (source only, not a test): ${words(r.outcome)}, ${r.confidence} confidence`}>review: {words(r.outcome)}</span> : null;
-  if (d?.outcome) return <><span className={`pill ${outcomePill(d.outcome)}`} title={`DSARI test against the running application: ${words(d.outcome)}, ${d.confidence} confidence`}>{words(d.outcome)}</span>{rv && <><br />{rv}</>}</>;
+  if (d?.outcome) return <><span className={`pill ${outcomePill(d.outcome)}`} title={`DSARI test against the running application: ${words(d.outcome)}, ${d.confidence} confidence${d.standins ? ". The sandbox used stand-ins (a substituted base image or build recipe): open the finding." : ""}`}>{words(d.outcome)}</span>{d.standins ? <><br /><span className="pill stale" title="The sandbox was not the real runtime: a substituted base image or a model-written build recipe. Open the finding for what.">stand-in</span></> : null}{rv && <><br />{rv}</>}</>;
   if (d && ["queued", "running"].includes(d.status)) return <span className="muted small">testing…</span>;
   if (d?.status === "requires_intervention") return <><span className="pill stale" title="The application could not be started in a sandbox, so the test was refused. Open the finding for the reason.">refused</span>{rv && <><br />{rv}</>}</>;
   if (d) return <><span className="pill stale" title="The test ran into a problem and produced no conclusion. Open the finding for the reason.">no result</span>{rv && <><br />{rv}</>}</>;
