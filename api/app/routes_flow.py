@@ -285,7 +285,8 @@ def launch(app_id: int, b: AssessmentIn, db: Session = Depends(get_db), user: Us
         raise HTTPException(422, f"kind must be one of {', '.join(k for k in scans.KINDS if k != 'strix')}")
     if b.kind == "app-test" and not b.target:  # black box, everything of the application: the entry repository is the one that last built, else the first
         seen = scan_repositories(app.id, db)
-        built = [r for r in seen if db.query(Assessment.id).filter_by(kind="dynamic", target=r, status="completed").first()]
+        last = {r: db.query(func.max(Assessment.id)).filter(Assessment.kind.in_(("dynamic", "exploit")), Assessment.target == r, Assessment.status == "completed").scalar() or 0 for r in seen}
+        built = sorted((r for r in seen if last[r]), key=lambda r: -last[r])  # most recently built first
         if not seen:
             raise HTTPException(422, "this application has no repositories yet (run Sync from GitLab first)")
         b.target = (built or seen)[0]
