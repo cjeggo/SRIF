@@ -262,7 +262,9 @@ def run_sandbox(db, a: Assessment, ex: compute.Executor, p: dict, archive: str, 
             try:
                 arts = ex.artifacts(env_id)
                 exits = "\n\n".join(f"[{k}]\n{v[-2500:]}" for k, v in arts.items() if k == "app-exit.txt" or k.startswith("exit-"))  # why a service stopped: the application, or a supporting or sibling service
-                carry["logs"] = (exits + "\n--- all containers (end) ---\n" + (arts.get("container-logs.txt", "") or arts.get("executor-log.txt", ""))[-3000:]).strip()
+                errs_ = "\n".join(ln for ln in arts.get("executor-log.txt", "").splitlines() if re.search(r"Error response|i/o timeout|no such host|denied|unauthorized|forbidden|could not pull", ln))[-1500:]
+                carry["logs"] = ((("--- executor errors (a pull that timed out or was denied means that registry cannot be reached from here) ---\n" + errs_ + "\n") if errs_ else "")
+                                 + exits + "\n--- all containers (end) ---\n" + (arts.get("container-logs.txt", "") or arts.get("executor-log.txt", ""))[-3000:]).strip()
                 for name, content in arts.items():
                     keep(db, a, pre + name, content)
                 log(db, a, "Evidence stored in SRIF.")
