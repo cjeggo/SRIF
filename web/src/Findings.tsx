@@ -221,7 +221,7 @@ const ago = (at: string | null) => (at ? `${day(at)} (${age(at) === 0 ? "today" 
 
 // Per application under the filters: when the data behind the findings was last brought up to date, each on its own line, and what to do if it is old.
 function Freshness({ rows }: { rows: Fresh[] }) {
-  const parts: [keyof Fresh, string, string][] = [["inventory_sync", "Inventory synced", "press Sync from GitLab on the Applications screen"],
+  const parts: [keyof Fresh, string, string][] = [["inventory_sync", "Inventory synced", "press Sync from GitLab on the Applications screen (it runs all three steps)"],
     ["gitlab_import", "GitLab findings imported", "choose Import from GitLab"], ["refresh", "Findings refreshed", "choose Refresh findings"]];
   const shown = rows.slice(0, 8);
   return (

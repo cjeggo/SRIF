@@ -13,6 +13,7 @@ from .models import Application, AuditEvent, Environment, Observation, Repositor
 from .eol import runtime_status
 from .parsers import NON_PACKAGE
 from .seed import seed
+from . import autosync
 from .sync import sync_inventory
 
 
@@ -155,13 +156,10 @@ def sync_gitlab(app_id: int, db: Session = Depends(get_db), user: User = Depends
         raise HTTPException(404)
     if not a.repositories:
         raise HTTPException(422, "application has no GitLab paths configured")
-    try:
-        summary = sync_inventory(db, a)
-    except gitlab.GitLabError as e:
-        raise HTTPException(502, str(e))
-    audit(db, user, "gitlab.sync", f"application:{a.id}", summary)
-    db.commit()
-    return summary
+    steps = autosync.sync_steps(db, a, user)  # inventory, GitLab findings, OSV refresh: one button, three steps
+    if not any(v["ok"] for v in steps.values()):
+        raise HTTPException(502, "; ".join(f"{k}: {v['error']}" for k, v in steps.items()))
+    return {**(steps["inventory"] if steps["inventory"]["ok"] else {}), "steps": steps}
 
 
 # ---- composition inventory ----

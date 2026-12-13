@@ -73,6 +73,25 @@ def sync_one(db, a: Application) -> dict:
     return {"observations": inv["observations"], "gitlab_findings": imp["fetched"], "osv_components": ref["components_checked"]}
 
 
+def sync_steps(db, a: Application, actor) -> dict:
+    """The manual button: the same three steps, each on its own, so one failing does not hide the others.
+    Returns {step: {"ok": True, **summary} | {"ok": False, "error": text}}; each success writes the audit event its own button writes."""
+    ent, out = f"application:{a.id}", {}
+    for name, action, fn in (("inventory", "gitlab.sync", sync_inventory), ("gitlab_findings", "findings.import_gitlab", gitlab_vulns.import_app), ("refresh", "findings.refresh", fnd.refresh)):
+        try:
+            r = fn(db, a)
+            audit(db, actor, action, ent, r)
+            db.commit()
+            out[name] = {"ok": True, **r}
+        except Exception as e:
+            db.rollback()
+            out[name] = {"ok": False, "error": (str(e) or type(e).__name__)[:300]}
+    if out["gitlab_findings"]["ok"] or out["refresh"]["ok"]:
+        fixdate.start()
+        enrich.start()
+    return out
+
+
 def tick():
     """Called by the worker when idle. Cheap when nothing is due."""
     if time.time() - STARTED < SETTLE or config.get("sync.enabled").lower() != "on" or not config.get("gitlab.token"):

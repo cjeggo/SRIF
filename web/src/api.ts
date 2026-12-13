@@ -46,7 +46,7 @@ export type Observation = {
   application: string; repository: string; ecosystem: string; name: string; version: string;
   manifest_path: string; source: string; commit_sha: string; collected_at: string; age_days: number; stale: boolean; lifecycle?: string;
 };
-export type SyncSummary = { projects: number; manifests: number; observations: number; unresolved_versions: number; errors: string[]; listed_new: number; listed_errors: string[] };
+export type SyncSummary = { steps: Record<"inventory" | "gitlab_findings" | "refresh", Record<string, any>> };
 export type Evidence = {
   repository: string; manifest_path: string; name: string; version: string; collected_at: string;
   source: string; commit_sha?: string; in_range: boolean | null; stale: boolean;

@@ -213,7 +213,13 @@ function Applications({ me, onOpenApp }: { me: Me; onOpenApp: (id: number) => vo
     setSyncMsg((m) => ({ ...m, [a.id]: "Syncing…" }));
     try {
       const s = await api<SyncSummary>(`/applications/${a.id}/sync/gitlab`, "POST");
-      setSyncMsg((m) => ({ ...m, [a.id]: `${s.projects} repos, ${s.manifests} manifests, ${s.observations} components, ${s.unresolved_versions} unresolved versions, ${s.listed_new} more from GitLab's dependency list${s.listed_errors.length ? ` (list unavailable: ${s.listed_errors[0]})` : ""}${s.errors.length ? `, ${s.errors.length} errors` : ""}` }));
+      const st = s.steps, i = st.inventory, g = st.gitlab_findings, r = st.refresh;
+      const part = (label: string, x: Record<string, any>, ok: string) => x.ok ? `${label}: ${ok}` : `${label} FAILED (${x.error})`;
+      setSyncMsg((m) => ({ ...m, [a.id]: [
+        part("Inventory", i, `${i.projects} repos, ${i.observations} components${i.unresolved_versions ? `, ${i.unresolved_versions} unresolved versions` : ""}${i.errors?.length ? `, ${i.errors.length} errors` : ""}`),
+        part("GitLab findings", g, `${g.fetched} fetched, ${g.created} new, ${g.updated} updated`),
+        part("OSV refresh", r, `${r.components_checked} components checked`),
+      ].join(" · ") }));
     } catch (x) { setSyncMsg((m) => ({ ...m, [a.id]: (x as Error).message })); }
   };
 
@@ -300,7 +306,7 @@ function Applications({ me, onOpenApp }: { me: Me; onOpenApp: (id: number) => vo
               <td className="small">{a.repositories.join(", ")}</td>
               <td>
                 {me.can_write && <button onClick={() => setEditing(a)}>Edit</button>}{" "}
-                {me.can_write && a.repositories.length > 0 && <button onClick={() => sync(a)}>Sync from GitLab</button>}
+                {me.can_write && a.repositories.length > 0 && <button title="Reads the repositories, imports GitLab's own vulnerabilities, then matches components against OSV and KEV" onClick={() => sync(a)}>Sync from GitLab</button>}
                 {syncMsg[a.id] && <div className="muted small">{syncMsg[a.id]}</div>}
               </td>
             </tr>
