@@ -17,6 +17,7 @@ const riskCell = (f: Finding, open: (id: number) => void) => {
   return link(r.id, r.status.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase()), `rs-${r.status}`, r.title);
 };
 
+const SEVCLS: Record<string, string> = { critical: "lvl-Critical", high: "lvl-High", medium: "lvl-Medium", low: "lvl-Low" };
 const words = (o: string) => o.replace(/_/g, " ");
 /** The Tested column: the verdict with the most evidence from the ladder, else the code review's own outcome in grey. */
 function testedCell(f: Finding) {
@@ -152,7 +153,7 @@ export default function Findings({ me, onOpenRisk }: { me: Me; onOpenRisk: (id: 
       </details>
 
       <table>
-        <thead><tr><th>Finding</th><th>Type</th><th>Where</th><th>Source</th><th title="CVSS score where there is one, otherwise the scanner's own severity">Severity</th><th title="Listed by CISA as exploited in the wild">Exploited</th><th title="DSARI exploitability test against the running application. Hover for detail. A code review (source only) shows in grey and is not a test.">Tested</th><th title="Where this finding stands in the risk register">Risk</th><th title="Remediation deadline, counted from when the vendor released the fix. Open a finding for the detail.">Due</th><th>Fixed in</th><th>Application / repo</th><th>Seen</th></tr></thead>
+        <thead><tr><th>Finding</th><th>Type</th><th>Where</th><th>Source</th><th title="Critical (9.0+), High (7.0+), Medium (4.0+), Low, from the CVSS score where there is one, otherwise the scanner's own label. The score is in the tooltip and on the finding.">Severity</th><th title="Listed by CISA as exploited in the wild">Exploited</th><th title="DSARI exploitability test against the running application. Hover for detail. A code review (source only) shows in grey and is not a test.">Tested</th><th title="Where this finding stands in the risk register">Risk</th><th title="Remediation deadline, counted from the earliest date the fix could be installed. Open a finding for the detail.">Due</th><th>Fixed in</th><th>Application / repo</th><th>Seen</th></tr></thead>
         <tbody>
           {shown.map((f) => (
             <tr key={f.id} className={`click ${f.state !== "open" ? "dim" : ""}`} onClick={() => setOpenId(f.id)}>
@@ -163,9 +164,7 @@ export default function Findings({ me, onOpenRisk }: { me: Me; onOpenRisk: (id: 
                 : <><span className="small">{f.location}</span></>}</td>
               <td className="nw">{SOURCE[f.source]?.[0] ?? f.source}<br /><span className="muted small">{SOURCE[f.source]?.[1] ?? ""}</span>
                 {!!f.also_found_by?.length && <><br /><span className="pill stale" title={`Possibly the same issue as one reported by ${f.also_found_by.map((s) => SOURCE[s]?.[0] ?? s).join(", ")}`}>also {f.also_found_by.map((s) => SOURCE[s]?.[0] ?? s).join(", ")}</span></>}</td>
-              <td className="nw">{f.cvss_score !== null
-                ? <span className={`pill ${sev(f.cvss_score)}`} title="CVSS v3 base score">{f.cvss_score.toFixed(1)}</span>
-                : <span className={`pill ${LABEL[f.severity_label.toUpperCase()] ?? "lvl-Informational"}`} title="Severity reported by the scanner (no CVSS score)">{LABEL[f.severity_label.toUpperCase()] ? f.severity_label.charAt(0) + f.severity_label.slice(1).toLowerCase() : "n/a"}</span>}</td>
+              <td className="nw"><span className={`pill ${SEVCLS[f.severity] ?? "lvl-Informational"}`} title={f.cvss_score !== null ? `CVSS score ${f.cvss_score.toFixed(1)}` : "Severity reported by the scanner (no CVSS score)"}>{f.severity === "unrated" ? "Unrated" : f.severity.charAt(0).toUpperCase() + f.severity.slice(1)}</span></td>
               <td className="nw">
                 {f.kev
                   ? <span className="pill lvl-Critical" title={`CISA KEV: added ${day(f.kev_detail.added)}, fix due ${day(f.kev_detail.due)}${f.kev_detail.ransomware === "Known" ? ", used in ransomware campaigns" : ""}. ${f.kev_detail.action ?? ""}`}>Yes</span>
@@ -197,7 +196,6 @@ export default function Findings({ me, onOpenRisk }: { me: Me; onOpenRisk: (id: 
 const PAGE = 25;
 // Where a finding came from. Dependency findings are SRIF's own matching of the GitLab inventory against advisories.
 const SEVS: [string, string][] = [["critical", "Critical"], ["high", "High"], ["medium", "Medium"], ["low", "Low"], ["unrated", "Unrated"]];
-const LABEL: Record<string, string> = { CRITICAL: "lvl-Critical", HIGH: "lvl-High", MEDIUM: "lvl-Medium", MODERATE: "lvl-Medium", LOW: "lvl-Low" };
 const PKG = (k: string) => k === "dependency" || k === "container";
 const TYPE: Record<string, string> = { dependency: "Vulnerable dependency", container: "Container image vulnerability", code: "Code issue", secret: "Committed secret", misconfig: "Misconfiguration", exploit: "Proven in sandbox" };
 // [name, short line for the table, what it is and where it comes from (shown in the legend)]
@@ -212,7 +210,6 @@ const SOURCE: Record<string, [string, string, string]> = {
 };
 
 const day = (d?: string) => (d ? new Date(d).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }) : "n/a");
-const sev = (s: number) => (s >= 9 ? "lvl-Critical" : s >= 7 ? "lvl-High" : s >= 4 ? "lvl-Medium" : "lvl-Low");
 
 type Fresh = { id: number; name: string; inventory_sync: string | null; gitlab_import: string | null; refresh: string | null; auto_failed: { at: string; error: string } | null };
 const STALE_DAYS = 7;

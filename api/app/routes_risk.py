@@ -26,7 +26,7 @@ def finding_out(f: Finding, app_name: str) -> dict:
         "version": f.version, "fixed_version": deadline.fix_version(f), "repository": f.repository, "manifest_paths": f.manifest_paths,
         "commit_sha": f.commit_sha, "kind": f.kind, "location": f.location, "cvss_score": f.cvss_score, "severity_label": f.severity_label, "kev": f.kev,
         "kev_date_added": f.kev_date_added, "kev_detail": f.kev_detail or {}, "state": f.state, "first_seen": f.first_seen, "last_seen": f.last_seen,
-        "observed_at": f.observed_at, "rem_state": f.rem_state, "rem_channel": f.rem_channel, "rem_evidence": f.rem_evidence or [], "rem_by": f.rem_by,
+        "observed_at": f.observed_at, "rem_state": f.rem_state, "rem_channel": f.rem_channel, "rem_evidence": f.rem_evidence or [], "rem_by": f.rem_by, "severity": bucket(f),
     }
 
 
