@@ -628,7 +628,7 @@ def wait_siblings(env: Env, t: int):
                 raise RuntimeError(f"sibling {sb['name']} exited (code {code}); the cause is in exit-{sb['name']}.txt")
             continue
         while True:
-            status, _ = _probe(env, "GET", sb["health_path"], sb["name"], sb["port"])
+            status, body = _probe(env, "GET", sb["health_path"], sb["name"], sb["port"])
             if status != "000" and int(status) < 500:
                 env.say(f"Sibling {sb['name']} ready: GET {sb['health_path']} answered {status}.")
                 break
@@ -637,7 +637,7 @@ def wait_siblings(env: Env, t: int):
                 env.say(exit_detail(env, sb["name"])[-3000:])
                 raise RuntimeError(f"sibling {sb['name']} exited (code {code}) before answering; the cause is in exit-{sb['name']}.txt")
             if time.time() > end:
-                raise RuntimeError(f"sibling {sb['name']} never answered GET {sb['health_path']} without a server error")
+                raise RuntimeError(f"sibling {sb['name']} never answered GET {sb['health_path']} without a server error; last answer: HTTP {status} {' '.join(body.split())[:600]}")
             time.sleep(3)
 
 
