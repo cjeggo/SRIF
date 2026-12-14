@@ -140,9 +140,9 @@ export default function FindingCard({ id, onClose, onOpenRisk, typeLabel, source
             <Ladder ladder={f.ladder} claimedBy={sourceLabel} />
 
             {(canWrite || f.code_review) && (
-              <RunBlock showVerdict={false} title="AI code review" note="Strix reads the code as it is, nothing is run; the result is in the ladder above" run={f.code_review} canRun={canWrite} button="Run AI code review" where="SAST page"
+              <RunBlock showVerdict={false} title="Code review" note="source only" run={f.code_review} canRun={canWrite} button="Run code review" where="SAST page"
                 disabledWhy={f.repository ? "" : "This finding has no repository"} error={testErr[1]} onRun={() => launch("code-review", 1)}
-                intro="Not reviewed yet. Strix (an AI security tester) reads the source at this finding's own commit and judges this one vulnerability: is the vulnerable code reachable and exploitable as written? It never builds or runs the application, so it gives an opinion from the code, not proof. No live system is touched." />
+                intro="Not reviewed yet. Reads this finding's code and judges whether the vulnerability is reachable. Nothing is run, so the result is an opinion, not proof." />
             )}
 
             <h4>How to fix</h4>

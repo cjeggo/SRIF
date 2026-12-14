@@ -6,13 +6,13 @@ the file and the line are kept (Trivy's `Match` and `Code` fields are ignored on
 from .models import Finding, now
 
 KINDS = {
-    "strix": {"label": "AI penetration test (Strix)", "target": "url", "active": True, "source": "strix",
+    "strix": {"label": "Pentest", "target": "url", "active": True, "source": "strix",
               "description": "AI-driven penetration test against a running application. Active: it sends attack traffic and spends an LLM budget."},
     "sast": {"label": "Static code analysis (Semgrep)", "target": "repository", "active": False, "source": "semgrep",
              "description": "Scans a repository's source code for insecure patterns. Read-only: the code is cloned, scanned and deleted."},
     "repo-scan": {"label": "Secrets and misconfiguration (Trivy)", "target": "repository", "active": False, "source": "trivy",
                   "description": "Scans a repository for committed secrets and Dockerfile/Terraform/Kubernetes misconfiguration. Read-only."},
-    "ai-sast": {"label": "AI code scan (Strix)", "target": "repository", "active": False, "source": "strix-sast",
+    "ai-sast": {"label": "Code scan", "target": "repository", "active": False, "source": "strix-sast",
                 "description": "Strix reads the whole repository's source for vulnerabilities (the application is never built or run). Read-only. What it reports becomes findings; ones a later scan no longer reports become no longer detected. Spends an LLM budget."},
     "app-test": {"label": "Full application test (sandbox)", "target": "repository", "active": False, "source": "strix-app",
                  "description": "Builds everything of one application in the disposable sandbox and lets Strix attack it black box (URLs only, no source). Touches no live system. What it proves becomes findings. Spends an LLM budget."},

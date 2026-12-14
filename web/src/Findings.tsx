@@ -18,13 +18,13 @@ const riskCell = (f: Finding, open: (id: number) => void) => {
 };
 
 const words = (o: string) => o.replace(/_/g, " ");
-/** The Tested column: the verdict with the most evidence from the ladder, else the AI code review's own outcome in grey. */
+/** The Tested column: the verdict with the most evidence from the ladder, else the code review's own outcome in grey. */
 function testedCell(f: Finding) {
   const b = f.tested?.best;
   if (b) return <><span className={`pill ${verdictPill(b)}`} title={`${b.name} rung, the result with the most evidence: ${verdictWords(b)}, evidence ${b.strength}. ${b.text} Open the finding for the whole ladder.`}>{b.name}: {verdictWords(b)}</span><br /><span className="muted small">evidence {b.strength}{b.standins ? " · stand-in" : ""}</span></>;
   const r = f.tested?.review;
   if (r?.status && ["queued", "running"].includes(r.status)) return <span className="muted small">reviewing…</span>;
-  if (r?.outcome) return <span className="muted small" title={`AI code review (source only, not a test): ${words(r.outcome)}, ${r.confidence} confidence`}>review: {words(r.outcome)}</span>;
+  if (r?.outcome) return <span className="muted small" title={`Code review (source only, not a test): ${words(r.outcome)}, ${r.confidence} confidence`}>review: {words(r.outcome)}</span>;
   return <span className="muted" title="Not reviewed">—</span>;
 }
 
@@ -119,8 +119,8 @@ export default function Findings({ me, onOpenRisk }: { me: Me; onOpenRisk: (id: 
         <select value={riskState} onChange={(e) => setRiskState(e.target.value)} title="Where the finding stands in the risk register">
           <option value="">Any risk status</option><option value="none">Not yet in a risk</option><option value="any">In a risk</option><option value="accepted">Risk accepted</option>
         </select>
-        <select value={tested} onChange={(e) => setTested(e.target.value)} title="Whether an AI code review (Strix reading the source for this finding) has been run">
-          <option value="">Reviewed? Any</option><option value="review">AI code reviewed</option><option value="none">Not reviewed</option>
+        <select value={tested} onChange={(e) => setTested(e.target.value)} title="Whether a code review has been run on this finding">
+          <option value="">Reviewed? Any</option><option value="review">Code reviewed</option><option value="none">Not reviewed</option>
         </select>
         <select value={due} onChange={(e) => setDue(e.target.value)} title="Remediation deadline: counted from the vendor's fix release date">
           <option value="">Any deadline</option><option value="running">Clock running</option><option value="soon">Due within 14 days or overdue</option><option value="overdue">Overdue</option>
@@ -152,7 +152,7 @@ export default function Findings({ me, onOpenRisk }: { me: Me; onOpenRisk: (id: 
       </details>
 
       <table>
-        <thead><tr><th>Finding</th><th>Type</th><th>Where</th><th>Source</th><th title="CVSS score where there is one, otherwise the scanner's own severity">Severity</th><th title="Listed by CISA as exploited in the wild">Exploited</th><th title="DSARI exploitability test against the running application. Hover for detail. An AI code review (source only) shows in grey and is not a test.">Tested</th><th title="Where this finding stands in the risk register">Risk</th><th title="Remediation deadline, counted from when the vendor released the fix. Open a finding for the detail.">Due</th><th>Fixed in</th><th>Application / repo</th><th>Seen</th></tr></thead>
+        <thead><tr><th>Finding</th><th>Type</th><th>Where</th><th>Source</th><th title="CVSS score where there is one, otherwise the scanner's own severity">Severity</th><th title="Listed by CISA as exploited in the wild">Exploited</th><th title="DSARI exploitability test against the running application. Hover for detail. A code review (source only) shows in grey and is not a test.">Tested</th><th title="Where this finding stands in the risk register">Risk</th><th title="Remediation deadline, counted from when the vendor released the fix. Open a finding for the detail.">Due</th><th>Fixed in</th><th>Application / repo</th><th>Seen</th></tr></thead>
         <tbody>
           {shown.map((f) => (
             <tr key={f.id} className={`click ${f.state !== "open" ? "dim" : ""}`} onClick={() => setOpenId(f.id)}>
@@ -204,11 +204,11 @@ const TYPE: Record<string, string> = { dependency: "Vulnerable dependency", cont
 const SOURCE: Record<string, [string, string, string]> = {
   "srif-osv": ["SRIF (OSV + KEV)", "dependency match", "SRIF's own check. It reads the packages and versions declared in each repository's build files (pom.xml, package-lock.json, requirements.txt) and matches them against the OSV advisory database, then flags anything on the CISA known-exploited list. It means: a declared component has a known vulnerability."],
   gitlab: ["GitLab", "vulnerability report", "Imported from GitLab's own vulnerability report, which comes from the scanners in your GitLab pipelines (dependency, container image, code and secret scanning). SRIF brings in only what GitLab still has open. It means: GitLab's scanners found this, and GitLab decides when it is resolved. A GitLab finding with no SRIF twin is normal: GitLab and OSV do not carry the same advisories (OSV has nothing for some old libraries such as c3p0, and is slower on very recent CVEs)."],
-  semgrep: ["Semgrep", "code scan", "SRIF's on-demand code scan (SAST). It reads a repository's source for insecure patterns. It means: the code contains a risky pattern at this file and line."],
-  "strix-sast": ["Strix (AI code scan)", "AI code scan", "Strix read the repository's source for vulnerabilities (SAST page). It means: an AI reading of the code found this; it is not a confirmed exploit. A later scan that no longer reports it marks it no longer detected."],
-  "strix-app": ["Strix (Full application test)", "sandbox attack", "Strix attacked the whole running application in a disposable sandbox, black box (DSARI > Full application test), and kept the proof. It means: this worked against the sandbox build; whether the real deployment behaves the same depends on the stand-ins listed on the run."],
+  semgrep: ["Semgrep", "pattern scan", "SRIF's on-demand code scan (SAST). It reads a repository's source for insecure patterns. It means: the code contains a risky pattern at this file and line."],
+  "strix-sast": ["Code scan", "code scan", "The repository's source was read for vulnerabilities (SAST page). It means: reading the code found this; it is not a confirmed exploit. A later scan that no longer reports it marks it no longer detected."],
+  "strix-app": ["Application test", "sandbox attack", "The whole running application was attacked in a disposable sandbox, black box (DSARI > Full application test), and kept the proof. It means: this worked against the sandbox build; whether the real deployment behaves the same depends on the stand-ins listed on the run."],
   trivy: ["Trivy", "secrets / config scan", "SRIF's on-demand scan for committed secrets and Dockerfile or infrastructure misconfiguration (SAST). It means: a credential or an insecure setting is in the repository."],
-  strix: ["Strix", "AI penetration test", "AI-driven penetration test of a running application. Not live yet: it is a stub until it is approved."],
+  strix: ["Pentest", "pentest", "Penetration test of a running application. Not live yet: it is a stub until it is approved."],
 };
 
 const day = (d?: string) => (d ? new Date(d).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }) : "n/a");

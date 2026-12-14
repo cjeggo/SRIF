@@ -12,10 +12,10 @@ const ACTIVE = ["queued", "running"];
 const VISION: Record<string, { title: string; vision: string; now: string }> = {
   build: { title: "Build check", vision: "Prove that an application can be built and started from its repository, in a disposable sandbox with no way out, before anything else is tested against it.",
     now: "Parked. SRIF can build simple applications, but a real application needs the exact configuration, services and seed data its team knows, and a model could not reliably work that out (more than a dozen runs against one application)." },
-  apptest: { title: "Full application test", vision: "Build the whole application (frontend, backend, identity provider, database, messaging) in the sandbox and have an AI tester attack it from the outside, with no live system touched.",
+  apptest: { title: "Full application test", vision: "Build the whole application (frontend, backend, identity provider, database, messaging) in the sandbox and attack it from the outside, with no live system touched.",
     now: "Parked. It returns when repositories carry a .srif/plan.json written by someone who knows the application. The developer guide (docs/srif-plan-guide.md) shows how." },
   exploitability: { title: "Exploitability Intelligence", vision: "For one vulnerability, show whether it actually works in this application: read the source, then try it against a running copy, and say how much evidence stands behind the answer.",
-    now: "The first step is live: open a finding and press Run AI code review (source only, results on the finding and the Tested column). Trying it against a running copy waits for the application test above; against a live system it will come through Live pentest." },
+    now: "The first step is live: open a finding and press Run code review (source only, results on the finding and the Tested column). Trying it against a running copy waits for the application test above; against a live system it will come through Live pentest." },
 };
 
 /** Dynamic Security Assessment & Remediation Intelligence. The build-and-attack tabs are parked (decision 2026-12-14): they say what they are for and what is live today. */
@@ -25,7 +25,7 @@ export default function Dsari({ me }: { me: Me }) {
   return (
     <>
       <h2>Dynamic Security Assessment &amp; Remediation Intelligence</h2>
-      <p className="muted small">Evidence over assertion. What works today: <b>AI code scan</b> and <b>AI code review of one finding</b> (SAST page), and the <b>Live pentest</b> tab. Building and attacking a whole application in a sandbox is the next step and is parked until applications carry a plan.</p>
+      <p className="muted small">Evidence over assertion. What works today: <b>Code scan</b> and <b>code review of one finding</b> (SAST page), and the <b>Live pentest</b> tab. Building and attacking a whole application in a sandbox is the next step and is parked until applications carry a plan.</p>
       <nav className="sub">
         {SECTIONS.map(([s, label]) => <button key={s} className={section === s ? "active" : ""} onClick={() => setSection(s)}>{label}</button>)}
       </nav>
@@ -40,7 +40,7 @@ export default function Dsari({ me }: { me: Me }) {
   );
 }
 
-/** AI penetration test of a product's running system (Decision 36). It belongs to a product, not an application: a live URL is part of a wider product.
+/** Penetration test of a product's running system (Decision 36). It belongs to a product, not an application: a live URL is part of a wider product.
  *  The runner is still a stub; the form and the production gate are real. */
 function Pentest({ me }: { me: Me }) {
   const [apps, setApps] = useState<Application[]>([]);
@@ -67,7 +67,7 @@ function Pentest({ me }: { me: Me }) {
   const cancel = async (id: number) => { try { await api(`/assessments/${id}/cancel`, "POST"); load(); } catch (x) { setErr((x as Error).message); } };
   return (
     <>
-      <p className="small">An AI penetration test of a product's running system. Results belong to the <b>product</b>, not to one application. The runner is still a <b>stub</b>: launch, monitor and cancel work but nothing is tested.
+      <p className="small">A penetration test of a product's running system. Results belong to the <b>product</b>, not to one application. The runner is still a <b>stub</b>: launch, monitor and cancel work but nothing is tested.
         A target that is not a non-production environment listed on one of the product's applications is treated as production: it needs CISO/CTO authorisation and a justification.</p>
       {me.can_cve && (
         <form className="card grid" onSubmit={launch}>
