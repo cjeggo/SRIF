@@ -31,6 +31,8 @@ MIGRATIONS = [
     "ALTER TABLE findings ADD COLUMN IF NOT EXISTS rem_state varchar(24) NOT NULL DEFAULT ''",
     "ALTER TABLE findings ADD COLUMN IF NOT EXISTS rem_channel varchar(40) NOT NULL DEFAULT ''",
     "ALTER TABLE findings ADD COLUMN IF NOT EXISTS rem_evidence json NOT NULL DEFAULT '[]'::json",
+    "ALTER TABLE findings ADD COLUMN IF NOT EXISTS rem_checked timestamptz",
+    "ALTER TABLE findings ADD COLUMN IF NOT EXISTS rem_by varchar(64) NOT NULL DEFAULT ''",
     "ALTER TABLE applications ADD COLUMN IF NOT EXISTS pci_scope boolean NOT NULL DEFAULT false",
     "ALTER TABLE controls ADD COLUMN IF NOT EXISTS applies_to varchar(16) NOT NULL DEFAULT ''",
     "ALTER TABLE risks ADD COLUMN IF NOT EXISTS register_key varchar(64) NOT NULL DEFAULT ''",

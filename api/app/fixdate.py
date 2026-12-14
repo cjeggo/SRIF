@@ -8,14 +8,14 @@ import re
 import threading
 from urllib.parse import quote
 from concurrent.futures import ThreadPoolExecutor
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from email.utils import parsedate_to_datetime
 
 import httpx
 
-from . import deadline, remai
+from . import deadline
 from .db import SessionLocal
-from .models import Finding
+from .models import Finding, RemediationEvent, now
 
 CENTRAL = "https://repo1.maven.org/maven2"
 OSV = "https://api.osv.dev/v1"
@@ -114,6 +114,7 @@ def lookup(c: httpx.Client, f: Finding, fv: str) -> dict | None:
 def run():
     """Investigates every open dependency or container finding that has not been investigated yet (one lookup per component version)."""
     with SessionLocal() as db:
+        recheck(db)
         todo = [f for f in db.query(Finding).filter(Finding.state == "open", Finding.kind.in_(deadline.VENDOR_KINDS), Finding.rem_state == "")]
         keys: dict[tuple, list[Finding]] = {}
         for f in todo:
@@ -122,13 +123,51 @@ def run():
         with httpx.Client(timeout=15, headers={"User-Agent": "srif-fix-dates"}) as c, ThreadPoolExecutor(6) as pool:
             for fs, res in pool.map(lambda kv: (kv[1], lookup(c, kv[1][0], kv[0][5])), keys.items()):
                 for f in fs if res else []:
-                    f.rem_state, f.rem_channel, f.rem_evidence = res["state"], res["channel"], res["evidence"]
-                    if res["basis"] and not f.fix_released:
-                        f.fix_released, f.fix_basis = res["released"], res["basis"]
+                    apply(db, f, res["state"], res["channel"], res["released"], res["basis"], res["evidence"])
                 STATE["done"] += 1
         db.commit()
+    from . import remai  # late: remai uses apply() above
     remai.run()  # then a model reads advisories for what the rules could not date
     STATE["running"] = False
+
+
+def apply(db, f: Finding, state: str, channel: str | None = None, released=None, basis: str = "", evidence: list | None = None, by: str = "srif", note: str = ""):
+    """Sets a finding's remediation conclusion and writes a history row when the state, the date or its basis changed. People's overrides are never overwritten by SRIF."""
+    if f.rem_by and by == "srif":
+        return
+    f.rem_state, f.rem_checked = state, now()
+    if channel is not None:
+        f.rem_channel = channel
+    if evidence is not None:
+        f.rem_evidence = evidence
+    if basis and (not f.fix_released or by != "srif"):
+        f.fix_released, f.fix_basis = released, basis
+    if by != "srif":
+        f.rem_by = by
+    last = db.query(RemediationEvent).filter_by(finding_id=f.id).order_by(RemediationEvent.id.desc()).first()  # compare with the last RECORDED answer: a re-check that finds the same thing writes nothing
+    if (last.state, last.released, last.basis) != (f.rem_state, f.fix_released, f.fix_basis) if last else True:
+        db.add(RemediationEvent(finding_id=f.id, by=by, state=f.rem_state, channel=f.rem_channel, released=f.fix_released, basis=f.fix_basis, note=note))
+
+
+RECHECK = timedelta(days=7)
+RECHECK_READ = timedelta(days=30)  # a page already read and found empty is dearer to retry (a model call)
+
+
+def recheck(db):
+    """Monitoring: open findings whose answer was "pending", "no fix" or "not established" are investigated again when the last look is old enough,
+    so a vendor release shows up on its own (the history row records the change)."""
+    t = now()
+    for f in db.query(Finding).filter(Finding.state == "open", Finding.kind.in_(deadline.VENDOR_KINDS), Finding.rem_by == "", Finding.rem_state != ""):
+        if not f.rem_checked:  # investigated before checks were dated: start the clock now
+            f.rem_checked = t
+            continue
+        read = f.fix_basis.startswith("not established")
+        undated = f.rem_state == "fix_available" and not f.fix_released
+        if (f.rem_state in ("pending_vendor", "no_fix") or undated) and f.rem_checked < t - (RECHECK_READ if read else RECHECK):
+            f.rem_state = ""
+            if undated:
+                f.fix_basis = ""  # so the lookups and the model read it again
+    db.commit()
 
 
 def start():

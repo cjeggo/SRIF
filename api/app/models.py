@@ -113,6 +113,8 @@ class Finding(Base):
     rem_state: Mapped[str] = mapped_column(String(24), default="")  # fix_available | pending_vendor | no_fix; "" = not investigated yet (fixdate.investigate)
     rem_channel: Mapped[str] = mapped_column(String(40), default="")  # what the consumer installs from: maven, npm, pypi, debian:13, ubuntu, alpine
     rem_evidence: Mapped[list] = mapped_column(JSON, default=list)  # source URLs the conclusion rests on
+    rem_checked: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)  # last time rules or the model investigated (monitoring re-checks after a week)
+    rem_by: Mapped[str] = mapped_column(String(64), default="")  # a person's username when they overrode the conclusion; "" = SRIF's own
     state: Mapped[str] = mapped_column(String(24), default="open")  # open | no_longer_detected
     first_seen: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     last_seen: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
@@ -354,4 +356,18 @@ class ModelCall(Base):
     tokens_out: Mapped[int] = mapped_column(default=0)
     cost_usd: Mapped[float] = mapped_column(Float, default=0)
     outcome: Mapped[str] = mapped_column(String(20), default="ok")  # ok | refused | error
+    note: Mapped[str] = mapped_column(String(300), default="")
+
+
+class RemediationEvent(Base):
+    """History of a finding's remediation conclusion: one row each time the state, the date or its basis changes."""
+    __tablename__ = "remediation_events"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    finding_id: Mapped[int] = mapped_column(ForeignKey("findings.id"), index=True)
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    by: Mapped[str] = mapped_column(String(64), default="srif")
+    state: Mapped[str] = mapped_column(String(24))
+    channel: Mapped[str] = mapped_column(String(40), default="")
+    released: Mapped[date | None] = mapped_column(Date, nullable=True)
+    basis: Mapped[str] = mapped_column(String(160), default="")
     note: Mapped[str] = mapped_column(String(300), default="")

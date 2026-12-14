@@ -10,7 +10,7 @@ from html import unescape
 
 import httpx
 
-from . import deadline, gateway
+from . import deadline, fixdate, gateway
 from .db import SessionLocal
 from .models import Finding
 
@@ -109,6 +109,5 @@ def run():
             for k, fs in list(keys.items())[:MAX_PER_RUN]:
                 when, basis, ev = read(db, e, c, fs[0], k[4])
                 for f in fs if basis else []:
-                    f.fix_released, f.fix_basis = when, basis
-                    f.rem_evidence = list(dict.fromkeys([*(f.rem_evidence or []), *ev]))
+                    fixdate.apply(db, f, f.rem_state, None, when, basis, list(dict.fromkeys([*(f.rem_evidence or []), *ev])))
                 db.commit()

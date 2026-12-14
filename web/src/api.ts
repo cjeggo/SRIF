@@ -73,7 +73,7 @@ export type Finding = {
   kev: boolean; kev_date_added: string; state: string; also_found_by?: string[]; duplicate?: boolean; tested?: { dsari?: TestBit; review?: TestBit; best?: Rung };
   clock?: Clock;
   in_risks?: { id: number; title: string; status: string; expires_on: string | null; expired: boolean }[];
-  kev_detail: { added?: string; due?: string; ransomware?: string; action?: string; name?: string }; first_seen: string; last_seen: string; observed_at: string; rem_state: string; rem_channel: string; rem_evidence: string[];
+  kev_detail: { added?: string; due?: string; ransomware?: string; action?: string; name?: string }; first_seen: string; last_seen: string; observed_at: string; rem_state: string; rem_channel: string; rem_evidence: string[]; rem_by: string;
 };
 export type FindingDetail = Finding & {
   detail: { description?: string; message?: string; fix?: string; references?: string[]; cwe?: string[]; owasp?: string[]; impact?: string; likelihood?: string; confidence?: string };
@@ -84,6 +84,7 @@ export type FindingDetail = Finding & {
   ladder: { rungs: Rung[]; headline: Rung | null; sufficient: boolean; next: number };
   code_review: RunSummary | null;
   exploit_test: RunSummary | null;
+  rem_events: { at: string; by: string; state: string; channel: string; released: string | null; basis: string; note: string }[];
 };
 export type RefreshSummary = { components_checked: number; created: number; updated: number; no_longer_detected: number; kev_hits: number; kev_feed: string };
 export type Control = {

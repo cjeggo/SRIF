@@ -2,6 +2,7 @@ import RunBlock from "./RunBlock";
 import Ladder from "./Ladder";
 import { useEffect, useState } from "react";
 import RiskStatus from "./RiskStatus";
+import Remediation from "./Remediation";
 import { ClockPill, clockWhy } from "./Clock";
 import { api, FindingDetail, RiskRow } from "./api";
 
@@ -157,6 +158,8 @@ export default function FindingCard({ id, onClose, onOpenRisk, typeLabel, source
                 {f.rem_channel && <p className="small muted">Installed from: {f.rem_channel}.{f.rem_evidence.map((u) => <> <a key={u} href={u} target="_blank" rel="noreferrer">source</a></>)}</p>}
               </>
             )}
+
+            {(f.kind === "dependency" || f.kind === "container") && <Remediation f={f} onChanged={() => { reload(); onChanged?.(); }} />}
 
             {f.risks.length > 0 && (
               <>

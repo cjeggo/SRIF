@@ -12,7 +12,7 @@ from . import risk as meth
 from .auth import ACCEPTERS, SECURITY, WRITERS, audit, current_user, require
 from .consequence import app_context, consequence
 from .db import get_db
-from .models import (Application, Assessment, AuditEvent, Control, Decision, Finding, Remediation, Risk, RiskAssessment, RiskFinding, User,
+from .models import (Application, Assessment, AuditEvent, Control, Decision, Finding, Remediation, RemediationEvent, Risk, RiskAssessment, RiskFinding, User,
                      Verification, now)
 
 router = APIRouter()
@@ -26,7 +26,7 @@ def finding_out(f: Finding, app_name: str) -> dict:
         "version": f.version, "fixed_version": deadline.fix_version(f), "repository": f.repository, "manifest_paths": f.manifest_paths,
         "commit_sha": f.commit_sha, "kind": f.kind, "location": f.location, "cvss_score": f.cvss_score, "severity_label": f.severity_label, "kev": f.kev,
         "kev_date_added": f.kev_date_added, "kev_detail": f.kev_detail or {}, "state": f.state, "first_seen": f.first_seen, "last_seen": f.last_seen,
-        "observed_at": f.observed_at, "rem_state": f.rem_state, "rem_channel": f.rem_channel, "rem_evidence": f.rem_evidence or [],
+        "observed_at": f.observed_at, "rem_state": f.rem_state, "rem_channel": f.rem_channel, "rem_evidence": f.rem_evidence or [], "rem_by": f.rem_by,
     }
 
 
@@ -179,9 +179,15 @@ def _find(db: Session, offset: int = 0, limit: int = 2000, hide_duplicates: bool
     want = {s for s in severity.lower().split(",") if s}  # severity is derived, so it is filtered here, before paging
     if want:
         rows = [r for r in rows if bucket(r[0]) in want]
-    if due:  # running = a clock is counting; soon = due within 14 days or already overdue
+    if due == "changed":  # a fix that has become available in the last 14 days after an earlier answer of pending or none
+        since = now() - timedelta(days=14)
+        new = {fid for (fid,) in db.query(RemediationEvent.finding_id).filter(RemediationEvent.at > since, RemediationEvent.state == "fix_available")
+               if db.query(RemediationEvent.id).filter(RemediationEvent.finding_id == fid, RemediationEvent.state != "fix_available").first()}
+        rows = [r for r in rows if r[0].id in new]
+    elif due:  # running = a clock is counting; soon = due within 14 days or already overdue
         ck = clocks(db, [f for f, _ in rows])
-        ok = {"running": ("overdue", "due_7", "due_14", "later"), "soon": ("overdue", "due_7", "due_14"), "overdue": ("overdue",)}.get(due, ())
+        ok = {"running": ("overdue", "due_7", "due_14", "later"), "soon": ("overdue", "due_7", "due_14"), "overdue": ("overdue",),
+              "pending": ("pending_vendor",), "undated": ("date_unknown",), "nofix": ("no_fix",)}.get(due, ())
         rows = [r for r in rows if ck[r[0].id]["state"] in ok]
     mine: dict[int, list[dict]] = {}  # finding id -> the risks it sits in, for the Risk column
     acc = {d.risk_id: d.expires_on for d in db.query(Decision).filter_by(option="accept").order_by(Decision.id)}  # latest acceptance wins
@@ -337,6 +343,8 @@ def finding_detail(finding_id: int, db: Session = Depends(get_db), _: User = Dep
     out["source_url"] = (f"{config.get('gitlab.url').rstrip('/')}/{f.repository}/-/blob/{f.commit_sha or 'HEAD'}/{path}{line}" if path else "")  # HEAD = latest when no commit was recorded
     out["risks"] = [{"id": r.id, "title": r.title, "residual": r.residual, "status": r.status}
                     for r in db.query(Risk).join(RiskFinding, RiskFinding.risk_id == Risk.id).filter(RiskFinding.finding_id == f.id)]
+    out["rem_events"] = [{"at": e.at, "by": e.by, "state": e.state, "channel": e.channel, "released": e.released, "basis": e.basis, "note": e.note}
+                         for e in db.query(RemediationEvent).filter_by(finding_id=f.id).order_by(RemediationEvent.id.desc()).limit(20)]
     out["ladder"] = ladder.build(f.source, _test_summary(db).get(f.id, {}).get("runs", []))
     out["code_review"] = _latest_run(db, f.id, "code-review")
     out["exploit_test"] = _latest_run(db, f.id, "exploit")
@@ -346,6 +354,40 @@ def finding_detail(finding_id: int, db: Session = Depends(get_db), _: User = Dep
 @router.get("/policy")
 def remediation_policy(_: User = Depends(current_user)):
     return {scope: {t: deadline.days_for(scope == "pci", t) for t in ("critical", "high")} for scope in ("pci", "other")}
+
+
+class RemIn(BaseModel):
+    state: str
+    released: date | None = None
+    note: str
+
+
+@router.post("/findings/{finding_id}/remediation")
+def override_remediation(finding_id: int, b: RemIn, db: Session = Depends(get_db), user: User = Depends(current_user)):
+    """A person states the remediation fact (any signed-in user). SRIF will not overwrite it; clearing it hands the finding back to SRIF."""
+    f = db.get(Finding, finding_id)
+    if not f or f.kind not in deadline.VENDOR_KINDS:
+        raise HTTPException(404, "Finding not found, or it has no vendor fix")
+    if b.state not in ("fix_available", "pending_vendor", "no_fix") or not b.note.strip():
+        raise HTTPException(422, "A state and a note (the evidence) are required")
+    if b.released and b.released > date.today():
+        raise HTTPException(422, "The release date cannot be in the future")
+    fixdate.apply(db, f, b.state, None, b.released if b.state == "fix_available" else None, f"Set by {user.username}: {b.note.strip()[:100]}", None, user.username, b.note.strip()[:300])
+    audit(db, user, "finding.remediation", f"finding:{f.id}", {"state": b.state, "released": str(b.released or ""), "note": b.note})
+    db.commit()
+    return {"ok": True}
+
+
+@router.delete("/findings/{finding_id}/remediation")
+def clear_remediation_override(finding_id: int, db: Session = Depends(get_db), user: User = Depends(current_user)):
+    f = db.get(Finding, finding_id)
+    if not f:
+        raise HTTPException(404, "Finding not found")
+    f.rem_by, f.rem_state, f.fix_released, f.fix_basis = "", "", None, ""
+    audit(db, user, "finding.remediation_cleared", f"finding:{f.id}")
+    db.commit()
+    fixdate.start()  # SRIF investigates again
+    return {"ok": True}
 
 
 @router.post("/findings/fix-dates")

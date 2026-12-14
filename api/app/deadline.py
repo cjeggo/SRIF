@@ -45,7 +45,7 @@ def clock(f, severity: str, pci: bool, mitigated: bool, today: date) -> dict:
     out = {"state": "none", "tier": None, "days": None, "released": None, "due": None, "days_left": None, "basis": "", "pci": pci}
     if f.state != "open":
         return out
-    if f.kind in VENDOR_KINDS and f.rem_state == "pending_vendor" and not fix_version(f):
+    if f.kind in VENDOR_KINDS and f.rem_state == "pending_vendor" and (f.rem_by or not fix_version(f)):
         out["state"] = "mitigated" if mitigated else "pending_vendor"  # fixed upstream but not in anything we can install: no clock until the vendor releases it
         return out
     tier = severity if severity in ("critical", "high") else None
@@ -57,7 +57,7 @@ def clock(f, severity: str, pci: bool, mitigated: bool, today: date) -> dict:
         out["state"] = "not_vendor_fix"  # no vendor patch, so 6.3.3 has no release date to count from
         return out
     out["days"] = days_for(pci, tier)
-    if not fix_version(f):
+    if not (f.rem_state == "fix_available" if f.rem_by else fix_version(f)):  # a person's override decides whether a fix exists
         out["state"] = "mitigated" if mitigated else "no_fix"
         return out
     rel = f.fix_released

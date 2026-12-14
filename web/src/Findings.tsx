@@ -122,8 +122,8 @@ export default function Findings({ me, onOpenRisk }: { me: Me; onOpenRisk: (id: 
         <select value={tested} onChange={(e) => setTested(e.target.value)} title="Whether a code review has been run on this finding">
           <option value="">Reviewed? Any</option><option value="review">Code reviewed</option><option value="none">Not reviewed</option>
         </select>
-        <select value={due} onChange={(e) => setDue(e.target.value)} title="Remediation deadline: counted from the vendor's fix release date">
-          <option value="">Any deadline</option><option value="running">Clock running</option><option value="soon">Due within 14 days or overdue</option><option value="overdue">Overdue</option>
+        <select value={due} onChange={(e) => setDue(e.target.value)} title="Remediation deadline: counted from the earliest date the fix could be installed">
+          <option value="">Any deadline</option><option value="running">Clock running</option><option value="soon">Due within 14 days or overdue</option><option value="overdue">Overdue</option><option value="pending">Pending vendor</option><option value="undated">Fix available, date unknown</option><option value="nofix">No fix known</option><option value="changed">Fix newly available (14 days)</option>
         </select>
         <span className="row sevs" role="group" aria-label="Severity">
           <button className={sevs.size === 0 ? "active" : ""} onClick={() => setSevs(new Set())}>All severities</button>
@@ -145,7 +145,7 @@ export default function Findings({ me, onOpenRisk }: { me: Me; onOpenRisk: (id: 
         <table className="kv"><tbody>
           {Object.entries(SOURCE).map(([k, v]) => <tr key={k}><td className="nw"><b>{v[0]}</b></td><td>{v[2]}</td></tr>)}
           <tr><td className="nw"><b>Risk column</b></td><td>Where the finding stands in the risk register. Blank means it is not in a risk yet (still to triage). Otherwise it shows the risk's status: open, treating, accepted (until the acceptance expires) or avoided. A finding in several risks shows the count. Accepting a risk never hides its findings; they stay visible here.</td></tr>
-          <tr><td className="nw"><b>Due column</b></td><td>The remediation deadline for Critical and High dependency and container findings, counted from the day the vendor released the fix (not the day it was found). Amber means due within 14 days, red means overdue. Mitigated means a validated control stops the clock. The finding card explains each one.</td></tr>
+          <tr><td className="nw"><b>Due column</b></td><td>The remediation deadline for Critical and High dependency and container findings, counted from the earliest day the fix could be installed (not the day it was found). Pending vendor means the maintainer has fixed it but our vendor or distribution has not released it yet, so no clock runs. Amber means due within 14 days, red means overdue. Mitigated means a validated control stops the clock. The finding card explains each one.</td></tr>
           <tr><td className="nw"><b>"also …" tag</b></td><td>The same CVE in the same repository, or the same file and line, was also reported by another source. It is probably the same issue seen twice. Nothing is merged or hidden.</td></tr>
         </tbody></table>
         <p className="muted">A finding that disappears is "no longer detected", never "resolved". Only verification resolves a risk.</p>
