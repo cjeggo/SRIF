@@ -26,11 +26,11 @@ export default function FindingCard({ id, onClose, onOpenRisk, typeLabel, source
     catch (x) { setTestErr(slot === 0 ? [(x as Error).message, ""] : ["", (x as Error).message]); }
   };
   useEffect(() => {
-    const live = [f?.code_review, f?.exploit_test].some((r) => r && ["queued", "running"].includes(r.status));
+    const live = [f?.code_review].some((r) => r && ["queued", "running"].includes(r.status));
     if (!live) return;
     const t = setInterval(reload, 4000);
     return () => clearInterval(t);
-  }, [f?.code_review?.status, f?.exploit_test?.status, id]);
+  }, [f?.code_review?.status, id]);
   const startExisting = async (f: FindingDetail) => {
     const mine = new Set(f.risks.map((r) => r.id));
     const rows = await api<RiskRow[]>(`/risks?application_id=${f.application_id}`);
@@ -140,9 +140,9 @@ export default function FindingCard({ id, onClose, onOpenRisk, typeLabel, source
             <Ladder ladder={f.ladder} claimedBy={sourceLabel} />
 
             {(canWrite || f.code_review) && (
-              <RunBlock title="AI code review" note="SAST, source only" run={f.code_review} canRun={canWrite} button="Run AI code review" where="SAST page"
+              <RunBlock title="AI code review" note="Strix reads the code as it is, nothing is run" run={f.code_review} canRun={canWrite} button="Run AI code review" where="SAST page"
                 disabledWhy={f.repository ? "" : "This finding has no repository"} error={testErr[1]} onRun={() => launch("code-review", 1)}
-                intro="Not reviewed yet. Strix reads the source at this finding's own commit for this one vulnerability, in a disposable sandbox. It never builds or runs the application, so it cannot prove anything is exploitable. No live system is touched." />
+                intro="Not reviewed yet. Strix (an AI security tester) reads the source at this finding's own commit and judges this one vulnerability: is the vulnerable code reachable and exploitable as written? It never builds or runs the application, so it gives an opinion from the code, not proof. No live system is touched." />
             )}
 
             <h4>How to fix</h4>

@@ -1,4 +1,3 @@
-import { outcomePill } from "./RunBlock";
 import { useEffect, useState } from "react";
 import FindingCard from "./FindingCard";
 import { verdictPill, verdictWords } from "./Ladder";
@@ -19,17 +18,14 @@ const riskCell = (f: Finding, open: (id: number) => void) => {
 };
 
 const words = (o: string) => o.replace(/_/g, " ");
-/** The Tested column: only a DSARI test (a running application) gets a coloured result; a code review is shown beside it in grey, never in its place. */
+/** The Tested column: the verdict with the most evidence from the ladder, else the AI code review's own outcome in grey. */
 function testedCell(f: Finding) {
   const b = f.tested?.best;
   if (b) return <><span className={`pill ${verdictPill(b)}`} title={`${b.name} rung, the result with the most evidence: ${verdictWords(b)}, evidence ${b.strength}. ${b.text} Open the finding for the whole ladder.`}>{b.name}: {verdictWords(b)}</span><br /><span className="muted small">evidence {b.strength}{b.standins ? " · stand-in" : ""}</span></>;
-  const d = f.tested?.dsari, r = f.tested?.review;
-  const rv = r?.outcome ? <span className="muted small" title={`AI code review (source only, not a test): ${words(r.outcome)}, ${r.confidence} confidence`}>review: {words(r.outcome)}</span> : null;
-  if (d?.outcome) return <><span className={`pill ${outcomePill(d.outcome)}`} title={`DSARI test against the running application: ${words(d.outcome)}, ${d.confidence} confidence${d.standins ? ". The sandbox used stand-ins (a substituted base image or build recipe): open the finding." : ""}`}>{words(d.outcome)}</span>{d.standins ? <><br /><span className="pill stale" title="The sandbox was not the real runtime: a substituted base image or a model-written build recipe. Open the finding for what.">stand-in</span></> : null}{rv && <><br />{rv}</>}</>;
-  if (d && ["queued", "running"].includes(d.status)) return <span className="muted small">testing…</span>;
-  if (d?.status === "requires_intervention") return <><span className="pill stale" title="The application could not be started in a sandbox, so the test was refused. Open the finding for the reason.">refused</span>{rv && <><br />{rv}</>}</>;
-  if (d) return <><span className="pill stale" title="The test ran into a problem and produced no conclusion. Open the finding for the reason.">no result</span>{rv && <><br />{rv}</>}</>;
-  return rv ?? <span className="muted" title="Not tested">—</span>;
+  const r = f.tested?.review;
+  if (r?.status && ["queued", "running"].includes(r.status)) return <span className="muted small">reviewing…</span>;
+  if (r?.outcome) return <span className="muted small" title={`AI code review (source only, not a test): ${words(r.outcome)}, ${r.confidence} confidence`}>review: {words(r.outcome)}</span>;
+  return <span className="muted" title="Not reviewed">—</span>;
 }
 
 export default function Findings({ me, onOpenRisk }: { me: Me; onOpenRisk: (id: number) => void }) {
@@ -123,8 +119,8 @@ export default function Findings({ me, onOpenRisk }: { me: Me; onOpenRisk: (id: 
         <select value={riskState} onChange={(e) => setRiskState(e.target.value)} title="Where the finding stands in the risk register">
           <option value="">Any risk status</option><option value="none">Not yet in a risk</option><option value="any">In a risk</option><option value="accepted">Risk accepted</option>
         </select>
-        <select value={tested} onChange={(e) => setTested(e.target.value)} title="Whether a DSARI exploitability test (against the running application) has been run. An AI code review is shown separately and never counts as tested.">
-          <option value="">Tested? Any</option><option value="dsari">Tested by DSARI</option><option value="review">Code review only</option><option value="refused">DSARI refused (would not run)</option><option value="none">Not tested</option>
+        <select value={tested} onChange={(e) => setTested(e.target.value)} title="Whether an AI code review (Strix reading the source for this finding) has been run">
+          <option value="">Reviewed? Any</option><option value="review">AI code reviewed</option><option value="none">Not reviewed</option>
         </select>
         <select value={due} onChange={(e) => setDue(e.target.value)} title="Remediation deadline: counted from the vendor's fix release date">
           <option value="">Any deadline</option><option value="running">Clock running</option><option value="soon">Due within 14 days or overdue</option><option value="overdue">Overdue</option>
