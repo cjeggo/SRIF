@@ -25,18 +25,37 @@ export default function Dsari({ me }: { me: Me }) {
   return (
     <>
       <h2>Dynamic Security Assessment &amp; Remediation Intelligence</h2>
-      <p className="muted small">Evidence over assertion. What works today: <b>Code scan</b> and <b>code review of one finding</b> (SAST page), and the <b>Live pentest</b> tab. Building and attacking a whole application in a sandbox is the next step and is parked until applications carry a plan.</p>
+      <p className="muted small">Evidence over assertion. What works today: <b>Code scan</b> and <b>code review of one finding</b> (SAST page), and the <b>Live pentest</b> tab, plus <b>Remediation Intelligence</b> (when each fix could first be installed). Building and attacking a whole application in a sandbox is the next step and is parked until applications carry a plan.</p>
       <nav className="sub">
         {SECTIONS.map(([s, label]) => <button key={s} className={section === s ? "active" : ""} onClick={() => setSection(s)}>{label}</button>)}
       </nav>
       {v && <div className="card"><h3>{v.title}</h3><p><b>Vision.</b> {v.vision}</p><p className="muted"><b>Where it is.</b> {v.now}</p></div>}
       {section === "pentest" && <Pentest me={me} />}
-      {section === "remediation" && (
-        <div className="card"><h3>Remediation Intelligence</h3>
-          <p>Separates "the library maintainer has fixed it" from "the vendor has shipped a product release that contains the fix", keeps the upstream, vendor, validation and deployment dates apart, watches vendor releases, and checks a candidate fix against the vulnerable baseline under the same tests.</p>
-          <p className="muted small">Not built yet (Phases 4 and 5). Today's Findings page shows the upstream fix version and release date only.</p></div>
-      )}
+      {section === "remediation" && <Remediation />}
     </>
+  );
+}
+
+type RemSummary = { rows: { channel: string; state: string; dated: boolean; n: number }[]; changes: { at: string; finding_id: number; component: string; state: string; by: string; note: string }[] };
+const REM_STATE: Record<string, string> = { fix_available: "Fix available", pending_vendor: "Pending vendor", no_fix: "No fix known", "": "Not investigated yet" };
+
+/** Remediation Intelligence, live part (Phase 4): the state of every open dependency and container finding. The baseline-versus-candidate validation (Phase 5) is parked with the application tests. */
+function Remediation() {
+  const [d, setD] = useState<RemSummary | null>(null);
+  useEffect(() => { api<RemSummary>("/remediation/summary").then(setD); }, []);
+  const chans = [...new Set(d?.rows.map((r) => r.channel || "unknown"))].sort();
+  const n = (c: string, st: string, dated?: boolean) => d?.rows.filter((r) => (r.channel || "unknown") === c && r.state === st && (dated === undefined || r.dated === dated)).reduce((a, r) => a + r.n, 0) ?? 0;
+  return (
+    <div className="card"><h3>Remediation Intelligence</h3>
+      <p>For every open dependency and container finding, SRIF establishes whether the fix has reached the place we install from (the library registry, or the Linux distribution of the image). The clock starts then and not earlier: a fix the maintainer has made that the distribution has not shipped is <b>Pending vendor</b>. Rules look up the registries and distribution trackers, a model reads advisories for what the rules cannot date (every answer is checked in code against the page it quotes), a weekly re-check watches for changes, and anyone can state the fact on the finding with evidence.</p>
+      {d && (
+        <table><thead><tr><th>Installed from</th><th>Fix available, dated</th><th>Fix available, date unknown</th><th>Pending vendor</th><th>No fix known</th></tr></thead>
+          <tbody>{chans.map((c) => <tr key={c}><td>{c}</td><td>{n(c, "fix_available", true)}</td><td>{n(c, "fix_available", false)}</td><td>{n(c, "pending_vendor")}</td><td>{n(c, "no_fix")}</td></tr>)}</tbody></table>
+      )}
+      <h4>Changed by a person in the last 14 days</h4>
+      {d && d.changes.length === 0 ? <p className="muted small">None.</p> : <ul className="small">{d?.changes.map((c, i) => <li key={i}>{new Date(c.at).toLocaleDateString()} · {c.component} · {REM_STATE[c.state] ?? c.state} by {c.by}: {c.note}</li>)}</ul>}
+      <p className="muted small">Not built: vendor-product comparison (waits for vendor-shipped applications such as ArgoCD) and validating a fix against the vulnerable baseline (Phase 5, parked with the application tests).</p>
+    </div>
   );
 }
 

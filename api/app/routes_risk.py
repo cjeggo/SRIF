@@ -390,6 +390,18 @@ def clear_remediation_override(finding_id: int, db: Session = Depends(get_db), u
     return {"ok": True}
 
 
+@router.get("/remediation/summary")
+def remediation_summary(db: Session = Depends(get_db), _: User = Depends(current_user)):
+    """The DSARI Remediation tab: where open dependency and container findings stand, by channel, and what changed lately."""
+    rows = db.query(Finding.rem_channel, Finding.rem_state, Finding.fix_released.isnot(None), func.count()).filter(
+        Finding.state == "open", Finding.kind.in_(deadline.VENDOR_KINDS)).group_by(Finding.rem_channel, Finding.rem_state, Finding.fix_released.isnot(None)).all()
+    since = now() - timedelta(days=14)
+    recent = db.query(RemediationEvent, Finding.component, Finding.source_id).join(Finding, Finding.id == RemediationEvent.finding_id).filter(
+        RemediationEvent.at > since, RemediationEvent.by != "srif").order_by(RemediationEvent.id.desc()).limit(10).all()
+    return {"rows": [{"channel": c, "state": st, "dated": d, "n": n} for c, st, d, n in rows],
+            "changes": [{"at": e.at, "finding_id": e.finding_id, "component": comp, "state": e.state, "by": e.by, "note": e.note} for e, comp, _sid in recent]}
+
+
 @router.post("/findings/fix-dates")
 def lookup_fix_dates(user: User = Depends(require(*SECURITY))):
     """Look up when vendors released the fixes (runs in the background; also runs after every refresh and GitLab import)."""
