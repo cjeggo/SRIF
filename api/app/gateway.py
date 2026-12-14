@@ -24,6 +24,7 @@ DATA_CLASSES = ("source", "findings")
 TASKS = {
     "dsari_exploit": "Strix tests: AI code review and exploitability (brief, Strix, conclusion)",
     "srif_analyse": "SRIF repository analysis before building",
+    "srif_remediation": "SRIF remediation research (reads public advisories; falls back to the analysis model)",
     "srif_standard": "SRIF build plans (Standard profile)",
     "srif_advanced": "SRIF test briefs (Advanced profile)",
     "srif_deep": "SRIF conclusions (Deep profile)",

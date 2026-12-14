@@ -14,7 +14,7 @@ export const STAGES: [string, string][] = [
 export function clockWhy(c: Clock): string {
   switch (c.state) {
     case "overdue": case "due_7": case "due_14": case "later":
-      return `Fix released ${day(c.released!)} (${c.basis}). ${c.days} days for ${scope(c)} gives a due date of ${day(c.due!)}. The clock starts when the vendor releases the fix, not when it was found.`;
+      return `Earliest consumable release ${day(c.released!)} (${c.basis}). ${c.days} days for ${scope(c)} gives a due date of ${day(c.due!)}. The clock starts when the fix first reached something we can install, not when it was found.`;
     case "date_unknown": return `A fix exists but SRIF could not find when the vendor released it, so no deadline can be counted. Check the vendor's release date. Policy: ${c.days} days for ${scope(c)}.`;
     case "pending_vendor": return "The maintainer has fixed this, but the vendor or distribution we install it from has not released the fix yet. The clock starts when it does, because only then is there something we can deploy.";
     case "no_fix": return "No fix has been released, so there is no countdown. A mitigation must be recorded: link it to a risk that has a validated control.";

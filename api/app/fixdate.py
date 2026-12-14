@@ -13,7 +13,7 @@ from email.utils import parsedate_to_datetime
 
 import httpx
 
-from . import deadline
+from . import deadline, remai
 from .db import SessionLocal
 from .models import Finding
 
@@ -127,6 +127,7 @@ def run():
                         f.fix_released, f.fix_basis = res["released"], res["basis"]
                 STATE["done"] += 1
         db.commit()
+    remai.run()  # then a model reads advisories for what the rules could not date
     STATE["running"] = False
 
 
