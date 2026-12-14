@@ -32,7 +32,7 @@ export type Assessment = {
   kind: string;
   id: number; n?: number; application_id: number | null; application: string; product: string; finding_id: number | null; finding?: string; target: string; environment: string; profile: string; status: string; stage: string; summary: string;
   cancel_requested: boolean; runner: string; initiator: string; created_at: string; started_at: string | null; finished_at: string | null;
-  config: Record<string, unknown>; log?: string; justification?: string;
+  config: Record<string, unknown>; log?: string; justification?: string; cost?: { scan: number; srif: number; total: number };
 };
 import type { Clock } from "./Clock";
 export type Env = { type: string; target: string };

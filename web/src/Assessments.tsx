@@ -3,6 +3,7 @@ import Pager, { PAGE_SIZE } from "./Pager";
 import ProductApp from "./ProductApp";
 import { api, Application, Assessment, AssessmentKind, Me } from "./api";
 
+const money = (n?: number) => (n === undefined ? "" : n === 0 ? "—" : n < 0.01 ? "<$0.01" : `$${n.toFixed(2)}`);
 type Profile = { budget_usd: number; max_minutes: number; description: string };
 
 /** Kinds that are not static scans: the pentest lives on the DSARI page, and the sandbox kinds are parked (Decision 40). */
@@ -87,7 +88,7 @@ export default function Assessments({ me }: { me: Me }) {
       )}
       {err && <p className="error">{err}</p>}
       <table>
-        <thead><tr><th>#</th><th>Application / target</th><th>Type</th><th>Status</th><th>Started by</th><th>When</th><th /></tr></thead>
+        <thead><tr><th>#</th><th>Application / target</th><th>Type</th><th>Status</th><th>Cost</th><th>Started by</th><th>When</th><th /></tr></thead>
         <tbody>
           {rows.slice(pg * PAGE_SIZE, (pg + 1) * PAGE_SIZE).map((a) => (
             <tr key={a.id} className="click" onClick={() => api<Assessment>(`/assessments/${a.id}`).then(setOpen)}>
@@ -95,6 +96,7 @@ export default function Assessments({ me }: { me: Me }) {
               <td><b>{a.application}</b><br /><span className="muted small">{a.environment}: {a.target}</span></td>
               <td>{a.kind === "code-review" ? "Code review" : kinds[a.kind]?.label ?? a.kind}{a.kind === "strix" && <><br /><span className="muted small">{a.profile}</span></>}</td>
               <td><span className={`pill st-${a.status}`}>{a.status.replace("_", " ")}{a.cancel_requested && a.status === "running" ? " (cancelling)" : ""}</span>{a.status === "running" && a.stage && <><br /><span className="muted small">{a.stage.replace("_", " ")}</span></>}{a.runner === "stub" && <span className="pill stale"> stub</span>}</td>
+              <td className="small">{money(a.cost?.total)}</td>
               <td>{a.initiator}</td><td className="small">{new Date(a.created_at).toLocaleString()}</td>
               <td>{me.can_cve && (a.status === "queued" || a.status === "running") && <button onClick={(e) => { e.stopPropagation(); cancel(a.id); }}>Cancel</button>}</td>
             </tr>
@@ -106,6 +108,7 @@ export default function Assessments({ me }: { me: Me }) {
       {open && (
         <div className="card">
           <div className="row"><h3>Scan #{open.id}</h3><button onClick={() => setOpen(null)}>Close</button></div>
+          {open.cost && <p className="small">Cost <b>{money(open.cost.total)}</b> <span className="muted">(scan {money(open.cost.scan)}, SRIF's own model calls {money(open.cost.srif)})</span></p>}
           {open.justification && <p className="small">Justification: {open.justification}</p>}
           {open.kind === "code-review" && <p className="small muted">{open.finding ?? ""} Source only: the application was never built or run. The finding card shows the conclusion; the brief, log and evidence stay here.</p>}
           {open.kind === "ai-sast" && <p className="small muted">Source only: the application was never built or run. What it reported is in Findings (source Code scan); the log and Strix's own reports stay here.</p>}

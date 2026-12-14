@@ -8,13 +8,13 @@ from urllib.parse import urlparse
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
 from . import config, jira, scans
 from .auth import ACCEPTERS, SECURITY, WRITERS, audit, current_user, require
 from .db import get_db
-from .models import Application, Assessment, Decision, EvidenceArtifact, Finding, Observation, Remediation, Risk, RiskFinding, User, Verification, now
+from .models import Application, Assessment, Decision, EvidenceArtifact, Finding, ModelCall, Observation, Remediation, Risk, RiskFinding, User, Verification, now
 from .routes_risk import reassess
 
 PARKED = ("dynamic", "app-test", "exploit")  # kinds that build and run an application
@@ -202,6 +202,16 @@ def verify(rem_id: int, b: VerifyIn, db: Session = Depends(get_db), user: User =
 ACTIVE = ("queued", "running")
 
 
+def run_costs(db: Session, ids: list[int]) -> dict[int, dict]:
+    """What each run cost in USD: the scan (Strix's own figure, read from its saved report) and SRIF's own model calls (tokens x the price set in Admin > Models)."""
+    if not ids:
+        return {}
+    scan = dict(db.execute(text(r"""select assessment_id, sum((substring(content from '"cost":\s*([0-9.eE+-]+),\s*"providers"'))::float)
+                                    from evidence_artifacts where assessment_id = any(:ids) and name like '%strix-run.json' group by 1"""), {"ids": ids}).all())
+    own = dict(db.query(ModelCall.assessment_id, func.sum(ModelCall.cost_usd)).filter(ModelCall.assessment_id.in_(ids)).group_by(ModelCall.assessment_id).all())
+    return {i: {"scan": round(scan.get(i) or 0, 4), "srif": round(own.get(i) or 0, 4), "total": round((scan.get(i) or 0) + (own.get(i) or 0), 4)} for i in ids}
+
+
 def asm_out(a: Assessment, app_name: str = "", with_log: bool = False) -> dict:
     out = {"id": a.id, "application_id": a.application_id, "application": app_name, "product": a.product, "finding_id": a.finding_id, "target": a.target, "environment": a.environment,
            "profile": a.profile, "kind": a.kind, "status": a.status, "stage": a.stage, "summary": a.summary, "cancel_requested": a.cancel_requested, "runner": a.runner, "initiator": a.initiator,
@@ -247,7 +257,8 @@ def list_assessments(application_id: int | None = None, kind: str = "", db: Sess
     rows = st.order_by(Assessment.id.desc()).limit(200).all()
     fids = {a.finding_id for a, _ in rows if a.finding_id}
     fnd = {f.id: f for f in db.query(Finding).filter(Finding.id.in_(fids))} if fids else {}
-    return [{**asm_out(a, n or ""), "n": seq.get(a.id, a.id), **({"finding": f"{fnd[a.finding_id].cve_id or fnd[a.finding_id].source_id} · {fnd[a.finding_id].component} {fnd[a.finding_id].version}"} if a.finding_id in fnd else {})} for a, n in rows]
+    cost = run_costs(db, [a.id for a, _ in rows])
+    return [{**asm_out(a, n or ""), "cost": cost[a.id], "n": seq.get(a.id, a.id), **({"finding": f"{fnd[a.finding_id].cve_id or fnd[a.finding_id].source_id} · {fnd[a.finding_id].component} {fnd[a.finding_id].version}"} if a.finding_id in fnd else {})} for a, n in rows]
 
 
 @router.get("/assessments/{asm_id}")
@@ -258,6 +269,7 @@ def get_assessment(asm_id: int, db: Session = Depends(get_db), user: User = Depe
     app = db.get(Application, a.application_id) if a.application_id else None
     out = asm_out(a, app.name if app else "", with_log=True)
     out["n"] = db.query(Assessment).filter(Assessment.kind == a.kind, Assessment.id <= a.id).count()
+    out["cost"] = run_costs(db, [a.id])[a.id]
     if a.kind in ("dynamic", "exploit", "code-review", "app-test") and user.role not in SECURITY:  # Decision 26: the conclusion for everyone, the detail for security roles
         out["log"] = ""
     return out
