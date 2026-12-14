@@ -7,11 +7,11 @@ strong > moderate > weak > none. Pure functions, no database: routes_risk gather
 POSITIVE = {"confirmed_exploitable": "confirmed", "likely_exploitable": "possible", "potentially_exploitable": "possible"}
 NEGATIVE = ("demonstrated_prevented", "not_currently_exploitable")
 RANK = {"none": 0, "weak": 1, "moderate": 2, "strong": 3}
-NAMES = {1: "Read", 2: "Sandbox", 3: "Live"}
+NAMES = {1: "SAST", 2: "Sandbox", 3: "Live"}
 
 # What a result entitles the business to say (and, in the last column, not to).
 WORDING = {
-    (1, "not_confirmed"): "Strix did not see it in the source. This is not evidence that it cannot be exploited.",
+    (1, "not_confirmed"): "The AI review found no attack path in the source. Reading code cannot rule it out.",
     (2, "not_confirmed", "weak"): "Not shown exploitable in a stand-in or low-confidence build. It is not shown to be safe.",
     (2, "not_confirmed", "moderate"): "Not exploitable in an equivalent build. Only a live test can say anything about the real system.",
     (3, "not_confirmed"): "A capable attacker with this budget could not do it against the deployed system. Not the same as safe.",

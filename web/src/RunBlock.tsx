@@ -17,8 +17,8 @@ export function StandIns({ list }: { list?: Standin[] }) {
 export const outcomePill = (outcome: string) => outcome.includes("exploitable") && !outcome.startsWith("not_") ? "lvl-Critical" : outcome === "demonstrated_prevented" ? "lvl-Low" : "stale";
 
 /** One Strix test on a finding card: the button, the state, the conclusion with its scope, and why a run stopped. Detail stays on the SAST / DSARI pages. */
-export default function RunBlock({ title, note, intro, run, button, where, canRun, disabledWhy, onRun, error }: {
-  title: string; note: string; intro: string; run: RunSummary | null; button: string; where: string; canRun: boolean; disabledWhy: string; onRun: () => void; error: string;
+export default function RunBlock({ title, note, intro, run, button, where, canRun, disabledWhy, onRun, error, showVerdict = true }: {
+  title: string; note: string; intro: string; run: RunSummary | null; button: string; where: string; canRun: boolean; disabledWhy: string; onRun: () => void; error: string; showVerdict?: boolean;
 }) {
   const c = run?.conclusion;
   const pill = c ? outcomePill(c.outcome) : "stale";
@@ -38,7 +38,7 @@ export default function RunBlock({ title, note, intro, run, button, where, canRu
             : c
             ? <>
                 <StandIns list={run.standins} />
-                <p><span className={`pill ${pill}`}>{c.outcome.replace(/_/g, " ")}</span> <span className="muted small">confidence: {c.confidence}</span></p>
+                {showVerdict && <p><span className={`pill ${pill}`}>{c.outcome.replace(/_/g, " ")}</span> <span className="muted small">confidence: {c.confidence}</span></p>}
                 <p className="small">{c.rationale}</p>
                 {run.scope && <details className="small"><summary className="muted">Scope of this result</summary><pre style={{ whiteSpace: "pre-wrap" }}>{run.scope}</pre></details>}
               </>
