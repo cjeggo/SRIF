@@ -106,7 +106,7 @@ Rules:
 - If the application exited without printing anything, look at the logging configuration files shown: an appender is often active only in some Spring profile or environment variable, so set that profile or variable so errors reach the console. State what you changed in "unknowns".
 - Put every assumption and every thing you could not establish in "unknowns", one sentence each.
 - If the failure shows the application cannot run without something you cannot provide (an external service, a license, real data), say so in "unknowns" and still return your best plan.
-"""
+""" + "- Hard limits (a plan over any of them is refused): " + ", ".join(f"{k} {v}" for k, v in planlib.LIMITS.items()) + ". Combine setup commands into one bash -c script rather than many steps.\n- A Spring Boot service that exits with no error in its output has no logback appender, or logs only OpenTelemetry spans: set env OTEL_TRACES_EXPORTER=none, OTEL_METRICS_EXPORTER=none, OTEL_LOGS_EXPORTER=none and LOGGING_CONFIG=classpath:org/springframework/boot/logging/logback/base.xml so the real startup error is printed on the next attempt.\n"
 
 
 def _files_part(ctx: dict) -> list[str]:

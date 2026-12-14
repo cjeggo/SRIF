@@ -358,6 +358,10 @@ def revise(db, a: Assessment, entry, src: str, prev: dict | None, failure: str, 
     standins, berrs, bfiles = prepare.apply_model_build(src, proposed, dtext, dsubs, planlib.image_patterns(config.get("dsari.base_images"))[0], entry.name, ddiff) if (dtext or dsubs or ddiff) else ([], [], {})
     p, errs = planlib.validate(proposed, repositories=set(siblings or []), partial=True)  # a sibling's Dockerfile and port are filled in from its repository afterwards
     errs = berrs + errs
+    if a.kind == "app-test" and not first and prev:  # sticky: a revision fixes a failing sibling, it may not delete it
+        dropped = [s["name"] for s in prev.get("siblings", []) if s.get("name") not in {x.get("name") for x in p.get("siblings", [])}]
+        if dropped:
+            errs.append(f"the revision removed sibling {', '.join(dropped)}; in a full application test a failing sibling must be fixed, not dropped")
     a.config = {**a.config, "sibling_dockerfiles": sib_texts or a.config.get("sibling_dockerfiles", {})}
     df0 = (p.get("app", {}).get("build") or {}).get("dockerfile")
     if not (dtext or dsubs or ddiff):  # nothing new this attempt: the earlier model-written recipe (and its stand-ins) still applies only if the plan still points at it
@@ -667,9 +671,9 @@ def run_dynamic(db, a: Assessment):
             try:  # the model writes the first plan; SRIF's own plan is its starting point and the fallback
                 p = revise(db, a, entry, src, None if errs else p, "", "", 1, analysis, siblings, first=True, sibling_ctx=sib_ctx)
             except Stop as s:
-                if errs:
+                if errs or a.kind == "app-test":  # a full application test never falls back to SRIF's frontend-only plan
                     raise
-                log(db, a, f"The model's plan was not used ({str(s).splitlines()[0]}). Using SRIF's own plan.")
+                log(db, a, f"The model's plan was not used ({' '.join(str(s).split())}). Using SRIF's own plan.")
             missing = [r for r in ((analysis or {}).get("needs", {}).get("sibling_services") or [])[:MAX_SIBLINGS] if r not in {x.get("repository") for x in p.get("siblings", [])}]
             if a.kind == "app-test" and missing:  # a full application test must include what the application talks to: send the plan back once, not a silent frontend-only test
                 log(db, a, f"The plan left out {', '.join(missing)}; a full application test must include them. Asking the model once more.")
@@ -678,8 +682,7 @@ def run_dynamic(db, a: Assessment):
                                "If its own Dockerfile expects an artifact built elsewhere (a CI-built jar), write dockerfile_text for that sibling that builds it from source with the repository's own build tool (for example the Gradle wrapper). "
                                "Credentials for private GitLab package registries ARE supplied to builds, so a private dependency is not a reason to leave it out.", "", 0, analysis, siblings, sibling_ctx=sib_ctx)
                 except Stop as s:
-                    log(db, a, f"The model's second plan was not used ({str(s).splitlines()[0]}); the test covers the main service only and the result says so.")
-                    a.config = {**a.config, "left_out": missing}
+                    raise Stop(f"The model could not produce a plan that includes {', '.join(missing)} ({' '.join(str(s).split())}). A full application test does not fall back to a frontend-only test.", "requires_intervention")
         elif errs:
             raise Stop("The plan was refused by the execution controller:\n- " + "\n- ".join(errs), "requires_intervention")
         archive = os.path.join(work, "src.tar.gz")
