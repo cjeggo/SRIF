@@ -303,6 +303,8 @@ def test_exploitability(finding_id: int, db: Session = Depends(get_db), user: Us
     f = db.get(Finding, finding_id)
     if not f:
         raise HTTPException(404, "Finding not found")
+    if config.get("dsari.build_tests") != "1":  # ponytail: parked, not removed
+        raise HTTPException(409, "Building and attacking an application is parked (see the DSARI page for why). Switch dsari.build_tests to 1 in settings to bring it back.")
     if not f.repository:
         raise HTTPException(422, "this finding has no repository to test")
     if db.query(Assessment).filter_by(kind="exploit", finding_id=f.id).filter(Assessment.status.in_(("queued", "running"))).first():

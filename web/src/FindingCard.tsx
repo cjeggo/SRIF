@@ -139,11 +139,6 @@ export default function FindingCard({ id, onClose, onOpenRisk, typeLabel, source
 
             <Ladder ladder={f.ladder} claimedBy={sourceLabel} />
 
-            {(canWrite || f.exploit_test) && (
-              <RunBlock title="Test exploitability" note="DSARI, runs the application" run={f.exploit_test} canRun={canWrite} button="Test exploitability" where="DSARI page (Exploitability Intelligence)"
-                disabledWhy={f.repository ? "" : "This finding has no repository"} error={testErr[0]} onRun={() => launch("test-exploitability", 0)}
-                intro="Not tested yet. SRIF builds the application from this finding's own commit, runs it in a disposable sandbox with no way out, and has Strix (an AI security tester) attack the running application for this one vulnerability. If the application cannot be started the test is refused with the reason, and AI code review (below) is the alternative. No live system is touched." />
-            )}
             {(canWrite || f.code_review) && (
               <RunBlock title="AI code review" note="SAST, source only" run={f.code_review} canRun={canWrite} button="Run AI code review" where="SAST page"
                 disabledWhy={f.repository ? "" : "This finding has no repository"} error={testErr[1]} onRun={() => launch("code-review", 1)}

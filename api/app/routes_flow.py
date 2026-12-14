@@ -17,6 +17,7 @@ from .db import get_db
 from .models import Application, Assessment, Decision, EvidenceArtifact, Finding, Observation, Remediation, Risk, RiskFinding, User, Verification, now
 from .routes_risk import reassess
 
+PARKED = ("dynamic", "app-test", "exploit")  # kinds that build and run an application
 router = APIRouter()
 OUTCOMES = ("passed", "partially_passed", "failed", "unable_to_verify")
 OPEN_STATES = ("open", "in_progress", "awaiting_verification")
@@ -283,6 +284,8 @@ def launch(app_id: int, b: AssessmentIn, db: Session = Depends(get_db), user: Us
         raise HTTPException(404)
     if b.kind not in scans.KINDS or b.kind == "strix":  # the live pentest is launched per product, below
         raise HTTPException(422, f"kind must be one of {', '.join(k for k in scans.KINDS if k != 'strix')}")
+    if b.kind in PARKED and config.get("dsari.build_tests") != "1":  # ponytail: parked, not removed; the setting brings it back
+        raise HTTPException(409, "Building and attacking an application is parked (see the DSARI page for why). Switch dsari.build_tests to 1 in settings to bring it back.")
     if b.kind == "app-test" and not b.target:  # black box, everything of the application: the entry repository is the one that last built, else the first
         seen = scan_repositories(app.id, db)
         last = {r: db.query(func.max(Assessment.id)).filter(Assessment.kind.in_(("dynamic", "exploit")), Assessment.target == r, Assessment.status == "completed").scalar() or 0 for r in seen}
