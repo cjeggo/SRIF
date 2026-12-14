@@ -154,6 +154,7 @@ export default function FindingCard({ id, onClose, onOpenRisk, typeLabel, source
               <>
                 <h4>Remediation deadline <ClockPill c={f.clock} /></h4>
                 <p className="small">{clockWhy(f.clock)}</p>
+                {f.rem_channel && <p className="small muted">Installed from: {f.rem_channel}.{f.rem_evidence.map((u) => <> <a key={u} href={u} target="_blank" rel="noreferrer">source</a></>)}</p>}
               </>
             )}
 

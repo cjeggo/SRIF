@@ -110,6 +110,9 @@ class Finding(Base):
     fixed_version: Mapped[str] = mapped_column(String(64), default="")
     fix_released: Mapped[date | None] = mapped_column(Date, nullable=True)  # when the vendor released the fix (starts the remediation clock)
     fix_basis: Mapped[str] = mapped_column(String(80), default="")  # where that date came from; "unknown" = looked up, not found; "" = not looked up yet
+    rem_state: Mapped[str] = mapped_column(String(24), default="")  # fix_available | pending_vendor | no_fix; "" = not investigated yet (fixdate.investigate)
+    rem_channel: Mapped[str] = mapped_column(String(40), default="")  # what the consumer installs from: maven, npm, pypi, debian:13, ubuntu, alpine
+    rem_evidence: Mapped[list] = mapped_column(JSON, default=list)  # source URLs the conclusion rests on
     state: Mapped[str] = mapped_column(String(24), default="open")  # open | no_longer_detected
     first_seen: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     last_seen: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)

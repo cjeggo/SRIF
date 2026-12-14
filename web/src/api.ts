@@ -73,7 +73,7 @@ export type Finding = {
   kev: boolean; kev_date_added: string; state: string; also_found_by?: string[]; duplicate?: boolean; tested?: { dsari?: TestBit; review?: TestBit; best?: Rung };
   clock?: Clock;
   in_risks?: { id: number; title: string; status: string; expires_on: string | null; expired: boolean }[];
-  kev_detail: { added?: string; due?: string; ransomware?: string; action?: string; name?: string }; first_seen: string; last_seen: string; observed_at: string;
+  kev_detail: { added?: string; due?: string; ransomware?: string; action?: string; name?: string }; first_seen: string; last_seen: string; observed_at: string; rem_state: string; rem_channel: string; rem_evidence: string[];
 };
 export type FindingDetail = Finding & {
   detail: { description?: string; message?: string; fix?: string; references?: string[]; cwe?: string[]; owasp?: string[]; impact?: string; likelihood?: string; confidence?: string };

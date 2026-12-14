@@ -9,7 +9,7 @@ from datetime import date, timedelta
 from . import config
 
 VENDOR_KINDS = ("dependency", "container")
-STAGES = ("overdue", "due_7", "due_14", "later", "date_unknown", "no_fix", "mitigated")  # the Dashboard buckets, worst first
+STAGES = ("overdue", "due_7", "due_14", "later", "date_unknown", "pending_vendor", "no_fix", "mitigated")  # the Dashboard buckets, worst first
 
 
 def _common(a: str, b: str) -> int:
@@ -44,6 +44,9 @@ def clock(f, severity: str, pci: bool, mitigated: bool, today: date) -> dict:
     """severity = the finding's bucket (critical | high | medium | low | unrated). Returns the state and, where a clock runs, the due date."""
     out = {"state": "none", "tier": None, "days": None, "released": None, "due": None, "days_left": None, "basis": "", "pci": pci}
     if f.state != "open":
+        return out
+    if f.kind in VENDOR_KINDS and f.rem_state == "pending_vendor" and not fix_version(f):
+        out["state"] = "mitigated" if mitigated else "pending_vendor"  # fixed upstream but not in anything we can install: no clock until the vendor releases it
         return out
     tier = severity if severity in ("critical", "high") else None
     out["tier"] = tier

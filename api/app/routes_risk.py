@@ -26,7 +26,7 @@ def finding_out(f: Finding, app_name: str) -> dict:
         "version": f.version, "fixed_version": deadline.fix_version(f), "repository": f.repository, "manifest_paths": f.manifest_paths,
         "commit_sha": f.commit_sha, "kind": f.kind, "location": f.location, "cvss_score": f.cvss_score, "severity_label": f.severity_label, "kev": f.kev,
         "kev_date_added": f.kev_date_added, "kev_detail": f.kev_detail or {}, "state": f.state, "first_seen": f.first_seen, "last_seen": f.last_seen,
-        "observed_at": f.observed_at,
+        "observed_at": f.observed_at, "rem_state": f.rem_state, "rem_channel": f.rem_channel, "rem_evidence": f.rem_evidence or [],
     }
 
 
@@ -549,7 +549,7 @@ def unlink_finding(risk_id: int, finding_id: int, db: Session = Depends(get_db),
 
 def _risk_clock(ck: dict[int, dict], fs: list[Finding]) -> dict | None:
     """The most urgent clock among a risk's findings: overdue first, then the soonest due date, then the least settled state."""
-    order = {"overdue": 0, "due_7": 1, "due_14": 2, "later": 3, "date_unknown": 4, "no_fix": 5, "mitigated": 6}
+    order = {"overdue": 0, "due_7": 1, "due_14": 2, "later": 3, "date_unknown": 4, "pending_vendor": 5, "no_fix": 6, "mitigated": 7}
     live = [(order[c["state"]], c["days_left"] if c["days_left"] is not None else 99999, f.id, c) for f in fs if (c := ck[f.id])["state"] in order]
     if not live:
         return None
