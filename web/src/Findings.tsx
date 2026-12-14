@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import FindingCard from "./FindingCard";
-import { verdictPill, verdictWords } from "./Ladder";
+import { measureWords, verdictPill, verdictWords } from "./Ladder";
 import ProductApp from "./ProductApp";
 import { ClockPill } from "./Clock";
 import { api, Application, Finding, Me, RefreshSummary } from "./api";
@@ -21,7 +21,7 @@ const words = (o: string) => o.replace(/_/g, " ");
 /** The Tested column: the verdict with the most evidence from the ladder, else the code review's own outcome in grey. */
 function testedCell(f: Finding) {
   const b = f.tested?.best;
-  if (b) return <><span className={`pill ${verdictPill(b)}`} title={`${b.name} rung, the result with the most evidence: ${verdictWords(b)}, evidence ${b.strength}. ${b.text} Open the finding for the whole ladder.`}>{b.name}: {verdictWords(b)}</span><br /><span className="muted small">evidence {b.strength}{b.standins ? " · stand-in" : ""}</span></>;
+  if (b) return <><span className={`pill ${verdictPill(b)}`} title={`${b.name} rung, the result with the most evidence: ${verdictWords(b)}, ${measureWords(b)}. ${b.text} Open the finding for the whole ladder.`}>{b.name}: {verdictWords(b)}</span><br /><span className="muted small">{measureWords(b)}{b.standins ? " · stand-in" : ""}</span></>;
   const r = f.tested?.review;
   if (r?.status && ["queued", "running"].includes(r.status)) return <span className="muted small">reviewing…</span>;
   if (r?.outcome) return <span className="muted small" title={`Code review (source only, not a test): ${words(r.outcome)}, ${r.confidence} confidence`}>review: {words(r.outcome)}</span>;
