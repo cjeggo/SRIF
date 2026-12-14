@@ -5,6 +5,9 @@ import { api, Application, Assessment, AssessmentKind, Me } from "./api";
 
 type Profile = { budget_usd: number; max_minutes: number; description: string };
 
+/** Kinds that are not static scans: the pentest lives on the DSARI page, and the sandbox kinds are parked (Decision 40). */
+const NOT_HERE = ["dynamic", "strix", "exploit", "app-test"];
+
 export default function Assessments({ me }: { me: Me }) {
   const [apps, setApps] = useState<Application[]>([]);
   const [profiles, setProfiles] = useState<Record<string, Profile>>({});
@@ -17,7 +20,7 @@ export default function Assessments({ me }: { me: Me }) {
   const [prod, setProd] = useState("");
   const [pg, setPg] = useState(0);
 
-  const load = () => api<Assessment[]>("/assessments").then((r) => setRows(r.filter((a) => !["dynamic", "strix", "exploit", "app-test"].includes(a.kind))));  // dynamic runs live on the DSARI page
+  const load = () => api<Assessment[]>("/assessments").then((r) => setRows(r.filter((a) => !NOT_HERE.includes(a.kind))));
   useEffect(() => { api<Application[]>("/applications").then(setApps); api<Record<string, Profile>>("/assessment-profiles").then(setProfiles); api<Record<string, AssessmentKind>>("/assessment-kinds").then((k) => { setKinds(k); const first = Object.keys(k).find((x) => x !== "dynamic" && x !== "strix"); if (first) setF((p) => ({ ...p, kind: first })); }); load(); }, []);
   useEffect(() => { if (f.app) api<string[]>(`/applications/${f.app}/scan-repositories`).then(setRepos); else setRepos([]); }, [f.app]);
 
@@ -46,12 +49,12 @@ export default function Assessments({ me }: { me: Me }) {
   return (
     <>
       <h2>SAST</h2>
-      <p className="muted small">Static scans of source code and repositories, including code review of a finding (launched from the finding). Jobs are queued by the API and run by a separate worker; scans are real and read-only. Dynamic testing (sandbox runs, exploitability) is on the DSARI page. The AI penetration test is on the DSARI page.</p>
+      <p className="muted small">Static scans of source code and repositories, including code review of a finding (launched from the finding). Jobs are queued by the API and run by a separate worker; scans are real and read-only. The pentest is on the DSARI page.</p>
       {me.can_cve && (
         <form className="card grid" onSubmit={launch}>
           <label className="wide">Scan type
             <select value={f.kind} onChange={(e) => setF({ ...f, kind: e.target.value, target: "" })}>
-              {Object.entries(kinds).filter(([k]) => k !== "dynamic" && k !== "strix").map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}
+              {Object.entries(kinds).filter(([k]) => !NOT_HERE.includes(k)).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}
             </select>
             {kind && <span className="small">{kind.description}{kind.active && " Production targets need CISO/CTO authorisation."}</span>}
           </label>
@@ -121,7 +124,7 @@ export default function Assessments({ me }: { me: Me }) {
 
 type Ev = { id: number; name: string; size: number; sha256: string };
 
-/** Evidence SRIF kept after the sandbox was destroyed (dynamic assessments). Click a file to read it. */
+/** Evidence SRIF kept for a run. Click a file to read it. */
 export function Evidence({ id, status }: { id: number; status: string }) {
   const [list, setList] = useState<Ev[]>([]);
   const [shown, setShown] = useState<{ name: string; content: string } | null>(null);
