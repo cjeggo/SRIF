@@ -416,6 +416,7 @@ def strix_test(db, a: Assessment, f: Finding, entry, ex: compute.Executor, src: 
         run_id = ex.strix_create(f"finding-{f.id}", gateway.strix_env(entry), scan_mode, max_budget, timeout_min, bases,
                                   registries=[llm_host] if llm_host else [],
                                   environment_id=live["env_id"] if live else "", target_url=live["url"] if live else "")["id"]
+        a.config = {**(a.config or {}), "model": entry.name}  # which model Strix used, for the monthly spend report
         log(db, a, f"Strix run {run_id} provisioned (scan mode {scan_mode}, max budget ${max_budget:.2f}, {timeout_min} min limit, may reach {llm_host or 'nothing'} for its model).")
         ex.strix_upload(run_id, archive)
         ex.strix_start(run_id, brief_text)
@@ -524,6 +525,7 @@ def run_ai_sast(db, a: Assessment):
         scan_mode, max_budget, timeout_min = config.get("dsari.strix_scan_mode"), float(config.get("dsari.sast_max_budget_usd")), int(float(config.get("dsari.sast_timeout_minutes")))
         llm_host = gateway.llm_host(entry)
         run_id = ex.strix_create(f"sast-{a.id}", gateway.strix_env(entry), scan_mode, max_budget, timeout_min, bases, registries=[llm_host] if llm_host else [])["id"]
+        a.config = {**(a.config or {}), "model": entry.name}  # which model Strix used, for the monthly spend report
         log(db, a, f"Strix run {run_id} provisioned (scan mode {scan_mode}, max budget ${max_budget:.2f}, {timeout_min} min limit).")
         ex.strix_upload(run_id, archive)
         ex.strix_start(run_id, exploit.SAST_BRIEF)

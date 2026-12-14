@@ -231,7 +231,51 @@ export default function Models() {
           </tbody>
         </table>
       </div>
+      <Spend />
     </>
+  );
+}
+
+type Spent = { month: string; rows: { model: string; type: string; runs: number; tokens: number; cost: number }[]; total: number; previous: string; previous_total: number };
+const usd = (n: number) => `$${n.toFixed(n < 1 ? 4 : 2)}`;
+
+/** Spend by model and type for one calendar month: SRIF's own model calls plus the scans' own cost (Strix reports it). */
+function Spend() {
+  const [month, setMonth] = useState(new Date().toISOString().slice(0, 7));
+  const [s, setS] = useState<Spent | null>(null);
+  useEffect(() => { api<Spent>(`/admin/models/spend?month=${month}`).then(setS); }, [month]);
+  const csv = () => {
+    const lines = ["model,type,calls_or_runs,tokens,cost_usd", ...(s?.rows ?? []).map((r) => `"${r.model}","${r.type}",${r.runs},${r.tokens},${r.cost}`)];
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([lines.join("\n")], { type: "text/csv" }));
+    a.download = `srif-model-spend-${month}.csv`;
+    a.click();
+  };
+  const models = [...new Set(s?.rows.map((r) => r.model))];
+  return (
+    <div className="card">
+      <div className="row"><h3>Spend by model and type</h3>
+        <input type="month" value={month} onChange={(e) => e.target.value && setMonth(e.target.value)} />
+        <button onClick={csv} disabled={!s?.rows.length}>Download CSV</button></div>
+      <p className="muted small">Calendar month. SRIF's own calls are priced from the tokens used and the price set above; scans show Strix's own reported cost (its tokens are not kept). Calls made before a price was set show $0.</p>
+      {s && (
+        <table>
+          <thead><tr><th>Model</th><th>Type</th><th>Calls / runs</th><th>Tokens</th><th>Cost</th></tr></thead>
+          <tbody>
+            {models.map((m) => (
+              <>
+                {s.rows.filter((r) => r.model === m).map((r, i) => (
+                  <tr key={m + r.type}><td>{i === 0 ? <b>{m}</b> : ""}</td><td>{r.type}</td><td>{r.runs}</td><td className="small">{r.tokens ? r.tokens.toLocaleString() : "—"}</td><td>{usd(r.cost)}</td></tr>
+                ))}
+                <tr key={m + "sub"}><td /><td className="muted small">{m} total</td><td /><td /><td><b>{usd(s.rows.filter((r) => r.model === m).reduce((a, r) => a + r.cost, 0))}</b></td></tr>
+              </>
+            ))}
+            {s.rows.length === 0 && <tr><td colSpan={5} className="muted small">Nothing was spent in {s.month}.</td></tr>}
+            <tr><td colSpan={4}><b>Total {s.month}</b> <span className="muted small">({s.previous}: {usd(s.previous_total)})</span></td><td><b>{usd(s.total)}</b></td></tr>
+          </tbody>
+        </table>
+      )}
+    </div>
   );
 }
 

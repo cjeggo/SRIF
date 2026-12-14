@@ -1,15 +1,16 @@
 """Admin > Models: credentials (one key per provider account), the registry of AI models SRIF may call, which one does what, the call log (Decision 33)."""
 import json
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from . import config, gateway
+from . import config, gateway, routes_flow
 from .auth import audit, require
 from .db import get_db
-from .models import ModelCall, ModelCredential, ModelEntry, User, now
+from .models import Assessment, ModelCall, ModelCredential, ModelEntry, User, now
 
 router = APIRouter(prefix="/admin")
 admin = require("admin")
@@ -249,3 +250,47 @@ def move_entry_keys(db: Session):
         db.flush()
         e.credential_id, e.api_key = c.id, ""
     db.commit()
+
+
+# ---- spend by model and type over a calendar month ----
+PURPOSE = {"plan": "Build plan", "analyse": "Repository analysis", "remediation date": "Remediation date reading", "exploit_brief": "Test brief",
+           "exploit_conclude": "Test conclusion", "sast_extract": "Code scan extraction", "test": "Connection test"}
+SCAN = {"code-review": "Code review (scan)", "ai-sast": "Code scan (scan)", "strix": "Pentest (scan)", "app-test": "Application test (scan)", "exploit": "Test exploitability (scan)"}
+
+
+def month_bounds(month: str) -> tuple[datetime, datetime]:
+    y, m = (int(x) for x in month.split("-"))
+    return datetime(y, m, 1, tzinfo=timezone.utc), datetime(y + (m == 12), m % 12 + 1, 1, tzinfo=timezone.utc)
+
+
+def spend_rows(db: Session, month: str) -> list[dict]:
+    lo, hi = month_bounds(month)
+    names = {e.id: e.name for e in db.query(ModelEntry)}
+    out: dict[tuple, dict] = {}
+
+    def add(model, type_, n, tokens, cost):
+        r = out.setdefault((model, type_), {"model": model, "type": type_, "runs": 0, "tokens": 0, "cost": 0.0})
+        r["runs"] += n
+        r["tokens"] += tokens
+        r["cost"] += cost
+    for e, p, n, t, c in db.query(ModelCall.entry_id, ModelCall.purpose, func.count(), func.sum(ModelCall.tokens_in + ModelCall.tokens_out), func.sum(ModelCall.cost_usd)).filter(
+            ModelCall.at >= lo, ModelCall.at < hi).group_by(ModelCall.entry_id, ModelCall.purpose):
+        add(names.get(e, "(removed model)"), PURPOSE.get(p, p), n, int(t or 0), float(c or 0))
+    fallback = names.get(uses().get("dsari_exploit"), "Strix model (not recorded)")  # runs before the model was recorded: the model set for Strix tests
+    runs = db.query(Assessment).filter(Assessment.kind.in_(list(SCAN)), Assessment.created_at >= lo, Assessment.created_at < hi).all()
+    costs = routes_flow.run_costs(db, [a.id for a in runs])
+    for a in runs:
+        add((a.config or {}).get("model") or fallback, SCAN[a.kind], 1, 0, costs[a.id]["scan"])  # Strix's own figure; its tokens are not kept
+    return sorted(({**r, "cost": round(r["cost"], 4)} for r in out.values()), key=lambda r: (r["model"], -r["cost"]))
+
+
+@router.get("/models/spend")
+def spend(month: str = "", db: Session = Depends(get_db), _: User = Depends(admin)):
+    month = month or now().strftime("%Y-%m")
+    try:
+        lo, _hi = month_bounds(month)
+    except ValueError:
+        raise HTTPException(422, "month must look like 2026-12")
+    prev = (lo - timedelta(days=1)).strftime("%Y-%m")
+    rows = spend_rows(db, month)
+    return {"month": month, "rows": rows, "total": round(sum(r["cost"] for r in rows), 4), "previous": prev, "previous_total": round(sum(r["cost"] for r in spend_rows(db, prev)), 4)}
