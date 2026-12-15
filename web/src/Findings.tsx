@@ -107,7 +107,6 @@ function FindingsList({ me, onOpenRisk }: { me: Me; onOpenRisk: (id: number) => 
   return (
     <>
       <div className="row wrap">
-        <h2>Findings</h2>
         <ProductApp apps={apps} product={product} appId={appId} onChange={(p, a) => { setProduct(p); setAppId(a); }} />
         <select value={kind} onChange={(e) => setKind(e.target.value)}>
           <option value="">All types</option>{Object.entries(TYPE).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
@@ -142,8 +141,8 @@ function FindingsList({ me, onOpenRisk }: { me: Me; onOpenRisk: (id: number) => 
       </div>
       {fresh.length > 0 && <Freshness rows={fresh} />}
       {msg && <p className="muted small">{msg}</p>}
-      <details open className="card small">
-        <summary><b>Where do findings come from?</b></summary>
+      <details className="card small">
+        <summary><b>Where do findings come from, and what do the columns mean?</b></summary>
         <table className="kv"><tbody>
           {Object.entries(SOURCE).filter(([k]) => k !== "strix-app").map(([k, v]) => <tr key={k}><td className="nw"><b>{v[0]}</b></td><td>{v[2]}</td></tr>)}
           <tr><td className="nw"><b>Tested column</b></td><td>The strongest evidence on the finding, not the highest step: "SAST" is an AI reading of the source, whole-repository (Intelligent SAST) or aimed at this one finding (Targeted Intelligent SAST): an opinion, never proof of safety. "Sandbox" is a result kept from an earlier test run in a disposable build, and "External DAST" is a pentest of the deployed system. A negative result says what was tried and is never "safe". The finding card shows each step.</td></tr>
