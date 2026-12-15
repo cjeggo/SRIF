@@ -144,7 +144,8 @@ export default function Findings({ me, onOpenRisk }: { me: Me; onOpenRisk: (id: 
       <details open className="card small">
         <summary><b>Where do findings come from?</b></summary>
         <table className="kv"><tbody>
-          {Object.entries(SOURCE).map(([k, v]) => <tr key={k}><td className="nw"><b>{v[0]}</b></td><td>{v[2]}</td></tr>)}
+          {Object.entries(SOURCE).filter(([k]) => k !== "strix-app").map(([k, v]) => <tr key={k}><td className="nw"><b>{v[0]}</b></td><td>{v[2]}</td></tr>)}
+          <tr><td className="nw"><b>Tested column</b></td><td>The strongest evidence on the finding, not the highest step: "Code review" is an AI reading of the source (an opinion, never proof of safety), "Sandbox" is a result kept from an earlier test run in a disposable build, and "External DAST" is a pentest of the deployed system. A negative result says what was tried and is never "safe". The finding card shows each step.</td></tr>
           <tr><td className="nw"><b>Risk column</b></td><td>Where the finding stands in the risk register. Blank means it is not in a risk yet (still to triage). Otherwise it shows the risk's status: open, treating, accepted (until the acceptance expires) or avoided. A finding in several risks shows the count. Accepting a risk never hides its findings; they stay visible here.</td></tr>
           <tr><td className="nw"><b>Due column</b></td><td>The remediation deadline for Critical and High dependency and container findings, counted from the earliest day the fix could be installed (not the day it was found). Pending vendor means the maintainer has fixed it but our vendor or distribution has not released it yet, so no clock runs. Amber means due within 14 days, red means overdue. Mitigated means a validated control stops the clock. The finding card explains each one.</td></tr>
           <tr><td className="nw"><b>"also …" tag</b></td><td>The same CVE in the same repository, or the same file and line, was also reported by another source. It is probably the same issue seen twice. Nothing is merged or hidden.</td></tr>
@@ -197,16 +198,16 @@ const PAGE = 25;
 // Where a finding came from. Dependency findings are SRIF's own matching of the GitLab inventory against advisories.
 const SEVS: [string, string][] = [["critical", "Critical"], ["high", "High"], ["medium", "Medium"], ["low", "Low"], ["unrated", "Unrated"]];
 const PKG = (k: string) => k === "dependency" || k === "container";
-const TYPE: Record<string, string> = { dependency: "Vulnerable dependency", container: "Container image vulnerability", code: "Code issue", secret: "Committed secret", misconfig: "Misconfiguration", exploit: "Proven in sandbox" };
+const TYPE: Record<string, string> = { dependency: "Vulnerable dependency", container: "Container image vulnerability", code: "Code issue", secret: "Committed secret", misconfig: "Misconfiguration", exploit: "Proven exploit" };
 // [name, short line for the table, what it is and where it comes from (shown in the legend)]
 const SOURCE: Record<string, [string, string, string]> = {
   "srif-osv": ["SRIF (OSV + KEV)", "dependency match", "SRIF's own check. It reads the packages and versions declared in each repository's build files (pom.xml, package-lock.json, requirements.txt) and matches them against the OSV advisory database, then flags anything on the CISA known-exploited list. It means: a declared component has a known vulnerability."],
   gitlab: ["GitLab", "vulnerability report", "Imported from GitLab's own vulnerability report, which comes from the scanners in your GitLab pipelines (dependency, container image, code and secret scanning). SRIF brings in only what GitLab still has open. It means: GitLab's scanners found this, and GitLab decides when it is resolved. A GitLab finding with no SRIF twin is normal: GitLab and OSV do not carry the same advisories (OSV has nothing for some old libraries such as c3p0, and is slower on very recent CVEs)."],
   semgrep: ["Semgrep", "pattern scan", "SRIF's on-demand code scan (SAST). It reads a repository's source for insecure patterns. It means: the code contains a risky pattern at this file and line."],
   "strix-sast": ["Code scan", "code scan", "The repository's source was read for vulnerabilities (SAST page). It means: reading the code found this; it is not a confirmed exploit. A later scan that no longer reports it marks it no longer detected."],
-  "strix-app": ["Application test", "sandbox attack", "The whole running application was attacked in a disposable sandbox, black box (DSARI > Full application test), and kept the proof. It means: this worked against the sandbox build; whether the real deployment behaves the same depends on the stand-ins listed on the run."],
+  "strix-app": ["Application test", "sandbox attack", "The whole running application was attacked in a disposable sandbox, black box, and kept the proof. That test is parked; this finding comes from an earlier run. It means: this worked against the sandbox build; whether the real deployment behaves the same depends on the stand-ins listed on the run."],
   trivy: ["Trivy", "secrets / config scan", "SRIF's on-demand scan for committed secrets and Dockerfile or infrastructure misconfiguration (SAST). It means: a credential or an insecure setting is in the repository."],
-  strix: ["Pentest", "pentest", "Penetration test of a running application. Not live yet: it is a stub until it is approved."],
+  "strix-dast": ["External DAST", "pentest", "A penetration test of the deployed system (DSARI > External DAST) exploited this and kept the proof. It means: it worked against the real system, as an outsider would see it. It is linked to the application it belongs to, and you can move or remove the link under DSARI > External DAST."],
 };
 
 const day = (d?: string) => (d ? new Date(d).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }) : "n/a");
