@@ -120,8 +120,8 @@ function FindingsList({ me, onOpenRisk }: { me: Me; onOpenRisk: (id: number) => 
         <select value={riskState} onChange={(e) => setRiskState(e.target.value)} title="Where the finding stands in the risk register">
           <option value="">Any risk status</option><option value="none">Not yet in a risk</option><option value="any">In a risk</option><option value="accepted">Risk accepted</option>
         </select>
-        <select value={tested} onChange={(e) => setTested(e.target.value)} title="Whether this finding has been tested">
-          <option value="">Tested? Any</option><option value="any">Tested</option><option value="review">Targeted SAST only</option><option value="dast">External DAST</option><option value="none">Not tested</option>
+        <select value={tested} onChange={(e) => setTested(e.target.value)} title="What kind of evidence stands behind the finding beyond the scanner that reported it">
+          <option value="">Any evidence</option><option value="any">Has evidence</option><option value="isast">Intelligent SAST</option><option value="targeted">Targeted Intelligent SAST</option><option value="dast">External DAST</option><option value="none">No evidence yet</option>
         </select>
         <select value={due} onChange={(e) => setDue(e.target.value)} title="Remediation deadline: counted from the earliest date the fix could be installed">
           <option value="">Any deadline</option><option value="running">Clock running</option><option value="soon">Due within 14 days or overdue</option><option value="overdue">Overdue</option><option value="pending">Pending vendor</option><option value="undated">Fix available, date unknown</option><option value="nofix">No fix known</option><option value="changed">Fix newly available (14 days)</option>

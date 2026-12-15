@@ -213,16 +213,18 @@ def _find(db: Session, offset: int = 0, limit: int = 2000, hide_duplicates: bool
     runs = _test_summary(db)  # finding id -> latest DSARI test and latest AI code review
     if tested == "dsari":
         rows = [r for r in rows if runs.get(r[0].id, {}).get("dsari", {}).get("outcome")]
-    elif tested == "review":
-        rows = [r for r in rows if runs.get(r[0].id, {}).get("review", {}).get("outcome") and not runs[r[0].id].get("dsari", {}).get("outcome")]
-    elif tested == "dast":  # an External DAST (pentest) result exists
-        rows = [r for r in rows if any(x["kind"] == "pentest" for x in runs.get(r[0].id, {}).get("runs", []))]
+    elif tested in ("isast", "targeted", "dast"):  # the same ladder the Tested column shows, so the filter and the column cannot disagree
+        def has(f: Finding) -> bool:
+            t = runs.get(f.id, {})
+            lad = {r["rung"] for r in ladder.build(f.source, t.get("runs", []))["rungs"]}
+            return {"isast": f.source == "strix-sast", "targeted": "review" in t, "dast": 3 in lad}[tested]
+        rows = [r for r in rows if has(r[0])]
     elif tested == "refused":
         rows = [r for r in rows if runs.get(r[0].id, {}).get("dsari", {}).get("status") == "requires_intervention"]
-    elif tested == "none":
-        rows = [r for r in rows if r[0].id not in runs]
+    elif tested == "none":  # no evidence beyond the scanner's own claim, and no test attempted
+        rows = [r for r in rows if r[0].id not in runs and r[0].source not in ("strix-sast", "strix-app", "strix-dast")]
     elif tested == "any":
-        rows = [r for r in rows if r[0].id in runs]
+        rows = [r for r in rows if r[0].id in runs or r[0].source in ("strix-sast", "strix-app", "strix-dast")]
     idx = _overlaps(db)
     if hide_duplicates:
         rows = [r for r in rows if not _is_duplicate(r[0], _also(idx, r[0]))]
