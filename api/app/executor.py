@@ -21,6 +21,7 @@ import os
 import re
 import secrets
 import select
+import shlex
 import shutil
 import socket
 import socketserver
@@ -137,6 +138,8 @@ class StrixRun:
     target_url: str = ""  # DSARI: http://app:<port>, on that network
     blackbox: bool = False  # Full application test: Strix gets only the URLs in target_urls, no source
     target_urls: list = field(default_factory=list)  # http://<service>:<port> of everything that listens in the sandbox; a live pentest: https://<host>
+    live_addrs: list = field(default_factory=list)  # the target's checked IPv4 addresses: the only place its attack container's firewall rule allows
+    fw_ips: list = field(default_factory=list)  # attack-container addresses that currently have a rule for this run
     live_host: str = ""  # live pentest of an internet-reachable system: the one target host (also on this run's allow-list), no sandbox
     max_conns: int = 0  # live pentest: most tunnels the proxy opens to the target for this run; 0 = no cap
     proxy_secret: str = field(default_factory=lambda: secrets.token_urlsafe(24))
@@ -761,6 +764,7 @@ def reap_all():
     for project in {p for p in out.split() if p.startswith("srif-")}:
         subprocess.run(["docker", "compose", "-p", project, "down", "-v", "--rmi", "local", "--remove-orphans", "-t", "5"], capture_output=True)
     subprocess.run(["docker", "network", "prune", "-f", "--filter", "label=srif.managed=true"], capture_output=True)
+    fw_clear()  # a live pentest's firewall rules never outlive the executor that opened them
     # Strix's own container is not labelled srif.managed=true (it is Strix's own scheme): best effort by image, since that is
     # pinned and ours to pick. Known gap: a run using a different image tag is not caught by this.
     for cid in subprocess.run(["docker", "ps", "-aq", "--filter", f"ancestor={POLICY['strix_image'].split(':')[0]}"], capture_output=True, text=True).stdout.split():
@@ -1083,14 +1087,14 @@ def strix_create(body: dict):
         if not re.fullmatch(r"http://app:\d{1,5}(/\S*)?", target_url):
             raise HTTPException(422, "target_url must be http://app:<port>[/path]: the application's service name on its sandbox network")
     blackbox, urls = bool(body.get("blackbox")), [str(u) for u in (body.get("target_urls") or [])][:12]
-    live_host, max_conns = "", 0
+    live_host, max_conns, live_addrs = "", 0, []
     if body.get("live_target"):  # live pentest: an internet-reachable HTTPS system, no sandbox; the host joins THIS run's allow-list and nothing else does
         if env_id:
             raise HTTPException(422, "a live pentest has no sandbox")
         chk = pentest.reach(str(body["live_target"]))
         if not chk["ok"]:
             raise HTTPException(422, chk["reason"])
-        live_host, blackbox, urls, max_conns = chk["host"], True, [f"https://{chk['host']}"], int(body.get("max_conns") or 20_000)
+        live_host, blackbox, urls, max_conns, live_addrs = chk["host"], True, [f"https://{chk['host']}"], int(body.get("max_conns") or 20_000), chk["addrs"]
         regs = [*regs, live_host]
     if blackbox and not live_host and (not env_id or not urls or not all(re.fullmatch(r"http://[a-z0-9][a-z0-9_.-]*:\d{1,5}", u) for u in urls)):
         raise HTTPException(422, "a black-box run needs environment_id and target_urls like http://<service>:<port>")
@@ -1098,7 +1102,7 @@ def strix_create(body: dict):
         if sum(1 for r in STRIX_RUNS.values() if not r.destroyed and r.state == "running") >= POLICY["strix_max_runs"]:
             raise HTTPException(429, f"executor is at its limit of {POLICY['strix_max_runs']} concurrent Strix run(s)")
         run = StrixRun(id=uuid.uuid4().hex[:12], label=str(body.get("label", ""))[:80], llm_env=llm_env, scan_mode=scan_mode, max_budget=max_budget,
-                       timeout_minutes=timeout_minutes, registries=regs, env_id=env_id, target_url=target_url, blackbox=blackbox, target_urls=urls, live_host=live_host, max_conns=max_conns)
+                       timeout_minutes=timeout_minutes, registries=regs, env_id=env_id, target_url=target_url, blackbox=blackbox, target_urls=urls, live_host=live_host, max_conns=max_conns, live_addrs=live_addrs)
         STRIX_RUNS[run.id] = run
     os.makedirs(run.dir)
     run.say(f"Strix run provisioned ({image}, scan mode {scan_mode}, max budget ${max_budget:.2f}).")
@@ -1130,6 +1134,45 @@ async def strix_upload(run_id: str, request: Request):
     run.has_source = True
     run.say(f"Source received ({size // 1024} KB).")
     return strix_status(run)
+
+
+# ---- live pentest firewall rule (user decision 2026-12-15): Strix's attack container dials its target directly, and the VM firewall drops that ----
+# For a live run, while it runs, its attack container (and only that container) may reach exactly the target's checked addresses on 443. Rules sit at the top of
+# DOCKER-USER, carry the run id in a comment, and are removed when the run ends, is destroyed, or the executor starts (a crash leaves none behind).
+FW_TAG = "srif-pentest-"
+
+
+def _fw_rule(run_id: str, ip: str, addr: str) -> list[str]:
+    return ["DOCKER-USER", "-s", ip, "-d", addr, "-p", "tcp", "--dport", "443", "-m", "comment", "--comment", FW_TAG + run_id, "-j", "ACCEPT"]
+
+
+def fw_open(run: StrixRun, ip: str):
+    for addr in run.live_addrs:
+        r = subprocess.run(["iptables", "-I", "DOCKER-USER", "1", *_fw_rule(run.id, ip, addr)[1:]], capture_output=True, text=True)
+        if r.returncode:
+            run.say(f"could not open the firewall for {ip} -> {addr}:443: {r.stderr.strip()[-200:]}")
+            return
+    run.fw_ips.append(ip)
+    run.say(f"Firewall: attack container {ip} may reach {', '.join(run.live_addrs)} on 443 for this run only.")
+
+
+def fw_clear(tag: str = FW_TAG):
+    """Delete every rule whose comment starts with tag (a run id appended = that run's only)."""
+    out = subprocess.run(["iptables", "-S", "DOCKER-USER"], capture_output=True, text=True).stdout
+    for line in out.splitlines():
+        parts = shlex.split(line)
+        if parts[:1] == ["-A"] and "--comment" in parts and parts[parts.index("--comment") + 1].startswith(tag):
+            subprocess.run(["iptables", "-D", *parts[1:]], capture_output=True)
+
+
+def _fw_watch(run: StrixRun):
+    """While the live run is going, give each attack container that appears its rule. One live run at a time (strix_max_runs), so any such container is this run's."""
+    while run.state == "running" and not run.destroyed:
+        for cid in subprocess.run(["docker", "ps", "-q", "--filter", f"ancestor={POLICY['strix_image']}"], capture_output=True, text=True).stdout.split():
+            ip = subprocess.run(["docker", "inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}", cid], capture_output=True, text=True).stdout.split()
+            if ip and ip[0] not in run.fw_ips:
+                fw_open(run, ip[0])
+        time.sleep(1)
 
 
 STRIX_RUNNER_IMAGE = _env("EXEC_STRIX_RUNNER_IMAGE", "srif-strix:1.8.0")  # built once on this VM from api/Dockerfile.strix; see the VM Runbook
@@ -1198,7 +1241,12 @@ def _run_strix(run: StrixRun):
         instr = os.path.join(run.dir, "instruction.txt")
         with open(instr, "w") as fh:
             fh.write(run.instruction)
-        rc = _run_strix_subprocess(run, instr, run.timeout_minutes * 60)
+        if run.live_host:
+            threading.Thread(target=_fw_watch, args=(run,), daemon=True).start()
+        try:
+            rc = _run_strix_subprocess(run, instr, run.timeout_minutes * 60)
+        finally:
+            fw_clear(FW_TAG + run.id)
         run.exit_code = rc
         found = None
         for name in ("run.json",):
@@ -1254,6 +1302,7 @@ def strix_get_report(run_id: str):
 def strix_delete(run_id: str):
     run = get_strix(run_id)
     run.destroyed = True
+    fw_clear(FW_TAG + run.id)
     shutil.rmtree(run.dir, ignore_errors=True)
     STRIX_RUNS.pop(run.id, None)
     # Strix manages its own container; it cleans up after itself on a normal exit. Best effort for a killed run: remove any
