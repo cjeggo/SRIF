@@ -1,7 +1,6 @@
 """Assessment worker: a separate process that claims queued jobs from the database and runs them.
 
-The runner here is a STUB. It executes nothing and produces no findings, and says so in the log.
-To enable real assessments, replace run_stub with a Strix CLI adapter (and install Strix on this host).
+Runs every kind of job: repository scans, DSARI code reviews and scans, and the live pentest (run_pentest).
 No Redis: a database-polled queue is enough for one worker (design allows a lightweight queue).
 """
 import hashlib
@@ -18,14 +17,12 @@ from urllib.parse import quote, urlparse
 
 import httpx
 
-from . import autosync, config, exploit, gateway, modelprep, scope
+from . import autosync, config, exploit, gateway, modelprep, pentest, scope
 from .db import SessionLocal
 from . import compute, plan as planlib, prepare, scans
 from .models import Application, Assessment, EvidenceArtifact, Finding, ImageSubstitution, Observation, RegistryConnection, now
 
 POLL_SECONDS = 2
-STEP_SECONDS = 2
-STUB_NOTE = "STUB RUNNER: no scan was executed and no findings were produced. Install Strix and replace the runner to run real assessments."
 
 
 def log(db, a: Assessment, line: str):
@@ -39,23 +36,9 @@ def claim(db) -> Assessment | None:
         return None
     a = db.query(Assessment).filter_by(status="queued").order_by(Assessment.id).with_for_update(skip_locked=True).first()
     if a:
-        a.status, a.started_at, a.runner = "running", now(), "stub" if a.kind == "strix" else scans.KINDS.get(a.kind, {}).get("source", a.kind)  # code-review has no scan-kind entry
+        a.status, a.started_at, a.runner = "running", now(), "strix-dast" if a.kind == "strix" else scans.KINDS.get(a.kind, {}).get("source", a.kind)  # code-review has no scan-kind entry
         log(db, a, f"Claimed by worker. Profile {a.profile}, target {a.target} ({a.environment}).")
     return a
-
-
-def run_stub(db, a: Assessment):
-    log(db, a, STUB_NOTE)
-    for step in ("Preparing isolated workspace", "Validating target against the approved allow-list", "Simulating assessment", "Collecting evidence"):
-        time.sleep(STEP_SECONDS)
-        db.refresh(a)
-        if a.cancel_requested:
-            a.status, a.finished_at = "cancelled", now()
-            log(db, a, "Cancelled on request. Workspace cleaned up.")
-            return
-        log(db, a, step)
-    a.status, a.finished_at = "completed", now()
-    log(db, a, "Finished (stub). Nothing was tested.")
 
 
 class Stop(Exception):
@@ -853,6 +836,75 @@ def run_app_test(db, a: Assessment):
         raise Stop(REFUSED.format(why=exploit.explain_refusal(str(s))), "requires_intervention")
 
 
+def run_pentest(db, a: Assessment):
+    """DSARI live pentest (Decision 36): Strix attacks a running, internet-reachable HTTPS system black box. Plumbing slice: the run, its evidence and its scope
+    statement are kept on the assessment; turning the issues into product-level findings is the next slice. Refused up front, with the reason, when the
+    target is behind the VPN or on an internal address."""
+    c = a.config or {}
+    if not c.get("authorised_host_confirmed") or not c.get("authorised_by"):
+        raise Stop("The launch did not record who authorised testing this host, so the run is refused.", "requires_intervention")
+    entry, why = gateway.check_for(db, "dsari_pentest", "findings")
+    if not entry:
+        raise Stop(why, "requires_intervention")
+    try:
+        ex = compute.Executor()
+        stage(db, a, "checking target")
+        chk = ex.reach_check(a.target)
+    except compute.ProviderError as e:
+        raise Stop(str(e), "requires_intervention")
+    if not chk["ok"]:
+        raise Stop(f"Target not reachable over the internet, nothing was run and no model was called: {chk['reason']}", "requires_intervention")
+    log(db, a, f"Target {chk['host']} ({chk['addr']}) answered a TLS handshake from the execution VM's internet side.")
+    scan_mode = {"quick": "quick", "standard": "standard", "targeted": "quick"}.get(a.profile, "quick")
+    max_budget, timeout_min = float(c.get("budget_usd") or 2), int(c.get("max_minutes") or 10)
+    bases, run_id = planlib.image_patterns(config.get("dsari.base_images"))[0], ""
+    try:
+        stage(db, a, "assessing")
+        llm_host = gateway.llm_host(entry)
+        run_id = ex.strix_create(f"pentest-{a.id}", gateway.strix_env(entry), scan_mode, max_budget, timeout_min, bases, registries=[llm_host] if llm_host else [], live_target=a.target)["id"]
+        a.config = {**c, "model": entry.name}
+        log(db, a, f"Strix run {run_id} provisioned, black box, live (scan mode {scan_mode}, max budget ${max_budget:.2f}, {timeout_min} min limit). Reach: {llm_host or 'no model host'} and {chk['host']} only.")
+        brief = pentest.brief(a.target)
+        keep(db, a, "pentest/brief.txt", brief)
+        ex.strix_start(run_id, brief)
+        end = time.time() + timeout_min * 60 + 120
+        while True:
+            time.sleep(5)
+            st = ex.strix_status(run_id)
+            if st["state"] != "running":
+                break
+            db.refresh(a)
+            if a.cancel_requested:
+                raise Stop("Cancelled on request.")
+            if time.time() > end:
+                raise StrixStop("Strix did not stop at its own time limit.", "timed_out")
+        a.log = (a.log + st["log"][-5000:])[-50_000:]
+        rep = ex.strix_report(run_id)
+        keep(db, a, "pentest/strix-run.json", json.dumps(rep["report"], indent=1) if rep["report"] else "{}")
+        for name, txt in (rep.get("files") or {}).items():
+            keep(db, a, "pentest/strix/" + name, txt)
+        egress = (rep.get("egress") or {}).get("requests") or {}
+        keep(db, a, "pentest/egress.json", json.dumps(egress, indent=1))
+        denied = sorted(h for h, n in egress.items() if n.get("denied"))
+        finished = st["state"] == "ok" and bool(rep["report"])
+        if not finished:
+            keep(db, a, "pentest/strix-failure.txt", (st.get("log") or "")[-20_000:])
+        items = exploit.strix_md_items(rep.get("files") or {})
+        a.summary = (f"{len(items)} issue(s) reported" if finished else f"did not finish; {len(items)} issue(s) reported so far") + " (not yet in Findings)"
+        a.config = {**a.config, "scope": scope.pentest_statement(a.target, chk["host"], entry.name, scan_mode, max_budget, timeout_min, finished, len(items), a.environment, denied)}
+        log(db, a, a.summary)
+        a.status, a.finished_at = ("completed" if finished else "failed"), now()
+        db.commit()
+    except compute.ProviderError as e:
+        raise StrixStop(f"The executor refused or lost the Strix run: {e}", "failed")
+    finally:
+        if run_id:
+            try:
+                ex.strix_destroy(run_id)
+            except compute.ProviderError as e:
+                log(db, a, f"WARNING: Strix run {run_id} not confirmed destroyed ({e}).")
+
+
 def main():
     print("srif worker started", flush=True)
     while True:
@@ -871,7 +923,7 @@ def main():
                 a = claim(db)
                 if a:
                     try:
-                        {"strix": run_stub, "dynamic": run_dynamic, "app-test": run_app_test, "code-review": run_code_review, "ai-sast": run_ai_sast, "exploit": run_exploit_live}.get(a.kind, run_repo_scan)(db, a)
+                        {"strix": run_pentest, "dynamic": run_dynamic, "app-test": run_app_test, "code-review": run_code_review, "ai-sast": run_ai_sast, "exploit": run_exploit_live}.get(a.kind, run_repo_scan)(db, a)
                     except Stop as s:
                         db.rollback()
                         a = db.get(Assessment, a.id)

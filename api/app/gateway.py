@@ -23,6 +23,7 @@ DATA_CLASSES = ("source", "findings")
 # What each part of SRIF asks a model to do. SRIF's own steps and Strix's tiers are chosen separately (Admin > Models).
 TASKS = {
     "dsari_exploit": "Strix tests: AI code review and exploitability (brief, Strix, conclusion)",
+    "dsari_pentest": "Strix live pentest of a product's running system (no source is sent)",
     "srif_analyse": "SRIF repository analysis before building",
     "srif_remediation": "SRIF remediation research (reads public advisories; falls back to the analysis model)",
     "srif_standard": "SRIF build plans (Standard profile)",

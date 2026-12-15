@@ -33,6 +33,7 @@ from dataclasses import dataclass, field
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 
+from . import pentest
 from . import plan as planlib
 
 
@@ -135,7 +136,9 @@ class StrixRun:
     env_id: str = ""  # DSARI: the running sandbox this run attacks (Strix's own attack sandbox joins that internal network only)
     target_url: str = ""  # DSARI: http://app:<port>, on that network
     blackbox: bool = False  # Full application test: Strix gets only the URLs in target_urls, no source
-    target_urls: list = field(default_factory=list)  # http://<service>:<port> of everything that listens in the sandbox
+    target_urls: list = field(default_factory=list)  # http://<service>:<port> of everything that listens in the sandbox; a live pentest: https://<host>
+    live_host: str = ""  # live pentest of an internet-reachable system: the one target host (also on this run's allow-list), no sandbox
+    max_conns: int = 0  # live pentest: most tunnels the proxy opens to the target for this run; 0 = no cap
     proxy_secret: str = field(default_factory=lambda: secrets.token_urlsafe(24))
     egress: dict = field(default_factory=dict)
 
@@ -836,6 +839,8 @@ class Proxy(socketserver.BaseRequestHandler):
             _record(env, target.split("/")[2] if "://" in target else target[:100], "HTTPS (CONNECT) only")
             return self.reply("403 Forbidden")
         why, addr = egress_check(env, host, int(port))
+        if not why and getattr(env, "max_conns", 0) and host == env.live_host and env.egress.get(host, {}).get("allowed", 0) >= env.max_conns:
+            why = f"connection cap of {env.max_conns} reached for this run"
         _record(env, host, why)
         if why:
             return self.reply("403 Forbidden")
@@ -1029,6 +1034,12 @@ def delete(env_id: str):
     return {"destroyed": env.id}
 
 
+@app.post("/reach-check", dependencies=[Depends(auth)])
+def reach_check(body: dict):
+    """Is a live pentest target reachable over the internet from this VM? Same public-HTTPS-only rule the proxy applies; says why not."""
+    return pentest.reach(str(body.get("url", "")))
+
+
 # ---- Strix: targeted exploitability test (DSARI Phase 3, v1: source checkout only, no live deployment) ----
 def get_strix(run_id: str) -> StrixRun:
     r = STRIX_RUNS.get(run_id)
@@ -1072,17 +1083,26 @@ def strix_create(body: dict):
         if not re.fullmatch(r"http://app:\d{1,5}(/\S*)?", target_url):
             raise HTTPException(422, "target_url must be http://app:<port>[/path]: the application's service name on its sandbox network")
     blackbox, urls = bool(body.get("blackbox")), [str(u) for u in (body.get("target_urls") or [])][:12]
-    if blackbox and (not env_id or not urls or not all(re.fullmatch(r"http://[a-z0-9][a-z0-9_.-]*:\d{1,5}", u) for u in urls)):
+    live_host, max_conns = "", 0
+    if body.get("live_target"):  # live pentest: an internet-reachable HTTPS system, no sandbox; the host joins THIS run's allow-list and nothing else does
+        if env_id:
+            raise HTTPException(422, "a live pentest has no sandbox")
+        chk = pentest.reach(str(body["live_target"]))
+        if not chk["ok"]:
+            raise HTTPException(422, chk["reason"])
+        live_host, blackbox, urls, max_conns = chk["host"], True, [f"https://{chk['host']}"], int(body.get("max_conns") or 20_000)
+        regs = [*regs, live_host]
+    if blackbox and not live_host and (not env_id or not urls or not all(re.fullmatch(r"http://[a-z0-9][a-z0-9_.-]*:\d{1,5}", u) for u in urls)):
         raise HTTPException(422, "a black-box run needs environment_id and target_urls like http://<service>:<port>")
     with LOCK:
         if sum(1 for r in STRIX_RUNS.values() if not r.destroyed and r.state == "running") >= POLICY["strix_max_runs"]:
             raise HTTPException(429, f"executor is at its limit of {POLICY['strix_max_runs']} concurrent Strix run(s)")
         run = StrixRun(id=uuid.uuid4().hex[:12], label=str(body.get("label", ""))[:80], llm_env=llm_env, scan_mode=scan_mode, max_budget=max_budget,
-                       timeout_minutes=timeout_minutes, registries=regs, env_id=env_id, target_url=target_url, blackbox=blackbox, target_urls=urls)
+                       timeout_minutes=timeout_minutes, registries=regs, env_id=env_id, target_url=target_url, blackbox=blackbox, target_urls=urls, live_host=live_host, max_conns=max_conns)
         STRIX_RUNS[run.id] = run
     os.makedirs(run.dir)
     run.say(f"Strix run provisioned ({image}, scan mode {scan_mode}, max budget ${max_budget:.2f}).")
-    run.say("May reach through the proxy (HTTPS only, its model provider and nothing else): " + (", ".join(regs) or "nothing (no host allowed)") + ".")
+    run.say("May reach through the proxy (HTTPS only, its model provider" + (" and the live target" if live_host else " and nothing else") + "): " + (", ".join(regs) or "nothing (no host allowed)") + ".")
     return strix_status(run)
 
 

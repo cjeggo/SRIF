@@ -70,3 +70,14 @@ def standins_text(standins: list[dict]) -> str:
     if any(s.get("kind") in ("base_image", "runtime") for s in standins):
         lines.append("What that means: findings about the base image, operating system or runtime version are not assessed, and a 'not exploitable' result may not hold on the real runtime, so it is capped at low confidence.")
     return "\n".join(lines)
+
+
+def pentest_statement(target: str, host: str, model: str, scan_mode: str, max_budget: float, minutes: int, finished: bool, reported: int, environment: str, denied: list | None = None) -> str:
+    """Scope of a live pentest, from what the run recorded. A negative is never a statement of safety (ladder rule)."""
+    return "\n".join([
+        f"Tested: {target} (host {host}, {environment}), a LIVE system, over the internet by Strix with {model}, black box: no source, no credentials supplied.",
+        f"Limits: scan mode {scan_mode}, budget ${max_budget:.2f}, {minutes} minutes; " + ("it finished inside them." if finished else "it did NOT finish (stopped by a limit or an error), so coverage is partial."),
+        f"Network: the run could reach only its model provider and {host}, through the execution VM's proxy" + (f"; refused attempts to reach: {', '.join(denied)}." if denied else "; nothing else was attempted."),
+        f"Result: {reported} issue{'s' if reported != 1 else ''} reported with proof.",
+        "Reading it: a reported issue is evidence from the real system. Nothing reported means THIS attacker, THIS budget and THIS access found nothing; it does not mean the system is safe. Not assessed: anything behind login the run could not get past, internal-only systems, WAF or rate-limit effects over time.",
+    ])
