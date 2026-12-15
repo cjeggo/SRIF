@@ -373,6 +373,17 @@ class StrixStop(Stop):
     """Strix itself failed (not the build): never retried as a plan failure, never reported as 'the application would not start'."""
 
 
+def rerate(db, finding_id: int):
+    """A finished test can change the rating of every risk holding the finding (rung-aware risk): re-rate them, history row only if it moved."""
+    from types import SimpleNamespace
+    from . import routes_risk
+    from .models import Risk, RiskFinding
+    who = SimpleNamespace(username="srif-worker")
+    for r in db.query(Risk).join(RiskFinding, RiskFinding.risk_id == Risk.id).filter(RiskFinding.finding_id == finding_id):
+        routes_risk.reassess(db, r, who, only_if_changed=True)
+    db.commit()
+
+
 def strix_test(db, a: Assessment, f: Finding, entry, ex: compute.Executor, src: str, sha: str, archive: str, live: dict | None = None):
     """Brief -> Strix -> conclusion for one finding, all on the one model entry set for task 'dsari_exploit'. live={"env_id", "url"}: the running
     sandbox Strix attacks (DSARI Test exploitability); None: a source checkout only (AI code review). Evidence of a live run is kept under exploit/."""
@@ -442,6 +453,7 @@ def strix_test(db, a: Assessment, f: Finding, entry, ex: compute.Executor, src: 
         if not live:  # a live test is finished by run_dynamic, after the sandbox is destroyed and its own evidence kept
             a.status, a.finished_at = "completed", now()
         db.commit()
+        rerate(db, f.id)
     finally:
         if run_id:
             try:

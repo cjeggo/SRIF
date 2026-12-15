@@ -40,8 +40,22 @@ def strength(rung: int, v: str, confidence: str, standins: int, proof: bool = Fa
 def result(rung: int, run_id: int | None, source: str, outcome: str, confidence: str, standins: int = 0, proof: bool = False, text: str = "") -> dict:
     v = verdict(outcome)
     s = strength(rung, v, confidence, standins, proof)
-    return {"rung": rung, "name": NAMES[rung], "run": run_id, "source": source, "verdict": v, "confidence": confidence, "standins": standins, "strength": s,
+    return {"rung": rung, "name": NAMES[rung], "run": run_id, "source": source, "outcome": outcome, "verdict": v, "confidence": confidence, "standins": standins, "strength": s,
             "text": text or WORDING.get((rung, v, s)) or WORDING.get((rung, v)) or ""}
+
+
+def risk_state(headline: dict | None) -> str | None:
+    """What the risk methodology may use from a finding's headline (design: SRIF - DSARI Results in Findings and Risk, made rung-aware). Deliberately narrow:
+    exploitable = a positive with stored proof or a sandbox/live confirmation (strong); safe = a prevented attack shown in an equivalent build with no stand-ins, or
+    a strong negative from the live rung. A read (rung 1) opinion and a weak negative never move a rating; an unfinished or inconclusive run has no headline."""
+    if not headline:
+        return None
+    if headline["verdict"] == "confirmed" and headline["strength"] == "strong":
+        return "exploitable"
+    if headline["verdict"] == "not_confirmed" and ((headline["rung"] == 3 and headline["strength"] == "strong") or
+                                                  (headline["rung"] == 2 and headline["outcome"] == "demonstrated_prevented" and headline["strength"] in ("moderate", "strong"))):
+        return "safe"
+    return None
 
 
 def build(source: str, runs: list[dict]) -> dict:
@@ -74,6 +88,11 @@ def demo():
     assert not L["sufficient"] and L["headline"]["strength"] == "weak"  # stand-ins: offer the next rung
     assert build("strix-app", [])["headline"]["strength"] == "strong"
     assert build("osv", [{"id": 4, "kind": "exploit", "outcome": "insufficient_evidence", "confidence": "low"}])["headline"] is None
+    pv = build("osv", [{"id": 5, "kind": "exploit", "outcome": "demonstrated_prevented", "confidence": "high", "standins": 0}])["headline"]
+    assert risk_state(pv) == "safe" and risk_state(build("strix-app", [])["headline"]) == "exploitable"
+    assert risk_state(build("osv", [{"id": 6, "kind": "exploit", "outcome": "not_currently_exploitable", "confidence": "high", "standins": 0}])["headline"]) is None  # Strix found nothing: not proof
+    assert risk_state(build("osv", [{"id": 7, "kind": "code-review", "outcome": "demonstrated_prevented", "confidence": "high"}])["headline"]) is None  # a read never lowers a rating
+    assert risk_state(build("strix-sast", [])["headline"]) is None  # an AI reading's positive is an opinion
     return "ok"
 
 

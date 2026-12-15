@@ -38,3 +38,18 @@ def test_confidence_and_state():
 if __name__ == "__main__":
     test_cvss_is_input_not_rating(); test_asserted_control_not_credited_validated_is(); test_confidence_and_state()
     print("ok")
+
+
+def test_exploit_evidence_moves_rating_only_through_the_narrow_rules():
+    from datetime import date, datetime
+    from app import risk as meth
+    app = {"criticality": "medium", "exposure": "internal", "data_sensitivity": "medium"}
+    def f(sid, proof, cvss=7.5):
+        return {"proof": proof, "kind": "dependency", "source_id": sid, "component": "c", "cvss_score": cvss, "severity_label": "", "kev": False, "state": "open", "observed_at": datetime.now()}
+    base = meth.assess(app, [f("A", None)], [], date.today())
+    up = meth.assess(app, [f("A", "exploitable")], [], date.today())
+    assert meth.LEVELS.index(up["inherent"]) == meth.LEVELS.index(base["inherent"]) + 1
+    safe = meth.assess(app, [f("A", "safe")], [], date.today())
+    assert meth.LEVELS.index(safe["residual"]) == meth.LEVELS.index(base["residual"]) - 1 and safe["inherent"] == base["inherent"]
+    other = meth.assess(app, [f("A", None), f("B", "safe", cvss=3.0)], [], date.today())  # safe, but not the worst finding: nothing changes
+    assert other["residual"] == base["residual"]

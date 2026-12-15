@@ -1,7 +1,9 @@
 """SRIF risk methodology v1 - deterministic and fully explained. CVSS is an input, not the rating (FR-RISK-06).
 
 inherent = technical level (+1 known exploited) (+1 internet exposed) (+/-1 business context), clamped Low..Critical
-residual = inherent minus 1 if at least one control is *validated* and applies to the risk's finding types (asserted controls never count, FR-CTRL-03)
+inherent also +1 if an open finding was shown exploitable by a sandbox or live test (ladder.risk_state)
+residual = inherent minus 1 if at least one control is *validated* and applies to the risk's finding types (asserted controls never count, FR-CTRL-03),
+           minus 1 more if the worst finding itself was tested and the attack did not succeed in an equivalent build or live (never from a code read)
 confidence = starts at 3, loses a point per missing/stale input; Low confidence routes the risk to review (FR-RISK-10)
 """
 from datetime import date
@@ -55,6 +57,10 @@ def assess(app: dict, findings: list[dict], controls: list[dict], today: date) -
     if kev:
         total += 1
         steps.append({"step": "Threat context", "effect": +1, "detail": f"Known exploited (CISA KEV): {', '.join(sorted(set(kev)))}"})
+    proven = [f["source_id"] for f in open_f if f.get("proof") == "exploitable"]
+    if proven:
+        total += 1
+        steps.append({"step": "Exploit evidence", "effect": +1, "detail": f"Exploitation shown (sandbox or live test): {', '.join(sorted(set(proven)))}"})
     if app["exposure"] == "internet":
         total += 1
         steps.append({"step": "Exposure", "effect": +1, "detail": "Application is internet facing"})
@@ -77,6 +83,10 @@ def assess(app: dict, findings: list[dict], controls: list[dict], today: date) -
                   "detail": ("Credited: " + ", ".join(credited) if credited
                              else "No validated controls credited")
                   + (". Not credited: " + "; ".join(ignored) if ignored else "")})
+    if worst.get("proof") == "safe":  # only the finding that set the base severity can lower the residual; a safe one elsewhere changes nothing
+        steps.append({"step": "Exploit evidence", "effect": -1 if residual > 1 else 0, "detail": f"The worst finding ({worst['source_id']}) was tested and the attack did not succeed (equivalent build or live system). "
+                                                                                               "Not a statement of safety; the finding stays open."})
+        residual = max(residual - 1, 1)
 
     conf, notes = 3, []
     if app["exposure"] == "unknown":

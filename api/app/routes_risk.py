@@ -43,8 +43,8 @@ def clocks(db: Session, fs: list[Finding]) -> dict[int, dict]:
                                  f.id in linked and any(k in ("", f.kind) for k in covers.get(f.application_id, [])), today) for f in fs}
 
 
-def _fdict(f: Finding) -> dict:
-    return {"kind": f.kind, "source_id": f.source_id, "component": f.component, "cvss_score": f.cvss_score, "severity_label": f.severity_label,
+def _fdict(f: Finding, proof: str | None = None) -> dict:
+    return {"proof": proof, "kind": f.kind, "source_id": f.source_id, "component": f.component, "cvss_score": f.cvss_score, "severity_label": f.severity_label,
             "kev": f.kev, "state": f.state, "observed_at": f.observed_at}
 
 
@@ -63,7 +63,7 @@ def reassess(db: Session, risk: Risk, user: User, only_if_changed: bool = False)
     fs = db.query(Finding).join(RiskFinding, RiskFinding.finding_id == Finding.id).filter(RiskFinding.risk_id == risk.id).all()
     cs = db.query(Control).filter_by(application_id=app.id).all()
     res = meth.assess({"criticality": app.criticality, "exposure": app.exposure, "data_sensitivity": app.data_sensitivity},
-                      [_fdict(f) for f in fs], [_cdict(c) for c in cs], date.today())
+                      [_fdict(f, _proof(db, f)) for f in fs], [_cdict(c) for c in cs], date.today())
     if only_if_changed and (risk.inherent, risk.residual, risk.confidence) == (res["inherent"], res["residual"], res["confidence"]):
         return risk  # no history row when a control change did not move the rating
     risk.inherent, risk.residual, risk.confidence = res["inherent"], res["residual"], res["confidence"]
@@ -128,12 +128,17 @@ def _is_duplicate(f: Finding, also: list[str]) -> bool:
 LIGHT = (defer(Finding.detail), defer(Finding.kev_detail), defer(Finding.vuln_ids), defer(Finding.manifest_paths))  # the big JSON columns, not needed to filter and sort
 
 
-def _test_summary(db: Session) -> dict[int, dict]:
+def _proof(db: Session, f: Finding) -> str | None:
+    """What this finding's tests entitle the risk methodology to use (ladder.risk_state): exploitable, safe or nothing."""
+    return ladder.risk_state(ladder.build(f.source, _test_summary(db, [f.id]).get(f.id, {}).get("runs", []))["headline"])
+
+
+def _test_summary(db: Session, ids: list[int] | None = None) -> dict[int, dict]:
     """finding id -> {"dsari": latest Test exploitability run, "review": latest AI code review}, each {id, status, outcome, confidence}. Never mixed: only DSARI
     (a running application) may speak for exploitability; a code review is shown beside it, never in its place."""
     out: dict[int, dict] = {}
     q = db.query(Assessment.id, Assessment.finding_id, Assessment.kind, Assessment.status, Assessment.config).filter(
-        Assessment.finding_id.isnot(None), Assessment.kind.in_(("exploit", "code-review"))).order_by(Assessment.id)
+        Assessment.finding_id.isnot(None) if ids is None else Assessment.finding_id.in_(ids), Assessment.kind.in_(("exploit", "code-review"))).order_by(Assessment.id)
     for aid, fid, kind, status, cfg in q:
         c = (cfg or {}).get("conclusion") or {}
         t = out.setdefault(fid, {})
