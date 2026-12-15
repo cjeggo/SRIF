@@ -1257,9 +1257,9 @@ def strix_delete(run_id: str):
     shutil.rmtree(run.dir, ignore_errors=True)
     STRIX_RUNS.pop(run.id, None)
     # Strix manages its own container; it cleans up after itself on a normal exit. Best effort for a killed run: remove any
-    # container still using Strix's own pinned image. Known gap: this cannot find a run that used a different image tag.
-    repo = POLICY["strix_image"].split(":")[0]
-    out = subprocess.run(["docker", "ps", "-aq", "--filter", f"ancestor={repo}"], capture_output=True, text=True).stdout
+    # container still using Strix's own pinned image. The filter needs the full reference with its tag: the bare repository name matches nothing
+    # (found 2026-12-15: a killed run's sandbox kept running after the run was deleted). Known gap: a run that used a different image tag.
+    out = subprocess.run(["docker", "ps", "-aq", "--filter", f"ancestor={POLICY['strix_image']}"], capture_output=True, text=True).stdout
     for cid in out.split():
         subprocess.run(["docker", "rm", "-f", cid], capture_output=True)
     return {"destroyed": run.id}
