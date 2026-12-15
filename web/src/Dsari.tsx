@@ -60,7 +60,7 @@ function Remediation() {
 }
 
 /** Penetration test of a product's running system (Decision 36). It belongs to a product, not an application: a live URL is part of a wider product.
- *  The runner is still a stub; the form and the production gate are real. */
+ *  External DAST: Strix attacks the deployed system black box; results are reconciled with findings and unmatched issues become product findings. */
 function Pentest({ me }: { me: Me }) {
   const [apps, setApps] = useState<Application[]>([]);
   const [profiles, setProfiles] = useState<Record<string, { budget_usd: number; max_minutes: number }>>({});
@@ -86,7 +86,7 @@ function Pentest({ me }: { me: Me }) {
   const cancel = async (id: number) => { try { await api(`/assessments/${id}/cancel`, "POST"); load(); } catch (x) { setErr((x as Error).message); } };
   return (
     <>
-      <p className="small">A penetration test of a product's running system. Results belong to the <b>product</b>, not to one application. The runner is still a <b>stub</b>: launch, monitor and cancel work but nothing is tested.
+      <p className="small">A penetration test of a product's running system. Results belong to the <b>product</b> first: what the test says about an existing finding goes on that finding (Tested column), and anything new is listed below and linked to the application it belongs to. The target must be reachable from the internet over HTTPS: a system behind the VPN or on an internal address is refused before anything runs.
         A target that is not a non-production environment listed on one of the product's applications is treated as production: it needs CISO/CTO authorisation and a justification.</p>
       {me.can_cve && (
         <form className="card grid" onSubmit={launch}>
@@ -118,7 +118,7 @@ function Pentest({ me }: { me: Me }) {
           {rows.slice(pg * PAGE_SIZE, (pg + 1) * PAGE_SIZE).map((a) => (
             <tr key={a.id} className="click" onClick={() => api<Assessment>(`/assessments/${a.id}`).then(setOpen)}>
               <td title={`run id ${a.id}`}>{a.n ?? a.id}</td><td><b>{a.product}</b><br /><span className="muted small">{a.environment}: {a.target}</span></td><td>{a.profile}</td>
-              <td><span className={`pill st-${a.status}`}>{a.status.replace("_", " ")}</span>{a.runner === "stub" && <span className="pill stale"> stub</span>}</td>
+              <td><span className={`pill st-${a.status}`}>{a.status.replace("_", " ")}</span></td>
               <td>{a.initiator}</td><td className="small">{new Date(a.created_at).toLocaleString()}</td>
               <td>{me.can_cve && ACTIVE.includes(a.status) && <button onClick={(e) => { e.stopPropagation(); cancel(a.id); }}>Cancel</button>}</td>
             </tr>
@@ -132,9 +132,66 @@ function Pentest({ me }: { me: Me }) {
           <div className="row"><h3>Pentest #{open.n ?? open.id} <span className="muted small">run id {open.id}</span></h3><button onClick={() => setOpen(null)}>Close</button></div>
           {open.justification && <p className="small">Justification: {open.justification}</p>}
           <pre className="log">{open.log || "No output yet."}</pre>
+          {open.summary && <p className="small"><b>Result:</b> {open.summary}</p>}
+          <RunFindings id={open.id} />
           <details><summary className="small muted">Authorised configuration (immutable snapshot)</summary><pre className="log">{JSON.stringify(open.config, null, 2)}</pre></details>
         </div>
       )}
+      <ProductFindings apps={apps} me={me} refresh={rows.length} />
     </>
+  );
+}
+
+type RunFinding = { finding_id: number; title: string; component: string; verdict: string; confidence: string; quote: string; reasoning: string; model: string };
+const VERDICT: Record<string, string> = { found: "Exploited", possible: "Possibly exploitable", not_found: "Tried, not exploited", not_tested: "Not tested" };
+
+/** What this run said about each existing finding it was asked to try (the claims). */
+function RunFindings({ id }: { id: number }) {
+  const [rows, setRows] = useState<RunFinding[]>([]);
+  useEffect(() => { api<RunFinding[]>(`/assessments/${id}/findings`).then(setRows).catch(() => setRows([])); }, [id]);
+  if (rows.length === 0) return null;
+  return (
+    <>
+      <h4>Existing findings this test tried</h4>
+      <table><thead><tr><th>Finding</th><th>Result</th><th>Evidence</th></tr></thead><tbody>
+        {rows.map((r) => (
+          <tr key={r.finding_id}><td>{r.title}<br /><span className="muted small">{r.component}</span></td>
+            <td><span className={`pill ${r.verdict === "found" ? "st-failed" : r.verdict === "not_found" ? "st-completed" : "stale"}`}>{VERDICT[r.verdict] ?? r.verdict}</span><br /><span className="muted small">{r.confidence}</span></td>
+            <td className="small brk">{r.quote || <span className="muted">{r.reasoning}</span>}</td></tr>
+        ))}
+      </tbody></table>
+    </>
+  );
+}
+
+type ProductFinding = { id: number; product: string; title: string; endpoint: string; severity: string; state: string; application_id: number | null; application: string; linked_by: string; link_reason: string; assessment_id: number | null; first_seen: string };
+
+/** What a test proved that matched no existing finding. SRIF links it to the application it belongs to when the evidence says so; anyone can move or remove the link. */
+function ProductFindings({ apps, me, refresh }: { apps: Application[]; me: Me; refresh: number }) {
+  const [rows, setRows] = useState<ProductFinding[]>([]);
+  const [err, setErr] = useState("");
+  const load = () => api<ProductFinding[]>("/product-findings").then(setRows).catch(() => setRows([]));
+  useEffect(() => { load(); }, [refresh]);
+  const act = async (url: string, body?: object) => { setErr(""); try { await api(url, "POST", body); load(); } catch (x) { setErr((x as Error).message); } };
+  const unlinked = rows.filter((r) => !r.application_id && r.state === "open").length;
+  if (rows.length === 0) return null;
+  return (
+    <div className="card">
+      <h3>New issues found by External DAST <span className="muted small">{unlinked} not linked to an application</span></h3>
+      {err && <p className="error">{err}</p>}
+      <table><thead><tr><th>Issue</th><th>Severity</th><th>Application</th><th>First seen</th></tr></thead><tbody>
+        {rows.map((r) => (
+          <tr key={r.id}><td>{r.title}<br /><span className="muted small brk">{r.product}: {r.endpoint}</span></td><td>{r.severity || "-"}</td>
+            <td>{me.can_cve ? (
+              <>
+                <select value={r.application_id ?? ""} onChange={(e) => e.target.value ? act(`/product-findings/${r.id}/link`, { application_id: Number(e.target.value) }) : act(`/product-findings/${r.id}/unlink`)}>
+                  <option value="">Not linked</option>{apps.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+                </select>
+                {r.application_id && <><br /><span className="muted small" title={r.link_reason}>{r.linked_by === "srif" ? "linked by SRIF" : `linked by ${r.linked_by}`}</span></>}
+              </>) : (r.application || "Not linked")}</td>
+            <td className="small">{new Date(r.first_seen).toLocaleDateString()}</td></tr>
+        ))}
+      </tbody></table>
+    </div>
   );
 }

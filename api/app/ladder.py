@@ -1,6 +1,6 @@
 """Evidence ladder (vault note "SRIF - DSARI Evidence Ladder Design"): per finding, what each rung has said and which result carries the most evidence.
 
-Rungs: 0 claimed (a scanner), 1 read (AI code review / AI code scan), 2 sandbox (Test exploitability / Full application test), 3 live (not built).
+Rungs: 0 claimed (a scanner), 1 read (AI code review / AI code scan), 2 sandbox (Test exploitability / Full application test), 3 External DAST (a pentest of the deployed system).
 The headline is the verdict with the MOST EVIDENCE, not the highest rung; a finding is never removed. Strength is derived, never typed:
 strong > moderate > weak > none. Pure functions, no database: routes_risk gathers the runs.
 """
@@ -66,8 +66,10 @@ def build(source: str, runs: list[dict]) -> dict:
         got[1] = result(1, None, source, "likely_exploitable", "medium", text="Strix reported this from reading the source.")
     if source == "strix-app":  # Strix attacked the running sandbox and kept the proof
         got[2] = result(2, None, source, "confirmed_exploitable", "high", proof=True, text="Strix exploited it in the sandbox and kept the proof (see Detail).")
+    if source == "strix-dast":  # an External DAST run exploited it on the real system and kept the proof
+        got[3] = result(3, None, source, "confirmed_exploitable", "high", proof=True, text="External DAST exploited it on the deployed system and kept the proof (see Detail).")
     for r in runs:  # a later run replaces an earlier one on the same rung
-        rung = 1 if r["kind"] == "code-review" else 2
+        rung = 1 if r["kind"] == "code-review" else 3 if r["kind"] == "pentest" else 2
         got[rung] = result(rung, r["id"], r["kind"], r["outcome"], r["confidence"], r.get("standins", 0))
     rungs = [got[k] for k in sorted(got)]
     head = max(rungs, key=lambda r: (RANK[r["strength"]], r["rung"]), default=None)

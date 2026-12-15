@@ -1,0 +1,108 @@
+import json
+
+from app import extdast as x
+from app.ladder import build, risk_state
+
+F = [dict(id=1, kind="code", title="SQL injection in search", component="Search.java", location="Search.java:42", source_id="STRIX-CWE-89-a", cvss_score=None, kev=False),
+     dict(id=2, kind="dependency", title="", component="jackson", location="", source_id="CVE-2020-1", cvss_score=9.8, kev=True),
+     dict(id=3, kind="dependency", title="", component="lib", location="", source_id="CVE-2020-2", cvss_score=3.0, kev=False)]
+ITEMS = [{"title": "Reflected XSS", "detail": {"endpoint": "/search?q=", "proof_of_concept": "GET /search?q=<script>alert(1)</script> returned 200 with the script unescaped"}}]
+APPS = [dict(id=7, name="Shop Frontend", ids=["shop.example.com", "product-b/shop-frontend"]), dict(id=8, name="Admin", ids=["admin.example.com"])]
+
+
+def test_claims_pick_reachable_worst_first_and_text_demands_statements():
+    c = x.pick_claims(F)
+    assert [k["finding_id"] for k in c] == [2, 1] and c[0]["n"] == 1  # KEV first; a low dependency is not asked
+    assert "CLAIM <n>: EXPLOITED | ATTEMPTED-NOT-EXPLOITED" in x.claims_text(c) and x.claims_text([]) == ""
+
+
+def test_claim_lines_come_from_the_report_not_the_model():
+    said = x.parse_claim_lines(["blah\nCLAIM 1: ATTEMPTED-NOT-EXPLOITED - sent 40 payloads to /search, all escaped\n**CLAIM 2: NOT-ATTEMPTED** - no route"])
+    assert said[1]["state"] == "attempted" and "40 payloads" in said[1]["said"] and said[2]["state"] == "not_attempted"
+
+
+def rec(**kw):
+    return {"claims": [{"n": 1, "verdict": "not_found", "item": None, "confidence": "high", "quote": ""}, {"n": 2, "verdict": "found", "item": 0, "confidence": "high", "quote": "script unescaped"}],
+            "items": [{"index": 0, "claim": 2, "app": "Shop Frontend", "app_confidence": "high", "tie": "shop.example.com"}], **kw}
+
+
+def test_negative_needs_the_runs_own_attempt_and_positive_needs_a_real_quote():
+    claims = x.pick_claims(F)  # claim 1 = finding 2 (KEV), claim 2 = finding 1
+    said = {1: {"state": "attempted", "said": "sent the known exploit payload for CVE-2020-1 to 12 endpoints and got 400 each time"}}
+    v = x.verdicts(claims, said, ITEMS, rec())
+    assert v[2]["verdict"] == "not_found" and v[2]["confidence"] == "high"
+    assert v[1]["verdict"] == "found" and v[1]["outcome"] == "confirmed_exploitable"
+    v = x.verdicts(claims, {}, ITEMS, rec())  # the run never said it tried: the model's "not found" is not evidence
+    assert v[2]["verdict"] == "not_tested"
+    bad = rec(); bad["claims"][1]["quote"] = "something the evidence never says"
+    assert x.verdicts(claims, said, ITEMS, bad)[1]["verdict"] == "possible"  # no real quote: only possible
+
+
+def test_verdicts_feed_ladder_rung_3_and_risk():
+    claims = x.pick_claims(F)
+    v = x.verdicts(claims, {}, ITEMS, rec())[1]
+    L = build("strix-sast", [{"id": 9, "kind": "pentest", "outcome": v["outcome"], "confidence": v["confidence"]}])
+    assert L["headline"]["rung"] == 3 and L["headline"]["name"] == "External DAST" and risk_state(L["headline"]) == "exploitable"
+    neg = build("osv", [{"id": 10, "kind": "pentest", "outcome": "not_currently_exploitable", "confidence": "high"}])
+    assert risk_state(neg["headline"]) == "safe"
+    weak = build("osv", [{"id": 11, "kind": "pentest", "outcome": "not_currently_exploitable", "confidence": "medium"}])
+    assert risk_state(weak["headline"]) is None  # a thin attempt never lowers a rating
+
+
+def test_unmatched_items_and_links():
+    claims = x.pick_claims(F)
+    r, v = rec(), x.verdicts(claims, {}, ITEMS, rec())
+    assert x.unmatched(ITEMS, claims, r, v) == []  # the one issue is the proof of claim 2
+    r2 = rec(); r2["claims"][1]["verdict"] = "not_tested"
+    v2 = x.verdicts(claims, {}, ITEMS, r2)
+    assert x.unmatched(ITEMS, claims, r2, v2) == [0]
+    it = [{"title": "Reflected XSS", "detail": {"endpoint": "https://shop.example.com/search", "proof_of_concept": "x"}}]
+    assert x.link_for(0, it, APPS, r)["application_id"] == 7
+    assert x.link_for(0, [{"title": "t", "detail": {"endpoint": "/search"}}], APPS, r) is None  # the tie is not in the issue
+    low = rec(); low["items"][0]["app_confidence"] = "medium"
+    assert x.link_for(0, it, APPS, low) is None
+    wrong = rec(); wrong["items"][0]["tie"] = "admin.example.com"
+    assert x.link_for(0, it, APPS, wrong) is None  # a tie must be in the issue text
+
+
+def test_reconcile_reply_parsing_and_key():
+    assert x.parse_reconcile("sure: " + json.dumps(rec()))["claims"][0]["n"] == 1 and x.parse_reconcile("not json") is None
+    assert x.item_key("Reflected XSS", "/search") == x.item_key("reflected  xss", "/Search")
+
+
+def test_store_link_unlink_roundtrip(monkeypatch):
+    """The database side on sqlite: verdicts written, an unmatched issue becomes a product finding and is linked, a person can move or remove the link, and a person's choice survives a re-run."""
+    from types import SimpleNamespace as NS
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from app import pentest_store as ps
+    from app.db import Base
+    from app.models import Application, Assessment, AssessmentFinding, Finding, ProductFinding
+    eng = create_engine("sqlite://")
+    Base.metadata.create_all(eng)
+    monkeypatch.setattr(ps, "rerate", lambda db, ids: None)
+    with sessionmaker(eng)() as db:
+        a1, a2 = Application(name="Shop Frontend"), Application(name="Admin")
+        db.add_all([a1, a2])
+        db.flush()
+        for i in (1, 2):
+            db.add(Finding(id=i, application_id=a1.id, source="osv", kind="dependency", source_id=f"CVE-{i}", ecosystem="Maven", component="c", version="1", repository="r"))
+        asm = Assessment(target="https://shop.example.com", profile="quick", kind="strix", product="shop")
+        db.add(asm)
+        db.flush()
+        claims = [{"n": 1, "finding_id": 1, "title": "t", "component": "c", "location": "", "ref": "CVE-1"}]
+        apps = [dict(id=a1.id, name="Shop Frontend", ids=["shop.example.com"]), dict(id=a2.id, name="Admin", ids=["admin.example.com"])]
+        items = [{"title": "Reflected XSS", "severity_label": "HIGH", "detail": {"endpoint": "https://shop.example.com/search", "proof_of_concept": "script unescaped here"}}]
+        rec = {"claims": [{"n": 1, "verdict": "not_found", "item": None, "confidence": "high", "quote": ""}],
+               "items": [{"index": 0, "claim": None, "app": "Shop Frontend", "app_confidence": "high", "tie": "shop.example.com"}]}
+        r = ps.store(db, asm, "shop", claims, {1: {"state": "attempted", "said": "sent 30 payloads to 8 endpoints, all rejected"}}, items, rec, apps, "Kimi")
+        assert r["not_found"] == 1 and r["new_product_findings"] == 1 and r["linked"] == 1
+        assert db.query(AssessmentFinding).one().outcome == "not_currently_exploitable"
+        pf = db.query(ProductFinding).one()
+        assert pf.application_id == a1.id and pf.linked_by == "srif" and db.get(Finding, pf.finding_id).source == "strix-dast"
+        ps.link(db, pf, a2.id, "alice", "moved by a person")  # re-link to something else: the old finding goes, a new one exists
+        assert db.query(Finding).filter_by(source="strix-dast").count() == 1 and pf.application_id == a2.id and pf.linked_by == "alice"
+        ps.store(db, asm, "shop", claims, {}, items, rec, apps, "Kimi")  # the model would link it to Shop again: a person's choice stays
+        assert db.query(ProductFinding).one().application_id == a2.id
+        ps.unlink(db, pf)
+        assert db.query(Finding).filter_by(source="strix-dast").count() == 0 and pf.application_id is None and db.query(ProductFinding).count() == 1

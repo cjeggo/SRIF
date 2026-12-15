@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 from . import config, jira, scans
 from .auth import ACCEPTERS, SECURITY, WRITERS, audit, current_user, require
 from .db import get_db
-from .models import Application, Assessment, Decision, EvidenceArtifact, Finding, ModelCall, Observation, Remediation, Risk, RiskFinding, User, Verification, now
+from .models import Application, Assessment, AssessmentFinding, Decision, ProductFinding, EvidenceArtifact, Finding, ModelCall, Observation, Remediation, Risk, RiskFinding, User, Verification, now
 from .routes_risk import reassess
 
 PARKED = ("dynamic", "app-test", "exploit")  # kinds that build and run an application
@@ -384,6 +384,59 @@ def launch_pentest(b: PentestIn, db: Session = Depends(get_db), user: User = Dep
     audit(db, user, "assessment.launch", f"assessment:{a.id}", {"kind": "strix", "product": a.product, "target": a.target, "profile": a.profile, "environment": env_type})
     db.commit()
     return asm_out(a)
+
+
+def pf_out(p: ProductFinding, apps: dict) -> dict:
+    return {"id": p.id, "product": p.product, "title": p.title, "endpoint": p.endpoint, "severity": p.severity_label, "state": p.state, "assessment_id": p.assessment_id,
+            "first_seen": p.first_seen, "last_seen": p.last_seen, "application_id": p.application_id, "application": apps.get(p.application_id, ""), "finding_id": p.finding_id,
+            "linked_by": p.linked_by, "link_reason": p.link_reason, "detail": p.detail}
+
+
+@router.get("/product-findings")
+def product_findings(product: str = "", db: Session = Depends(get_db), user: User = Depends(current_user)):
+    """What External DAST proved that matched no finding, with the application it is linked to (or none: unlinked ones are counted on the dashboard)."""
+    apps = {a.id: a.name for a in db.scalars(select(Application))}
+    q = db.query(ProductFinding).order_by(ProductFinding.id.desc())
+    if product:
+        q = q.filter(ProductFinding.product == product)
+    return [pf_out(p, apps) for p in q.limit(500)]
+
+
+class LinkIn(BaseModel):
+    application_id: int
+
+
+@router.post("/product-findings/{pf_id}/link")
+def pf_link(pf_id: int, b: LinkIn, db: Session = Depends(get_db), user: User = Depends(require(*SECURITY))):
+    """A person links (or moves) a product finding to an application. It becomes a normal finding there; a link made earlier is removed."""
+    from . import pentest_store
+    p, app = db.get(ProductFinding, pf_id), db.get(Application, b.application_id)
+    if not p or not app:
+        raise HTTPException(404)
+    a = db.get(Assessment, p.assessment_id) if p.assessment_id else None
+    pentest_store.link(db, p, app.id, user.username, f"linked by {user.username}", urlparse(a.target).hostname if a else "")
+    audit(db, user, "product_finding.link", f"product_finding:{p.id}", {"application_id": app.id})
+    db.commit()
+    return pf_out(p, {app.id: app.name})
+
+
+@router.post("/product-findings/{pf_id}/unlink")
+def pf_unlink(pf_id: int, db: Session = Depends(get_db), user: User = Depends(require(*SECURITY))):
+    from . import pentest_store
+    p = db.get(ProductFinding, pf_id)
+    if not p:
+        raise HTTPException(404)
+    pentest_store.unlink(db, p)
+    audit(db, user, "product_finding.unlink", f"product_finding:{p.id}")
+    db.commit()
+    return pf_out(p, {})
+
+
+@router.get("/assessments/{asm_id}/findings")
+def asm_findings(asm_id: int, db: Session = Depends(get_db), user: User = Depends(require(*SECURITY))):
+    """What a pentest said about each existing finding it was asked to try."""
+    rows = db.query(AssessmentFinding, Finding).join(Finding, Finding.id == AssessmentFinding.finding_id).filter(AssessmentFinding.assessment_id == asm_id).order_by(AssessmentFinding.id)
+    return [{"finding_id": f.id, "title": f.title or f.source_id, "component": f.component, "verdict": r.verdict, "confidence": r.confidence, "quote": r.quote, "reasoning": r.reasoning, "model": r.model} for r, f in rows]
 
 
 @router.post("/assessments/{asm_id}/cancel")

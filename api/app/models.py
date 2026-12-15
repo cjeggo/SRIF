@@ -371,3 +371,45 @@ class RemediationEvent(Base):
     released: Mapped[date | None] = mapped_column(Date, nullable=True)
     basis: Mapped[str] = mapped_column(String(160), default="")
     note: Mapped[str] = mapped_column(String(300), default="")
+
+
+class AssessmentFinding(Base):
+    """What an External DAST run said about one existing finding (rung 3 of the evidence ladder). Written only after code checked it against the run's evidence."""
+
+    __tablename__ = "assessment_findings"
+    __table_args__ = (UniqueConstraint("assessment_id", "finding_id"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    assessment_id: Mapped[int] = mapped_column(ForeignKey("assessments.id", ondelete="CASCADE"), index=True)
+    finding_id: Mapped[int] = mapped_column(ForeignKey("findings.id", ondelete="CASCADE"), index=True)
+    verdict: Mapped[str] = mapped_column(String(16))  # found | possible | not_found | not_tested
+    outcome: Mapped[str] = mapped_column(String(32))  # the exploit.py outcome the ladder reads
+    confidence: Mapped[str] = mapped_column(String(8), default="")
+    quote: Mapped[str] = mapped_column(Text, default="")
+    reasoning: Mapped[str] = mapped_column(Text, default="")
+    model: Mapped[str] = mapped_column(String(64), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class ProductFinding(Base):
+    """Something an External DAST run proved that matched no existing finding. Product level; linked to an application when the evidence ties it to one (Decision 41),
+    which promotes it to a normal Finding (finding_id). Unlinking removes that Finding and keeps this row."""
+
+    __tablename__ = "product_findings"
+    __table_args__ = (UniqueConstraint("product", "source_id"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    product: Mapped[str] = mapped_column(String(64), index=True)
+    source_id: Mapped[str] = mapped_column(String(32))
+    assessment_id: Mapped[int | None] = mapped_column(ForeignKey("assessments.id", ondelete="SET NULL"), nullable=True)
+    title: Mapped[str] = mapped_column(Text, default="")
+    endpoint: Mapped[str] = mapped_column(String(300), default="")
+    severity_label: Mapped[str] = mapped_column(String(16), default="")
+    cvss_score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    detail: Mapped[dict] = mapped_column(JSON, default=dict)
+    state: Mapped[str] = mapped_column(String(24), default="open")
+    first_seen: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    last_seen: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    application_id: Mapped[int | None] = mapped_column(ForeignKey("applications.id", ondelete="SET NULL"), nullable=True, index=True)
+    finding_id: Mapped[int | None] = mapped_column(ForeignKey("findings.id", ondelete="SET NULL"), nullable=True)
+    linked_by: Mapped[str] = mapped_column(String(64), default="")  # "srif" or a username
+    link_reason: Mapped[str] = mapped_column(Text, default="")
+    linked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

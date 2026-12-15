@@ -12,7 +12,7 @@ from . import risk as meth
 from .auth import ACCEPTERS, SECURITY, WRITERS, audit, current_user, require
 from .consequence import app_context, consequence
 from .db import get_db
-from .models import (Application, Assessment, AuditEvent, Control, Decision, Finding, Remediation, RemediationEvent, Risk, RiskAssessment, RiskFinding, User,
+from .models import (Application, Assessment, AssessmentFinding, AuditEvent, Control, Decision, Finding, Remediation, RemediationEvent, Risk, RiskAssessment, RiskFinding, User,
                      Verification, now)
 
 router = APIRouter()
@@ -145,6 +145,10 @@ def _test_summary(db: Session, ids: list[int] | None = None) -> dict[int, dict]:
         t["dsari" if kind == "exploit" else "review"] = {"id": aid, "status": status, "outcome": c.get("outcome", ""), "confidence": c.get("confidence", ""), "standins": len((cfg or {}).get("standins") or [])}
         if status == "completed" and c:
             t.setdefault("runs", []).append({"id": aid, "kind": kind, "outcome": c.get("outcome", ""), "confidence": c.get("confidence", ""), "standins": len((cfg or {}).get("standins") or [])})
+    # External DAST (rung 3): what a pentest said about this finding, once code had checked it against the run's evidence; "not tested" says nothing
+    pq = db.query(AssessmentFinding).filter(AssessmentFinding.verdict != "not_tested")
+    for r in (pq if ids is None else pq.filter(AssessmentFinding.finding_id.in_(ids))).order_by(AssessmentFinding.id):
+        out.setdefault(r.finding_id, {}).setdefault("runs", []).append({"id": r.assessment_id, "kind": "pentest", "outcome": r.outcome, "confidence": r.confidence, "standins": 0})
     return out
 
 

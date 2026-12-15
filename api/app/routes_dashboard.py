@@ -10,7 +10,7 @@ from . import cve
 from .auth import current_user
 from .db import get_db
 from .eol import runtime_status
-from .models import Application, Assessment, Decision, Finding, Observation, Remediation, Risk, RiskFinding, User, Verification, now
+from .models import Application, Assessment, Decision, Finding, Observation, ProductFinding, Remediation, Risk, RiskFinding, User, Verification, now
 from .deadline import STAGES, VENDOR_KINDS
 from .routes_risk import _also, _is_duplicate, _overlaps, bucket, clocks
 
@@ -112,6 +112,8 @@ def summary(db: Session, apps: list[Application]) -> dict:
         "unknowns": unknowns,
         "clock": {scope: {k: c.get(k, 0) for k in STAGES} for scope, c in clock.items()},
         "not_in_risk": {"total": len(loose), "by_severity": dict(Counter(bucket(f) for f in loose)), "kev": sum(1 for f in loose if f.kev)},
+        "unlinked_pentest_findings": {"count": db.query(ProductFinding).filter(ProductFinding.state == "open", ProductFinding.application_id.is_(None)).count(),
+                                      "oldest": db.query(func.min(ProductFinding.first_seen)).filter(ProductFinding.state == "open", ProductFinding.application_id.is_(None)).scalar()},
         "known_exploited": sorted(({"cve": k, "findings": v["findings"], "components": sorted(v["components"])[:3], "apps": sorted(v["apps"])} for k, v in kev.items()), key=lambda x: -x["findings"]),
         "end_of_life": sorted(({"name": n, "version": v, "declarations": e["declarations"], "repositories": len(e["repositories"]), "apps": sorted(e["apps"])} for (n, v), e in eol.items()), key=lambda x: (x["name"], x["version"])),
         "remediation": {"by_status": {s: sum(1 for m, _ in rems if m.status == s) for s in OPEN_REM},

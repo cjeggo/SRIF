@@ -17,7 +17,7 @@ from urllib.parse import quote, urlparse
 
 import httpx
 
-from . import autosync, config, exploit, gateway, modelprep, pentest, scope
+from . import autosync, config, exploit, extdast, gateway, modelprep, pentest, pentest_store, scope
 from .db import SessionLocal
 from . import compute, plan as planlib, prepare, scans
 from .models import Application, Assessment, EvidenceArtifact, Finding, ImageSubstitution, Observation, RegistryConnection, now
@@ -876,7 +876,12 @@ def run_pentest(db, a: Assessment):
         run_id = ex.strix_create(f"pentest-{a.id}", gateway.strix_env(entry), scan_mode, max_budget, timeout_min, bases, registries=[llm_host] if llm_host else [], live_target=a.target)["id"]
         a.config = {**c, "model": entry.name}
         log(db, a, f"Strix run {run_id} provisioned, black box, live (scan mode {scan_mode}, max budget ${max_budget:.2f}, {timeout_min} min limit). Reach: {llm_host or 'no model host'} and {chk['host']} only.")
-        brief = pentest.brief(a.target)
+        apps = [x for x in db.query(Application) if x.product and x.product.lower() == (a.product or "").lower()]
+        fs = [dict(id=f.id, kind=f.kind, title=f.title, component=f.component, location=f.location, source_id=f.source_id, cvss_score=f.cvss_score, kev=f.kev)
+              for f in db.query(Finding).filter(Finding.application_id.in_([x.id for x in apps] or [0]), Finding.state == "open")]
+        claims = extdast.pick_claims(fs)  # claims are on by default: they are the only way a negative becomes evidence
+        a.config = {**a.config, "claims": claims}
+        brief = pentest.brief(a.target, extdast.claims_text(claims))
         keep(db, a, "pentest/brief.txt", brief)
         ex.strix_start(run_id, brief)
         end = time.time() + timeout_min * 60 + 120
@@ -902,8 +907,24 @@ def run_pentest(db, a: Assessment):
         if not finished:
             keep(db, a, "pentest/strix-failure.txt", (st.get("log") or "")[-20_000:])
         items = exploit.strix_md_items(rep.get("files") or {})
-        a.summary = (f"{len(items)} issue(s) reported" if finished else f"did not finish; {len(items)} issue(s) reported so far") + " (not yet in Findings)"
-        a.config = {**a.config, "scope": scope.pentest_statement(a.target, chk["host"], entry.name, scan_mode, max_budget, timeout_min, finished, len(items), a.environment, denied)}
+        said = extdast.parse_claim_lines(list((rep.get("files") or {}).values()) + [json.dumps(rep["report"] or {})])
+        outcome = ""
+        rentry = gateway.entry_for(db, "srif_standard", "findings")
+        if (items or claims) and rentry:
+            stage(db, a, "reconciling")
+            appd = [dict(id=x.id, name=x.name, ids=[x.name] + [r.gitlab_path for r in x.repositories] + [(urlparse(e.target).hostname or e.target) for e in x.environments if e.target]) for x in apps]
+            rec_raw = gateway.complete(db, rentry, extdast.RECONCILE_SYSTEM, extdast.reconcile_user(a.product, claims, said, items, appd), "pentest_reconcile", a.id, 6000)
+            keep(db, a, "pentest/reconcile-raw.txt", rec_raw.get("text") or f"(no text; outcome {rec_raw['outcome']})")
+            rec = extdast.parse_reconcile(rec_raw["text"]) if rec_raw["outcome"] == "ok" else None
+            if rec is None:
+                outcome = f"; the reconcile step ({rentry.name}) gave no usable answer, so nothing was matched to findings"
+            else:
+                r = pentest_store.store(db, a, a.product, claims, said, items, rec, appd, rentry.name)
+                outcome = f"; findings: {r['found']} found, {r['possible']} possible, {r['not_found']} attempted and not found, {r['not_tested']} not tested; {r['new_product_findings']} new product finding(s), {r['linked']} linked to an application"
+        elif items or claims:
+            outcome = "; no model is set for 'SRIF build plans', so results were not matched to findings"
+        a.summary = ((f"{len(items)} issue(s) reported" if finished else f"did not finish; {len(items)} issue(s) reported so far") + outcome)[:200]
+        a.config = {**a.config, "said": {str(k): v for k, v in said.items()}, "scope": scope.pentest_statement(a.target, chk["host"], entry.name, scan_mode, max_budget, timeout_min, finished, len(items), a.environment, denied)}
         log(db, a, a.summary)
         a.status, a.finished_at = ("completed" if finished else "failed"), now()
         db.commit()

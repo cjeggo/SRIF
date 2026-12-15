@@ -14,6 +14,7 @@ type Summary = {
   unknowns: { id: number; name: string; issues: string[] }[];
   clock: { pci: Record<string, number>; other: Record<string, number> };
   not_in_risk: { total: number; by_severity: Record<string, number>; kev: number };
+  unlinked_pentest_findings?: { count: number; oldest: string | null };
   known_exploited: { cve: string; findings: number; components: string[]; apps: string[] }[];
   end_of_life: { name: string; version: string; declarations: number; repositories: number; apps: string[] }[];
   remediation: { by_status: Record<string, number>; oldest_awaiting_days: number | null; verified_passed_30d: number; verified_failed_30d: number; jira_stub: boolean };
@@ -125,6 +126,13 @@ function Panels({ s, onOpenRisk, onOpenApp, scoped }: { s: Summary; onOpenRisk: 
           )}
           <p className="muted small">Open findings no one has put into a risk yet, each issue counted once. See Findings with "Not yet in a risk".</p>
         </section>
+
+        {(s.unlinked_pentest_findings?.count ?? 0) > 0 && (
+          <section className="card">
+            <h3>Pentest findings not linked to an application</h3>
+            <p><b>{s.unlinked_pentest_findings!.count}</b> <span className="muted small">oldest {s.unlinked_pentest_findings!.oldest ? new Date(s.unlinked_pentest_findings!.oldest).toLocaleDateString() : ""}. They count in no risk until linked: DSARI, External DAST.</span></p>
+          </section>
+        )}
 
         <section className="card">
           <h3>Exploited in the wild <span className="muted small">(CISA KEV, open)</span></h3>
