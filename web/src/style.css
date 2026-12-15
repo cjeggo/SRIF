@@ -94,7 +94,7 @@ header nav button.grp { margin-left: 14px; } /* gap between nav groups: overview
 .pill.rs-mitigated { color: var(--purple); }
 .card.alert { border-left: 4px solid var(--red); }
 .grid4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; } @media (max-width: 800px) { .grid4 { grid-template-columns: 1fr 1fr; } }
-nav.sub { display: flex; gap: 4px; margin: 10px 0 14px; } /* sub-tabs inside a page (DSARI) */
+nav.sub { display: flex; gap: 4px; margin: 10px 0 14px; } /* sub-tabs inside a page (Findings, Testing, Admin) */
 .row input.grow { flex: 1; } /* the main search box in a filter row */
 .two { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .owners { display: grid; grid-template-columns: 2fr 2fr 1fr 1fr; gap: 12px; }

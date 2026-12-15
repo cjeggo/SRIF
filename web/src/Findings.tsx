@@ -4,6 +4,7 @@ import { measureWords, verdictPill, verdictWords } from "./Ladder";
 import ProductApp from "./ProductApp";
 import { ClockPill } from "./Clock";
 import { api, Application, Finding, Me, RefreshSummary } from "./api";
+import { Exploitability, ProductFindings, Remediation } from "./FindingViews";
 
 const riskCell = (f: Finding, open: (id: number) => void) => {
   const rs = f.in_risks ?? [];
@@ -29,7 +30,7 @@ function testedCell(f: Finding) {
   return <span className="muted" title="Not reviewed">—</span>;
 }
 
-export default function Findings({ me, onOpenRisk }: { me: Me; onOpenRisk: (id: number) => void }) {
+function FindingsList({ me, onOpenRisk }: { me: Me; onOpenRisk: (id: number) => void }) {
   const [apps, setApps] = useState<Application[]>([]);
   const [appId, setAppId] = useState("");
   const [product, setProduct] = useState("");
@@ -154,7 +155,7 @@ export default function Findings({ me, onOpenRisk }: { me: Me; onOpenRisk: (id: 
       </details>
 
       <table>
-        <thead><tr><th>Finding</th><th>Type</th><th>Where</th><th>Source</th><th title="Critical (9.0+), High (7.0+), Medium (4.0+), Low, from the CVSS score where there is one, otherwise the scanner's own label. The score is in the tooltip and on the finding.">Severity</th><th title="Listed by CISA as exploited in the wild">Exploited</th><th title="DSARI exploitability test against the running application. Hover for detail. A code review (source only) shows in grey and is not a test.">Tested</th><th title="Where this finding stands in the risk register">Risk</th><th title="Remediation deadline, counted from the earliest date the fix could be installed. Open a finding for the detail.">Due</th><th>Fixed in</th><th>Application / repo</th><th>Seen</th></tr></thead>
+        <thead><tr><th>Finding</th><th>Type</th><th>Where</th><th>Source</th><th title="Critical (9.0+), High (7.0+), Medium (4.0+), Low, from the CVSS score where there is one, otherwise the scanner's own label. The score is in the tooltip and on the finding.">Severity</th><th title="Listed by CISA as exploited in the wild">Exploited</th><th title="The result with the most evidence: External DAST, an earlier sandbox run, or a code review. Hover for detail. A code review alone (source only) shows in grey and is an opinion, not a test.">Tested</th><th title="Where this finding stands in the risk register">Risk</th><th title="Remediation deadline, counted from the earliest date the fix could be installed. Open a finding for the detail.">Due</th><th>Fixed in</th><th>Application / repo</th><th>Seen</th></tr></thead>
         <tbody>
           {shown.map((f) => (
             <tr key={f.id} className={`click ${f.state !== "open" ? "dim" : ""}`} onClick={() => setOpenId(f.id)}>
@@ -204,10 +205,10 @@ const SOURCE: Record<string, [string, string, string]> = {
   "srif-osv": ["SRIF (OSV + KEV)", "dependency match", "SRIF's own check. It reads the packages and versions declared in each repository's build files (pom.xml, package-lock.json, requirements.txt) and matches them against the OSV advisory database, then flags anything on the CISA known-exploited list. It means: a declared component has a known vulnerability."],
   gitlab: ["GitLab", "vulnerability report", "Imported from GitLab's own vulnerability report, which comes from the scanners in your GitLab pipelines (dependency, container image, code and secret scanning). SRIF brings in only what GitLab still has open. It means: GitLab's scanners found this, and GitLab decides when it is resolved. A GitLab finding with no SRIF twin is normal: GitLab and OSV do not carry the same advisories (OSV has nothing for some old libraries such as c3p0, and is slower on very recent CVEs)."],
   semgrep: ["Semgrep", "pattern scan", "SRIF's on-demand code scan (SAST). It reads a repository's source for insecure patterns. It means: the code contains a risky pattern at this file and line."],
-  "strix-sast": ["Code scan", "code scan", "The repository's source was read for vulnerabilities (SAST page). It means: reading the code found this; it is not a confirmed exploit. A later scan that no longer reports it marks it no longer detected."],
+  "strix-sast": ["Code scan", "code scan", "The repository's source was read for vulnerabilities (Testing > Code scans). It means: reading the code found this; it is not a confirmed exploit. A later scan that no longer reports it marks it no longer detected."],
   "strix-app": ["Application test", "sandbox attack", "The whole running application was attacked in a disposable sandbox, black box, and kept the proof. That test is parked; this finding comes from an earlier run. It means: this worked against the sandbox build; whether the real deployment behaves the same depends on the stand-ins listed on the run."],
   trivy: ["Trivy", "secrets / config scan", "SRIF's on-demand scan for committed secrets and Dockerfile or infrastructure misconfiguration (SAST). It means: a credential or an insecure setting is in the repository."],
-  "strix-dast": ["External DAST", "pentest", "A penetration test of the deployed system (DSARI > External DAST) exploited this and kept the proof. It means: it worked against the real system, as an outsider would see it. It is linked to the application it belongs to, and you can move or remove the link under DSARI > External DAST."],
+  "strix-dast": ["External DAST", "pentest", "A penetration test of the deployed system (Testing > External DAST) exploited this and kept the proof. It means: it worked against the real system, as an outsider would see it. It is linked to the application it belongs to, and you can move or remove the link under DSARI > External DAST."],
 };
 
 const day = (d?: string) => (d ? new Date(d).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }) : "n/a");
@@ -238,5 +239,31 @@ function Freshness({ rows }: { rows: Fresh[] }) {
       })}
       {rows.length > shown.length && <div className="muted">…and {rows.length - shown.length} more applications in this product. Pick one to see it.</div>}
     </div>
+  );
+}
+
+
+type View = "list" | "exploitability" | "remediation" | "pentest";
+
+/** Findings and what is known about them: the list, what the testing evidence says, when each fix could be installed, and what pentests found that matched no finding. */
+export default function Findings({ me, onOpenRisk }: { me: Me; onOpenRisk: (id: number) => void }) {
+  const [view, setView] = useState<View>("list");
+  const [apps, setApps] = useState<Application[]>([]);
+  const [unlinked, setUnlinked] = useState(0);
+  useEffect(() => {
+    api<Application[]>("/applications").then(setApps).catch(() => undefined);
+    api<{ id: number; application_id: number | null; state: string }[]>("/product-findings").then((r) => setUnlinked(r.filter((x) => !x.application_id && x.state === "open").length)).catch(() => undefined);
+  }, [view]);
+  const tabs: [View, string][] = [["list", "Findings"], ["exploitability", "Exploitability"], ["remediation", "Remediation"], ["pentest", "Pentest issues"]];
+  return (
+    <>
+      <nav className="sub">
+        {tabs.map(([v, label]) => <button key={v} className={view === v ? "active" : ""} onClick={() => setView(v)}>{label}{v === "pentest" && unlinked > 0 && <span className="pill lvl-High" title="Not linked to an application"> {unlinked}</span>}</button>)}
+      </nav>
+      {view === "list" && <FindingsList me={me} onOpenRisk={onOpenRisk} />}
+      {view === "exploitability" && <Exploitability />}
+      {view === "remediation" && <Remediation />}
+      {view === "pentest" && <ProductFindings apps={apps} me={me} />}
+    </>
   );
 }

@@ -141,7 +141,7 @@ export default function FindingCard({ id, onClose, onOpenRisk, typeLabel, source
             <Ladder ladder={f.ladder} claimedBy={sourceLabel} />
 
             {(canWrite || f.code_review) && (
-              <RunBlock showVerdict={false} title="Code review" note="source only" run={f.code_review} canRun={canWrite} button="Run code review" where="SAST page"
+              <RunBlock showVerdict={false} title="Code review" note="source only" run={f.code_review} canRun={canWrite} button="Run code review" where="Testing > Code scans"
                 disabledWhy={f.repository ? "" : "This finding has no repository"} error={testErr[1]} onRun={() => launch("code-review", 1)}
                 intro="Not reviewed yet. Reads this finding's code and judges whether the vulnerability is reachable. Nothing is run, so the result is an opinion, not proof." />
             )}

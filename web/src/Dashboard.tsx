@@ -130,7 +130,7 @@ function Panels({ s, onOpenRisk, onOpenApp, scoped }: { s: Summary; onOpenRisk: 
         {(s.unlinked_pentest_findings?.count ?? 0) > 0 && (
           <section className="card">
             <h3>Pentest findings not linked to an application</h3>
-            <p><b>{s.unlinked_pentest_findings!.count}</b> <span className="muted small">oldest {s.unlinked_pentest_findings!.oldest ? new Date(s.unlinked_pentest_findings!.oldest).toLocaleDateString() : ""}. They count in no risk until linked: DSARI, External DAST.</span></p>
+            <p><b>{s.unlinked_pentest_findings!.count}</b> <span className="muted small">oldest {s.unlinked_pentest_findings!.oldest ? new Date(s.unlinked_pentest_findings!.oldest).toLocaleDateString() : ""}. They count in no risk until linked: Findings, Pentest issues.</span></p>
           </section>
         )}
 

@@ -321,7 +321,7 @@ def test_exploitability(finding_id: int, db: Session = Depends(get_db), user: Us
     if not f:
         raise HTTPException(404, "Finding not found")
     if config.get("dsari.build_tests") != "1":  # ponytail: parked, not removed
-        raise HTTPException(409, "Building and attacking an application is parked (see the DSARI page for why). Switch dsari.build_tests to 1 in settings to bring it back.")
+        raise HTTPException(409, "Building and attacking an application is parked (parked, see docs/srif-plan-guide.md). Switch dsari.build_tests to 1 in settings to bring it back.")
     if not f.repository:
         raise HTTPException(422, "this finding has no repository to test")
     if db.query(Assessment).filter_by(kind="exploit", finding_id=f.id).filter(Assessment.status.in_(("queued", "running"))).first():
@@ -403,7 +403,7 @@ def clear_remediation_override(finding_id: int, db: Session = Depends(get_db), u
 
 @router.get("/remediation/summary")
 def remediation_summary(db: Session = Depends(get_db), _: User = Depends(current_user)):
-    """The DSARI Remediation tab: where open dependency and container findings stand, by channel, and what changed lately."""
+    """The Findings > Remediation tab: where open dependency and container findings stand, by channel, and what changed lately."""
     rows = db.query(Finding.rem_channel, Finding.rem_state, Finding.fix_released.isnot(None), func.count()).filter(
         Finding.state == "open", Finding.kind.in_(deadline.VENDOR_KINDS)).group_by(Finding.rem_channel, Finding.rem_state, Finding.fix_released.isnot(None)).all()
     since = now() - timedelta(days=14)

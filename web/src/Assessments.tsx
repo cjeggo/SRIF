@@ -6,7 +6,7 @@ import { api, Application, Assessment, AssessmentKind, Me } from "./api";
 const money = (n?: number) => (n === undefined ? "" : n === 0 ? "—" : n < 0.01 ? "<$0.01" : `$${n.toFixed(2)}`);
 type Profile = { budget_usd: number; max_minutes: number; description: string };
 
-/** Kinds that are not static scans: the pentest lives on the DSARI page, and the sandbox kinds are parked (Decision 40). */
+/** Kinds that are not static scans: External DAST has its own tab, and the sandbox kinds are parked (Decision 40). */
 const NOT_HERE = ["dynamic", "strix", "exploit", "app-test"];
 
 export default function Assessments({ me }: { me: Me }) {
@@ -49,8 +49,8 @@ export default function Assessments({ me }: { me: Me }) {
 
   return (
     <>
-      <h2>SAST</h2>
-      <p className="muted small">Static scans of source code and repositories, including code review of a finding (launched from the finding). Jobs are queued by the API and run by a separate worker; scans are real and read-only. External DAST (the pentest) is on the DSARI page.</p>
+      <h3>Code scans</h3>
+      <p className="muted small">Static scans of source code and repositories, including code review of a finding (launched from the finding). Jobs are queued by the API and run by a separate worker; scans are real and read-only. External DAST (the pentest) is the next tab.</p>
       {me.can_cve && (
         <form className="card grid" onSubmit={launch}>
           <label className="wide">Scan type

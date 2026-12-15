@@ -747,7 +747,7 @@ def run_dynamic(db, a: Assessment):
 
 
 REFUSED = ("Test refused: SRIF could not get this application running in a sandbox, so there is nothing to attack.\n{why}\n"
-           "Alternative: AI code review on the finding gives a source-only opinion (results are on the SAST page); it is not a test.")
+           "Alternative: AI code review on the finding gives a source-only opinion (results are under Testing > Code scans); it is not a test.")
 
 
 def run_exploit_live(db, a: Assessment):
