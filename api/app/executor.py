@@ -767,7 +767,7 @@ def reap_all():
     fw_clear()  # a live pentest's firewall rules never outlive the executor that opened them
     # Strix's own container is not labelled srif.managed=true (it is Strix's own scheme): best effort by image, since that is
     # pinned and ours to pick. Known gap: a run using a different image tag is not caught by this.
-    for cid in subprocess.run(["docker", "ps", "-aq", "--filter", f"ancestor={POLICY['strix_image'].split(':')[0]}"], capture_output=True, text=True).stdout.split():
+    for cid in subprocess.run(["docker", "ps", "-aq", "--filter", f"ancestor={POLICY['strix_image']}"], capture_output=True, text=True).stdout.split():
         subprocess.run(["docker", "rm", "-f", cid], capture_output=True)
     for cid in subprocess.run(["docker", "ps", "-aq", "--filter", "name=srif-strix-"], capture_output=True, text=True).stdout.split():
         subprocess.run(["docker", "rm", "-f", cid], capture_output=True)  # Strix's own wrapper container, if the executor crashed mid-run
@@ -1178,6 +1178,11 @@ def _fw_watch(run: StrixRun):
 STRIX_RUNNER_IMAGE = _env("EXEC_STRIX_RUNNER_IMAGE", "srif-strix:1.8.0")  # built once on this VM from api/Dockerfile.strix; see the VM Runbook
 
 
+def _drop_pentest_net(run: StrixRun):
+    if run.live_host:
+        subprocess.run(["docker", "network", "rm", f"srif-pt-{run.id}"], capture_output=True)
+
+
 def _run_strix_subprocess(run: StrixRun, instr_path: str, t: int):
     """Run Strix as its own container (not a bare subprocess): its dependencies never touch the executor's own image, and it
     still reaches the same Docker socket the executor has, to manage its own further sandbox container."""
@@ -1199,6 +1204,10 @@ def _run_strix_subprocess(run: StrixRun, instr_path: str, t: int):
         for var in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"):
             cmd += ["-e", f"{var}={proxy}"]
     if live:
+        cmd += ["-e", f"STRIX_DOCKER_SANDBOX_NETWORK={net}"]
+    elif run.live_host:  # live pentest: the attack container gets its own throwaway network, so Docker's own resolver can look the target's name up (the default bridge has none)
+        net = f"srif-pt-{run.id}"
+        subprocess.run(["docker", "network", "create", "--label", "srif.managed=true", net], capture_output=True)
         cmd += ["-e", f"STRIX_DOCKER_SANDBOX_NETWORK={net}"]
     cmd += ["-e", f"STRIX_IMAGE={POLICY['strix_image']}", "-e", "STRIX_TELEMETRY=0",
             STRIX_RUNNER_IMAGE, "-n", *([] if run.blackbox else ["--target", src]), *[x for u in (run.target_urls if run.blackbox else [run.target_url] if live else []) for x in ("--target", u)], "--instruction-file", "/workspace/instruction.txt",
@@ -1224,6 +1233,8 @@ def _run_strix_subprocess(run: StrixRun, instr_path: str, t: int):
             run.say("stopped: " + ("environment destroyed" if run.destroyed else f"exceeded the {t // 60} minute limit"))
             if live:
                 subprocess.run(["docker", "rm", "-f", container], capture_output=True)
+            subprocess.run(["sh", "-c", f"docker rm -f $(docker ps -aq --filter ancestor={POLICY['strix_image']}) 2>/dev/null"], capture_output=True)  # its attack container too: the network cannot go while it is on it
+            _drop_pentest_net(run)
             return 1
         time.sleep(1)
     reader.join(5)
@@ -1232,6 +1243,7 @@ def _run_strix_subprocess(run: StrixRun, instr_path: str, t: int):
         run.say(text.strip()[-20_000:])
     if live:
         subprocess.run(["docker", "rm", "-f", container], capture_output=True)
+    _drop_pentest_net(run)
     return p.returncode
 
 
