@@ -51,7 +51,7 @@ REGISTRY = {
                                        hint="What Strix itself may spend on its model during one AI code review or exploitability run. Not the live pentest profiles, and not SRIF's own model calls (brief and conclusion), which have their own budget under Models."),
     "dsari.strix_timeout_minutes": dict(group="Strix tests (code review, exploitability)", label="Strix test: time limit per run (minutes)", secret=False, default="20", number=True),
     "dsari.sast_max_budget_usd": dict(group="Strix tests (code review, exploitability)", label="AI code scan: Strix's max spend per run (USD)", secret=False, default="8", number=True,
-                                      hint="What Strix may spend reading a whole repository under Testing > Code scans (AI code scan). A whole repository costs far more than one finding, so it has its own cap."),
+                                      hint="What Strix may spend reading a whole repository under Testing > Intelligent SAST. A whole repository costs far more than one finding, so it has its own cap."),
     "dsari.sast_timeout_minutes": dict(group="Strix tests (code review, exploitability)", label="AI code scan: time limit per run (minutes)", secret=False, default="40", number=True),
     "dsari.app_max_budget_usd": dict(group="Strix tests (code review, exploitability)", label="Full application test: Strix's max spend per run (USD)", secret=False, default="15", number=True,
                                      hint="What Strix may spend attacking a whole running application, black box, in the sandbox (Full application test, parked)."),

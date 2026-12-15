@@ -254,8 +254,8 @@ def move_entry_keys(db: Session):
 
 # ---- spend by model and type over a calendar month ----
 PURPOSE = {"plan": "Build plan", "analyse": "Repository analysis", "remediation date": "Remediation date reading", "exploit_brief": "Test brief",
-           "exploit_conclude": "Test conclusion", "sast_extract": "Code scan extraction", "test": "Connection test"}
-SCAN = {"code-review": "Code review (scan)", "ai-sast": "Code scan (scan)", "strix": "Pentest (scan)", "app-test": "Application test (scan)", "exploit": "Test exploitability (scan)"}
+           "exploit_conclude": "Test conclusion", "sast_extract": "Intelligent SAST extraction", "test": "Connection test"}
+SCAN = {"code-review": "Code review (scan)", "ai-sast": "Intelligent SAST (scan)", "strix": "External DAST (scan)", "app-test": "Application test (scan)", "exploit": "Test exploitability (scan)"}
 
 
 def month_bounds(month: str) -> tuple[datetime, datetime]:

@@ -48,7 +48,7 @@ export default function Assessments({ me, fixedKind }: { me: Me; fixedKind: stri
 
   return (
     <>
-      <p className="muted small">{fixedKind === "code-review" ? "A code review reads the source of one finding's repository and says whether the weakness looks reachable. It is started from the finding (Run code review); the runs, their logs and their evidence are listed here. Source only: an opinion, not a test of a running system."
+      <p className="muted small">{fixedKind === "code-review" ? "A code review judges ONE finding that is already on the list: it reads the code around it and says whether the weakness looks reachable. It never searches for new problems (that is Intelligent SAST) and it is started from the finding (Run code review). The runs, logs and evidence are listed here. Source only: an opinion, not a test of a running system."
         : `${kind?.description ?? ""} Jobs are queued by the API and run by a separate worker; scans are read-only.`}</p>
       {me.can_cve && fixedKind !== "code-review" && (
         <form className="card grid" onSubmit={launch}>
@@ -104,7 +104,7 @@ export default function Assessments({ me, fixedKind }: { me: Me; fixedKind: stri
           {open.cost && <p className="small">Cost <b>{money(open.cost.total)}</b> <span className="muted">(scan {money(open.cost.scan)}, SRIF's own model calls {money(open.cost.srif)})</span></p>}
           {open.justification && <p className="small">Justification: {open.justification}</p>}
           {open.kind === "code-review" && <p className="small muted">{open.finding ?? ""} Source only: the application was never built or run. The finding card shows the conclusion; the brief, log and evidence stay here.</p>}
-          {open.kind === "ai-sast" && <p className="small muted">Source only: the application was never built or run. What it reported is in Findings (source Code scan); the log and Strix's own reports stay here.</p>}
+          {open.kind === "ai-sast" && <p className="small muted">Source only: the application was never built or run. What it reported is in Findings (source Intelligent SAST); the log and Strix's own reports stay here.</p>}
           {(open.kind === "code-review" || open.kind === "ai-sast") && typeof open.config?.scope === "string" && (
             <div className="small"><b>Scope of this result</b><pre style={{ whiteSpace: "pre-wrap", margin: "4px 0 10px" }}>{open.config.scope}</pre></div>
           )}
