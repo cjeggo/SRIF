@@ -6,23 +6,22 @@ import { api, Application, Assessment, AssessmentKind, Me } from "./api";
 const money = (n?: number) => (n === undefined ? "" : n === 0 ? "—" : n < 0.01 ? "<$0.01" : `$${n.toFixed(2)}`);
 type Profile = { budget_usd: number; max_minutes: number; description: string };
 
-/** Kinds that are not static scans: External DAST has its own tab, and the sandbox kinds are parked (Decision 40). */
-const NOT_HERE = ["dynamic", "strix", "exploit", "app-test"];
 
-export default function Assessments({ me }: { me: Me }) {
+/** One kind of code scan per tab (Testing). A code review has no launch form here: it is started from a finding. */
+export default function Assessments({ me, fixedKind }: { me: Me; fixedKind: string }) {
   const [apps, setApps] = useState<Application[]>([]);
   const [profiles, setProfiles] = useState<Record<string, Profile>>({});
   const [rows, setRows] = useState<Assessment[]>([]);
   const [open, setOpen] = useState<Assessment | null>(null);
-  const [f, setF] = useState({ kind: "", app: "", target: "", profile: "standard", justification: "" });
+  const [f, setF] = useState({ kind: fixedKind, app: "", target: "", profile: "standard", justification: "" });
   const [kinds, setKinds] = useState<Record<string, AssessmentKind>>({});
   const [repos, setRepos] = useState<string[]>([]);
   const [err, setErr] = useState("");
   const [prod, setProd] = useState("");
   const [pg, setPg] = useState(0);
 
-  const load = () => api<Assessment[]>("/assessments").then((r) => setRows(r.filter((a) => !NOT_HERE.includes(a.kind))));
-  useEffect(() => { api<Application[]>("/applications").then(setApps); api<Record<string, Profile>>("/assessment-profiles").then(setProfiles); api<Record<string, AssessmentKind>>("/assessment-kinds").then((k) => { setKinds(k); const first = Object.keys(k).find((x) => x !== "dynamic" && x !== "strix"); if (first) setF((p) => ({ ...p, kind: first })); }); load(); }, []);
+  const load = () => api<Assessment[]>("/assessments").then((r) => setRows(r.filter((a) => a.kind === fixedKind)));
+  useEffect(() => { api<Application[]>("/applications").then(setApps); api<Record<string, Profile>>("/assessment-profiles").then(setProfiles); api<Record<string, AssessmentKind>>("/assessment-kinds").then((k) => { setKinds(k); }); load(); }, []);
   useEffect(() => { if (f.app) api<string[]>(`/applications/${f.app}/scan-repositories`).then(setRepos); else setRepos([]); }, [f.app]);
 
   const active = rows.some((r) => r.status === "queued" || r.status === "running");
@@ -49,16 +48,10 @@ export default function Assessments({ me }: { me: Me }) {
 
   return (
     <>
-      <h3>Code scans</h3>
-      <p className="muted small">Static scans of source code and repositories, including code review of a finding (launched from the finding). Jobs are queued by the API and run by a separate worker; scans are real and read-only. External DAST (the pentest) is the next tab.</p>
-      {me.can_cve && (
+      <p className="muted small">{fixedKind === "code-review" ? "A code review reads the source of one finding's repository and says whether the weakness looks reachable. It is started from the finding (Run code review); the runs, their logs and their evidence are listed here. Source only: an opinion, not a test of a running system."
+        : `${kind?.description ?? ""} Jobs are queued by the API and run by a separate worker; scans are read-only.`}</p>
+      {me.can_cve && fixedKind !== "code-review" && (
         <form className="card grid" onSubmit={launch}>
-          <label className="wide">Scan type
-            <select value={f.kind} onChange={(e) => setF({ ...f, kind: e.target.value, target: "" })}>
-              {Object.entries(kinds).filter(([k]) => !NOT_HERE.includes(k)).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}
-            </select>
-            {kind && <span className="small">{kind.description}{kind.active && " Production targets need CISO/CTO authorisation."}</span>}
-          </label>
           <label>Product, then application
             <span className="row"><ProductApp apps={apps} product={prod} appId={f.app} onChange={(p, a) => { setProd(p); setF({ ...f, app: a, target: "" }); }} /></span>
           </label>
@@ -88,13 +81,13 @@ export default function Assessments({ me }: { me: Me }) {
       )}
       {err && <p className="error">{err}</p>}
       <table>
-        <thead><tr><th>#</th><th>Application / target</th><th>Type</th><th>Status</th><th>Cost</th><th>Started by</th><th>When</th><th /></tr></thead>
+        <thead><tr><th>#</th><th>Application / target</th><th>Status</th><th>Cost</th><th>Started by</th><th>When</th><th /></tr></thead>
         <tbody>
           {rows.slice(pg * PAGE_SIZE, (pg + 1) * PAGE_SIZE).map((a) => (
             <tr key={a.id} className="click" onClick={() => api<Assessment>(`/assessments/${a.id}`).then(setOpen)}>
               <td>{a.id}</td>
               <td><b>{a.application}</b><br /><span className="muted small">{a.environment}: {a.target}</span></td>
-              <td>{a.kind === "code-review" ? "Code review" : kinds[a.kind]?.label ?? a.kind}{a.kind === "strix" && <><br /><span className="muted small">{a.profile}</span></>}</td>
+              
               <td><span className={`pill st-${a.status}`}>{a.status.replace("_", " ")}{a.cancel_requested && a.status === "running" ? " (cancelling)" : ""}</span>{a.status === "running" && a.stage && <><br /><span className="muted small">{a.stage.replace("_", " ")}</span></>}{a.runner === "stub" && <span className="pill stale"> stub</span>}</td>
               <td className="small">{money(a.cost?.total)}</td>
               <td>{a.initiator}</td><td className="small">{new Date(a.created_at).toLocaleString()}</td>
@@ -104,7 +97,7 @@ export default function Assessments({ me }: { me: Me }) {
         </tbody>
       </table>
       <Pager total={rows.length} page={pg} onPage={setPg} />
-      {rows.length === 0 && <p className="muted">No scans yet.</p>}
+      {rows.length === 0 && <p className="muted">None yet.</p>}
       {open && (
         <div className="card">
           <div className="row"><h3>Scan #{open.id}</h3><button onClick={() => setOpen(null)}>Close</button></div>

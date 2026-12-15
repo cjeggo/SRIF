@@ -7,21 +7,21 @@ import { productsOf, sameProduct } from "./ProductApp";
 
 const ACTIVE = ["queued", "running"];
 
-type Section = "scans" | "pentest";
-const SECTIONS: [Section, string][] = [["scans", "Code scans"], ["pentest", "External DAST"]];
+type Section = "ai-sast" | "sast" | "repo-scan" | "code-review" | "pentest";
+const SECTIONS: [Section, string][] = [["ai-sast", "Code scan"], ["sast", "Static analysis (Semgrep)"], ["repo-scan", "Secrets and config (Trivy)"], ["code-review", "Code reviews"], ["pentest", "External DAST"]];
 
 /** Testing: everything you RUN. What the results say is read under Findings. Building and attacking a whole application (Build check, Full application test) is parked
  *  (decision 2026-12-14; the backend and the dsari.build_tests switch remain), so it has no tab. */
 export default function Testing({ me }: { me: Me }) {
-  const [section, setSection] = useState<Section>("scans");
+  const [section, setSection] = useState<Section>("ai-sast");
   return (
     <>
       <h2>Testing</h2>
-      <p className="muted small">What you run: <b>code scans</b> and <b>code review of one finding</b> (from the finding), and <b>External DAST</b>, a pentest of a deployed system. What the results say is under Findings: Exploitability and Pentest issues. Building and attacking a whole application in a sandbox is parked until applications carry a plan (docs/srif-plan-guide.md).</p>
+      <p className="muted small">What you run: scans of source code and repositories, code reviews (started from a finding), and <b>External DAST</b>, a pentest of a deployed system. What the results say is under Findings: Exploitability and Pentest issues. Building and attacking a whole application in a sandbox is parked until applications carry a plan (docs/srif-plan-guide.md).</p>
       <nav className="sub">
         {SECTIONS.map(([s, label]) => <button key={s} className={section === s ? "active" : ""} onClick={() => setSection(s)}>{label}</button>)}
       </nav>
-      {section === "scans" && <Assessments me={me} />}
+      {section !== "pentest" && <Assessments key={section} me={me} fixedKind={section} />}
       {section === "pentest" && <Pentest me={me} />}
     </>
   );
