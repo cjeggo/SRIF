@@ -3,7 +3,7 @@ import { api, Application, Finding, Me } from "./api";
 import { measureWords, verdictPill, verdictWords } from "./Ladder";
 
 /** Exploitability Intelligence: what the evidence says, across findings. One row per open finding that has been tested, showing the result with the most evidence
- *  (the evidence ladder: code review, an earlier sandbox run, External DAST). The same measure as the Findings Tested column. */
+ *  (the evidence ladder: targeted SAST, an earlier sandbox run, External DAST). The same measure as the Findings Tested column. */
 export function Exploitability() {
   const [rows, setRows] = useState<Finding[] | null>(null);
   const [unlinked, setUnlinked] = useState(0);
@@ -15,7 +15,7 @@ export function Exploitability() {
   const count = (v: string) => best.filter((f) => f.tested!.best!.verdict === v).length;
   return (
     <div className="card"><h3>Exploitability Intelligence</h3>
-      <p className="small">For each tested finding, the result that carries the most evidence, and how much. A result of "no attack path found" says what was tried; it is never "safe". Test a finding from its card (code review) or through External DAST (a pentest of the deployed system, which tries the product's open findings and reports what it did).</p>
+      <p className="small">For each tested finding, the result that carries the most evidence, and how much. A result of "no attack path found" says what was tried; it is never "safe". Test a finding from its card (Targeted Intelligent SAST) or through External DAST (a pentest of the deployed system, which tries the product's open findings and reports what it did).</p>
       {rows === null ? <p className="muted small">Loading…</p> : (
         <>
           <p className="small"><b>{best.length}</b> tested findings: <b>{count("confirmed")}</b> exploit path found, <b>{count("possible")}</b> possible attack path, <b>{count("not_confirmed")}</b> no attack path found, <b>{rows.length - best.length}</b> could not conclude.

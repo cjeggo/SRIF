@@ -33,7 +33,7 @@ type AppView = Summary & {
 const cap = (s: string) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : "—");
 const Lvl = ({ v }: { v: string }) => <span className={`pill lvl-${cap(v)}`}>{cap(v)}</span>;
 const STATUS: Record<string, string> = { open: "Awaiting decision", treating: "Being treated", accepted: "Accepted" };
-const KIND: Record<string, string> = { strix: "External DAST", sast: "Static analysis (Semgrep)", "repo-scan": "Secrets and config (Trivy)", "ai-sast": "Intelligent SAST", "code-review": "Code review" };
+const KIND: Record<string, string> = { strix: "External DAST", sast: "Static analysis (Semgrep)", "repo-scan": "Secrets and config (Trivy)", "ai-sast": "Intelligent SAST", "code-review": "Targeted Intelligent SAST" };
 const day = (d: string) => new Date(d).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
 const SOURCE: Record<string, string> = { gitlab: "GitLab", "srif-osv": "SRIF (OSV + KEV)", semgrep: "Semgrep", trivy: "Trivy", "strix-dast": "External DAST", "strix-sast": "Intelligent SAST", "strix-app": "Application test" };
 

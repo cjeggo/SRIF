@@ -7,7 +7,7 @@ const money = (n?: number) => (n === undefined ? "" : n === 0 ? "—" : n < 0.01
 type Profile = { budget_usd: number; max_minutes: number; description: string };
 
 
-/** One kind of code scan per tab (Testing). A code review has no launch form here: it is started from a finding. */
+/** One kind of code scan per tab (Testing). A Targeted Intelligent SAST run has no launch form here: it is started from a finding. */
 export default function Assessments({ me, fixedKind }: { me: Me; fixedKind: string }) {
   const [apps, setApps] = useState<Application[]>([]);
   const [profiles, setProfiles] = useState<Record<string, Profile>>({});
@@ -48,7 +48,7 @@ export default function Assessments({ me, fixedKind }: { me: Me; fixedKind: stri
 
   return (
     <>
-      <p className="muted small">{fixedKind === "code-review" ? "A code review judges ONE finding that is already on the list: it reads the code around it and says whether the weakness looks reachable. It never searches for new problems (that is Intelligent SAST) and it is started from the finding (Run code review). The runs, logs and evidence are listed here. Source only: an opinion, not a test of a running system."
+      <p className="muted small">{fixedKind === "code-review" ? "Targeted Intelligent SAST is Intelligent SAST aimed at ONE finding already on the list: it reads the code around it and says whether the weakness looks reachable. It never searches for new problems (that is Intelligent SAST) and it is started from the finding, not from here; the runs, logs and evidence are listed here. Source only: an opinion, not a test of a running system."
         : `${kind?.description ?? ""} Jobs are queued by the API and run by a separate worker; scans are read-only.`}</p>
       {me.can_cve && fixedKind !== "code-review" && (
         <form className="card grid" onSubmit={launch}>

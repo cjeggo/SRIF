@@ -8,7 +8,7 @@ import { productsOf, sameProduct } from "./ProductApp";
 const ACTIVE = ["queued", "running"];
 
 type Section = "ai-sast" | "sast" | "repo-scan" | "code-review" | "pentest";
-const SECTIONS: [Section, string][] = [["sast", "Static analysis (Semgrep)"], ["repo-scan", "Secrets and config (Trivy)"], ["code-review", "Code reviews"], ["ai-sast", "Intelligent SAST"], ["pentest", "External DAST"]];
+const SECTIONS: [Section, string][] = [["sast", "Static analysis (Semgrep)"], ["repo-scan", "Secrets and config (Trivy)"], ["ai-sast", "Intelligent SAST"], ["code-review", "Targeted Intelligent SAST"], ["pentest", "External DAST"]];
 
 /** Testing: everything you RUN. What the results say is read under Findings. Building and attacking a whole application (Build check, Full application test) is parked
  *  (decision 2026-12-14; the backend and the dsari.build_tests switch remain), so it has no tab. */
@@ -17,7 +17,7 @@ export default function Testing({ me }: { me: Me }) {
   return (
     <>
       <h2>Testing</h2>
-      <p className="muted small">What you run. <b>Intelligent SAST</b> searches a whole repository for new weaknesses and adds them as findings. A <b>code review</b> judges one finding already on the list, from the finding, and finds nothing new. <b>External DAST</b> is a pentest of a deployed system. What the results say is under Findings: Exploitability and Pentest issues. Building and attacking a whole application in a sandbox is parked until applications carry a plan (docs/srif-plan-guide.md).</p>
+      <p className="muted small">What you run. <b>Intelligent SAST</b> reads a whole repository and adds the new weaknesses it finds as findings. <b>Targeted Intelligent SAST</b> is the same reading aimed at one finding already on the list: it finds nothing new, and it is started from that finding. <b>External DAST</b> is a pentest of a deployed system. What the results say is under Findings: Exploitability and Pentest issues. Building and attacking a whole application in a sandbox is parked until applications carry a plan (docs/srif-plan-guide.md).</p>
       <nav className="sub">
         {SECTIONS.map(([s, label]) => <button key={s} className={section === s ? "active" : ""} onClick={() => setSection(s)}>{label}</button>)}
       </nav>

@@ -8,7 +8,7 @@ const ALLOW_LISTS = "Registry allow-lists";
 const MODELS = "Models";
 type Tab = "users" | "registries" | "models" | "audit";
 
-const STRIX = ["Strix tests (code review, exploitability)", "External DAST (Strix)", "External DAST budgets (Strix)"];  // every Strix limit is shown together, on the Models tab
+const STRIX = ["Strix tests (Intelligent SAST, Targeted)", "External DAST (Strix)", "External DAST budgets (Strix)"];  // every Strix limit is shown together, on the Models tab
 
 export default function Admin({ meName }: { meName: string }) {
   const [tab, setTab] = useState<Tab>("users");

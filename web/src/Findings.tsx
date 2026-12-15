@@ -20,13 +20,13 @@ const riskCell = (f: Finding, open: (id: number) => void) => {
 
 const SEVCLS: Record<string, string> = { critical: "lvl-Critical", high: "lvl-High", medium: "lvl-Medium", low: "lvl-Low" };
 const words = (o: string) => o.replace(/_/g, " ");
-/** The Tested column: the verdict with the most evidence from the ladder, else the code review's own outcome in grey. */
+/** The Tested column: the verdict with the most evidence from the ladder, else the targeted SAST run's own outcome in grey. */
 function testedCell(f: Finding) {
   const b = f.tested?.best;
   if (b) return <><span className={`pill ${verdictPill(b)}`} title={`${b.name} rung, the result with the most evidence: ${verdictWords(b)}, ${measureWords(b)}. ${b.text} Open the finding for the whole ladder.`}>{b.name}: {verdictWords(b)}</span><br /><span className="muted small">{measureWords(b)}{b.standins ? " · stand-in" : ""}</span></>;
   const r = f.tested?.review;
   if (r?.status && ["queued", "running"].includes(r.status)) return <span className="muted small">reviewing…</span>;
-  if (r?.outcome) return <span className="muted small" title={`Code review (source only, not a test): ${words(r.outcome)}, ${r.confidence} confidence`}>review: {words(r.outcome)}</span>;
+  if (r?.outcome) return <span className="muted small" title={`Targeted Intelligent SAST (source only, not a test): ${words(r.outcome)}, ${r.confidence} confidence`}>targeted SAST: {words(r.outcome)}</span>;
   return <span className="muted" title="Not reviewed">—</span>;
 }
 
@@ -122,7 +122,7 @@ function FindingsList({ me, onOpenRisk }: { me: Me; onOpenRisk: (id: number) => 
           <option value="">Any risk status</option><option value="none">Not yet in a risk</option><option value="any">In a risk</option><option value="accepted">Risk accepted</option>
         </select>
         <select value={tested} onChange={(e) => setTested(e.target.value)} title="Whether this finding has been tested">
-          <option value="">Tested? Any</option><option value="any">Tested</option><option value="review">Code reviewed only</option><option value="dast">External DAST</option><option value="none">Not tested</option>
+          <option value="">Tested? Any</option><option value="any">Tested</option><option value="review">Targeted SAST only</option><option value="dast">External DAST</option><option value="none">Not tested</option>
         </select>
         <select value={due} onChange={(e) => setDue(e.target.value)} title="Remediation deadline: counted from the earliest date the fix could be installed">
           <option value="">Any deadline</option><option value="running">Clock running</option><option value="soon">Due within 14 days or overdue</option><option value="overdue">Overdue</option><option value="pending">Pending vendor</option><option value="undated">Fix available, date unknown</option><option value="nofix">No fix known</option><option value="changed">Fix newly available (14 days)</option>
@@ -146,7 +146,7 @@ function FindingsList({ me, onOpenRisk }: { me: Me; onOpenRisk: (id: number) => 
         <summary><b>Where do findings come from?</b></summary>
         <table className="kv"><tbody>
           {Object.entries(SOURCE).filter(([k]) => k !== "strix-app").map(([k, v]) => <tr key={k}><td className="nw"><b>{v[0]}</b></td><td>{v[2]}</td></tr>)}
-          <tr><td className="nw"><b>Tested column</b></td><td>The strongest evidence on the finding, not the highest step: "Code review" is an AI reading of the source for this one finding (an opinion, never proof of safety), "Sandbox" is a result kept from an earlier test run in a disposable build, and "External DAST" is a pentest of the deployed system. A negative result says what was tried and is never "safe". The finding card shows each step.</td></tr>
+          <tr><td className="nw"><b>Tested column</b></td><td>The strongest evidence on the finding, not the highest step: "SAST" is an AI reading of the source, whole-repository (Intelligent SAST) or aimed at this one finding (Targeted Intelligent SAST): an opinion, never proof of safety. "Sandbox" is a result kept from an earlier test run in a disposable build, and "External DAST" is a pentest of the deployed system. A negative result says what was tried and is never "safe". The finding card shows each step.</td></tr>
           <tr><td className="nw"><b>Risk column</b></td><td>Where the finding stands in the risk register. Blank means it is not in a risk yet (still to triage). Otherwise it shows the risk's status: open, treating, accepted (until the acceptance expires) or avoided. A finding in several risks shows the count. Accepting a risk never hides its findings; they stay visible here.</td></tr>
           <tr><td className="nw"><b>Due column</b></td><td>The remediation deadline for Critical and High dependency and container findings, counted from the earliest day the fix could be installed (not the day it was found). Pending vendor means the maintainer has fixed it but our vendor or distribution has not released it yet, so no clock runs. Amber means due within 14 days, red means overdue. Mitigated means a validated control stops the clock. The finding card explains each one.</td></tr>
           <tr><td className="nw"><b>"also …" tag</b></td><td>The same CVE in the same repository, or the same file and line, was also reported by another source. It is probably the same issue seen twice. Nothing is merged or hidden.</td></tr>
