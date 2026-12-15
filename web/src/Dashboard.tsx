@@ -33,9 +33,9 @@ type AppView = Summary & {
 const cap = (s: string) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : "—");
 const Lvl = ({ v }: { v: string }) => <span className={`pill lvl-${cap(v)}`}>{cap(v)}</span>;
 const STATUS: Record<string, string> = { open: "Awaiting decision", treating: "Being treated", accepted: "Accepted" };
-const KIND: Record<string, string> = { strix: "Pentest", sast: "Code scan (Semgrep)", "repo-scan": "Secrets and config (Trivy)" };
+const KIND: Record<string, string> = { strix: "External DAST", sast: "Code scan (Semgrep)", "repo-scan": "Secrets and config (Trivy)" };
 const day = (d: string) => new Date(d).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
-const SOURCE: Record<string, string> = { gitlab: "GitLab", "srif-osv": "SRIF (OSV + KEV)", semgrep: "Semgrep", trivy: "Trivy", strix: "Pentest", "strix-sast": "Code scan", "strix-app": "Application test" };
+const SOURCE: Record<string, string> = { gitlab: "GitLab", "srif-osv": "SRIF (OSV + KEV)", semgrep: "Semgrep", trivy: "Trivy", "strix-dast": "External DAST", "strix-sast": "Code scan", "strix-app": "Application test" };
 
 // The panels shared by the portfolio and the single-application view. They read the same summary, so the two can never disagree.
 function Panels({ s, onOpenRisk, onOpenApp, scoped }: { s: Summary; onOpenRisk: (id: number) => void; onOpenApp: (id: number) => void; scoped: boolean }) {
@@ -267,7 +267,7 @@ export function AppDashboard({ id, onBack, onOpenRisk, onOpenApp }: { id: number
           {d.assessments.length === 0 ? <p className="muted small">None yet.</p> : (
             <table><thead><tr><th>Type</th><th>Target</th><th>Status</th><th>When</th></tr></thead><tbody>
               {d.assessments.map((x) => (
-                <tr key={x.id}><td className="nw">{KIND[x.kind] ?? x.kind}{x.runner === "stub" && <span className="muted small"> (stub)</span>}</td><td className="brk small">{x.target.split("/").slice(-1)[0]}</td>
+                <tr key={x.id}><td className="nw">{KIND[x.kind] ?? x.kind}</td><td className="brk small">{x.target.split("/").slice(-1)[0]}</td>
                   <td><span className={`pill st-${x.status}`}>{x.status}</span></td><td className="nw small">{day(x.finished_at)}</td></tr>
               ))}
             </tbody></table>

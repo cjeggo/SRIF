@@ -50,7 +50,7 @@ export default function Assessments({ me }: { me: Me }) {
   return (
     <>
       <h2>SAST</h2>
-      <p className="muted small">Static scans of source code and repositories, including code review of a finding (launched from the finding). Jobs are queued by the API and run by a separate worker; scans are real and read-only. The pentest is on the DSARI page.</p>
+      <p className="muted small">Static scans of source code and repositories, including code review of a finding (launched from the finding). Jobs are queued by the API and run by a separate worker; scans are real and read-only. External DAST (the pentest) is on the DSARI page.</p>
       {me.can_cve && (
         <form className="card grid" onSubmit={launch}>
           <label className="wide">Scan type

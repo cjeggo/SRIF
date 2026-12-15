@@ -2,7 +2,8 @@ import { useEffect, useState } from "react";
 import { Evidence } from "./Assessments";
 import Pager, { PAGE_SIZE } from "./Pager";
 import { StandIns } from "./RunBlock";
-import { api, Application, Assessment, Me } from "./api";
+import { api, Application, Assessment, Finding, Me } from "./api";
+import { measureWords, verdictPill, verdictWords } from "./Ladder";
 import { productsOf, sameProduct } from "./ProductApp";
 
 type Section = "build" | "apptest" | "exploitability" | "pentest" | "remediation";
@@ -14,14 +15,12 @@ const VISION: Record<string, { title: string; vision: string; now: string }> = {
     now: "Parked. SRIF can build simple applications, but a real application needs the exact configuration, services and seed data its team knows, and a model could not reliably work that out (more than a dozen runs against one application)." },
   apptest: { title: "Full application test", vision: "Build the whole application (frontend, backend, identity provider, database, messaging) in the sandbox and attack it from the outside, with no live system touched.",
     now: "Parked. It returns when repositories carry a .srif/plan.json written by someone who knows the application. The developer guide (docs/srif-plan-guide.md) shows how." },
-  exploitability: { title: "Exploitability Intelligence", vision: "For one vulnerability, show whether it actually works in this application: read the source, then try it against a running copy, and say how much evidence stands behind the answer.",
-    now: "The first step is live: open a finding and press Run code review (source only, results on the finding and the Tested column). Trying it against a running copy waits for the application test above; against a live system it will come through Live pentest." },
 };
 
 /** Dynamic Security Assessment & Remediation Intelligence. The build-and-attack tabs are parked (decision 2026-12-14): they say what they are for and what is live today. */
 export default function Dsari({ me }: { me: Me }) {
   const [section, setSection] = useState<Section>("build");
-  const v = VISION[section];
+  const v = VISION[section];  // only the parked tabs have a vision panel
   return (
     <>
       <h2>Dynamic Security Assessment &amp; Remediation Intelligence</h2>
@@ -30,9 +29,43 @@ export default function Dsari({ me }: { me: Me }) {
         {SECTIONS.map(([s, label]) => <button key={s} className={section === s ? "active" : ""} onClick={() => setSection(s)}>{label}</button>)}
       </nav>
       {v && <div className="card"><h3>{v.title}</h3><p><b>Vision.</b> {v.vision}</p><p className="muted"><b>Where it is.</b> {v.now}</p></div>}
+      {section === "exploitability" && <Exploitability />}
       {section === "pentest" && <Pentest me={me} />}
       {section === "remediation" && <Remediation />}
     </>
+  );
+}
+
+/** Exploitability Intelligence: what the evidence says, across findings. One row per open finding that has been tested, showing the result with the most evidence
+ *  (the evidence ladder: code review, an earlier sandbox run, External DAST). The same measure as the Findings Tested column. */
+function Exploitability() {
+  const [rows, setRows] = useState<Finding[] | null>(null);
+  const [unlinked, setUnlinked] = useState(0);
+  useEffect(() => {
+    api<Finding[]>("/findings?tested=any&state=open").then(setRows).catch(() => setRows([]));
+    api<{ unlinked_pentest_findings?: { count: number } }>("/dashboard").then((d) => setUnlinked(d.unlinked_pentest_findings?.count ?? 0)).catch(() => undefined);
+  }, []);
+  const best = (rows ?? []).filter((f) => f.tested?.best);
+  const count = (v: string) => best.filter((f) => f.tested!.best!.verdict === v).length;
+  return (
+    <div className="card"><h3>Exploitability Intelligence</h3>
+      <p className="small">For each tested finding, the result that carries the most evidence, and how much. A result of "no attack path found" says what was tried; it is never "safe". Test a finding from its card (code review) or through External DAST (a pentest of the deployed system, which tries the product's open findings and reports what it did).</p>
+      {rows === null ? <p className="muted small">Loading…</p> : (
+        <>
+          <p className="small"><b>{best.length}</b> tested findings: <b>{count("confirmed")}</b> exploit path found, <b>{count("possible")}</b> possible attack path, <b>{count("not_confirmed")}</b> no attack path found, <b>{rows.length - best.length}</b> could not conclude.
+            {unlinked > 0 && <> <b>{unlinked}</b> pentest finding{unlinked === 1 ? "" : "s"} not yet linked to an application (see External DAST).</>}</p>
+          {best.length === 0 ? <p className="muted small">Nothing has been tested yet.</p> : (
+            <table><thead><tr><th>Finding</th><th>Application</th><th>Strongest evidence</th><th>Measure</th></tr></thead><tbody>
+              {best.sort((a, b) => b.tested!.best!.rung - a.tested!.best!.rung).slice(0, 200).map((f) => {
+                const b = f.tested!.best!;
+                return <tr key={f.id}><td>{f.title || f.source_id}<br /><span className="muted small">{f.component}</span></td><td>{f.application}</td>
+                  <td><span className={`pill ${verdictPill(b)}`}>{b.name}: {verdictWords(b)}</span></td><td className="small">{measureWords(b)}</td></tr>;
+              })}
+            </tbody></table>
+          )}
+        </>
+      )}
+    </div>
   );
 }
 

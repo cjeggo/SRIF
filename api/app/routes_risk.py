@@ -215,6 +215,8 @@ def _find(db: Session, offset: int = 0, limit: int = 2000, hide_duplicates: bool
         rows = [r for r in rows if runs.get(r[0].id, {}).get("dsari", {}).get("outcome")]
     elif tested == "review":
         rows = [r for r in rows if runs.get(r[0].id, {}).get("review", {}).get("outcome") and not runs[r[0].id].get("dsari", {}).get("outcome")]
+    elif tested == "dast":  # an External DAST (pentest) result exists
+        rows = [r for r in rows if any(x["kind"] == "pentest" for x in runs.get(r[0].id, {}).get("runs", []))]
     elif tested == "refused":
         rows = [r for r in rows if runs.get(r[0].id, {}).get("dsari", {}).get("status") == "requires_intervention"]
     elif tested == "none":

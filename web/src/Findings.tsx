@@ -120,8 +120,8 @@ export default function Findings({ me, onOpenRisk }: { me: Me; onOpenRisk: (id: 
         <select value={riskState} onChange={(e) => setRiskState(e.target.value)} title="Where the finding stands in the risk register">
           <option value="">Any risk status</option><option value="none">Not yet in a risk</option><option value="any">In a risk</option><option value="accepted">Risk accepted</option>
         </select>
-        <select value={tested} onChange={(e) => setTested(e.target.value)} title="Whether a code review has been run on this finding">
-          <option value="">Reviewed? Any</option><option value="review">Code reviewed</option><option value="none">Not reviewed</option>
+        <select value={tested} onChange={(e) => setTested(e.target.value)} title="Whether this finding has been tested">
+          <option value="">Tested? Any</option><option value="any">Tested</option><option value="review">Code reviewed only</option><option value="dast">External DAST</option><option value="none">Not tested</option>
         </select>
         <select value={due} onChange={(e) => setDue(e.target.value)} title="Remediation deadline: counted from the earliest date the fix could be installed">
           <option value="">Any deadline</option><option value="running">Clock running</option><option value="soon">Due within 14 days or overdue</option><option value="overdue">Overdue</option><option value="pending">Pending vendor</option><option value="undated">Fix available, date unknown</option><option value="nofix">No fix known</option><option value="changed">Fix newly available (14 days)</option>
