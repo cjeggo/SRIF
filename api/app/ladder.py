@@ -7,7 +7,7 @@ strong > moderate > weak > none. Pure functions, no database: routes_risk gather
 POSITIVE = {"confirmed_exploitable": "confirmed", "likely_exploitable": "possible", "potentially_exploitable": "possible"}
 NEGATIVE = ("demonstrated_prevented", "not_currently_exploitable")
 RANK = {"none": 0, "weak": 1, "moderate": 2, "strong": 3}
-NAMES = {1: "SAST", 2: "Sandbox", 3: "Live"}
+NAMES = {1: "SAST", 2: "Sandbox", 3: "External DAST"}
 
 # What a result entitles the business to say (and, in the last column, not to).
 WORDING = {

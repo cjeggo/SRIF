@@ -60,16 +60,16 @@ REGISTRY = {
     "models.budget_usd": dict(group="Models", label="SRIF's own model calls: budget per run (USD)", secret=False, default="5", number=True,
                               hint="Covers SRIF's own model calls in one run (repository analysis, build plans, the exploitability brief and conclusion). It does not limit what Strix itself spends: that is set per flow under Strix limits."),
     "models.budget_tokens": dict(group="Models", label="SRIF's own model calls: budget per run (tokens)", secret=False, default="400000", number=True),
-    "strix.max_concurrent": dict(group="Live pentest (Strix)", label="Max concurrent jobs (every run type)", secret=False, default="1", number=True),
-    "strix.cap_budget_usd": dict(group="Live pentest budgets (Strix)", label="Live pentest: hard cap on budget (USD)", secret=False, default="50", number=True,
+    "strix.max_concurrent": dict(group="External DAST (Strix)", label="Max concurrent jobs (every run type)", secret=False, default="1", number=True),
+    "strix.cap_budget_usd": dict(group="External DAST budgets (Strix)", label="External DAST: hard cap on budget (USD)", secret=False, default="50", number=True,
                                  hint="No profile can exceed this. Lowering it also clamps existing profiles."),
-    "strix.cap_minutes": dict(group="Live pentest budgets (Strix)", label="Live pentest: hard cap on run time (minutes)", secret=False, default="120", number=True),
+    "strix.cap_minutes": dict(group="External DAST budgets (Strix)", label="External DAST: hard cap on run time (minutes)", secret=False, default="120", number=True),
 }
 # Assessment profiles: budget and time limit are editable here; the launch form and the worker read them from these settings.
 PROFILE_DEFAULTS = {"quick": (2, 10, "Fast, shallow pass"), "standard": (10, 45, "Broad assessment"), "targeted": (5, 20, "Retest of a specific issue")}
 for _p, (_b, _m, _d) in PROFILE_DEFAULTS.items():
-    REGISTRY[f"strix.profile.{_p}.budget_usd"] = dict(group="Live pentest budgets (Strix)", label=f"Live pentest, {_p} profile: budget (USD)", secret=False, default=str(_b), number=True, hint=f"Live pentest only; the Strix test settings have their own budget. {_d}")
-    REGISTRY[f"strix.profile.{_p}.max_minutes"] = dict(group="Live pentest budgets (Strix)", label=f"Live pentest, {_p} profile: run time (minutes)", secret=False, default=str(_m), number=True)
+    REGISTRY[f"strix.profile.{_p}.budget_usd"] = dict(group="External DAST budgets (Strix)", label=f"External DAST, {_p} profile: budget (USD)", secret=False, default=str(_b), number=True, hint=f"External DAST only; the Strix test settings have their own budget. {_d}")
+    REGISTRY[f"strix.profile.{_p}.max_minutes"] = dict(group="External DAST budgets (Strix)", label=f"External DAST, {_p} profile: run time (minutes)", secret=False, default=str(_m), number=True)
 
 
 def profiles() -> dict:

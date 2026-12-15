@@ -5,7 +5,7 @@ export const verdictPill = (r: Rung) => r.verdict === "confirmed" ? "lvl-Critica
 export const measureWords = (r: Rung) => r.rung === 1 ? `confidence ${r.confidence}` : `evidence ${r.strength}`;
 export const verdictWords = (r: Rung) => ({ confirmed: "exploit path found", possible: "possible attack path", not_confirmed: "no attack path found", unable: "could not conclude" }[r.verdict]);
 
-const TITLES: Record<number, string> = { 1: "SAST result: the source as it is now", 2: "Sandbox: an earlier run attacked a disposable build", 3: "Live: a deployed non-production system" };
+const TITLES: Record<number, string> = { 1: "SAST result: the source as it is now", 2: "Sandbox: an earlier run attacked a disposable build", 3: "External DAST: a pentest of the deployed system" };
 
 /** The evidence ladder of one finding: what each rung has said, the verdict with the most evidence as the headline, and what to try next. */
 export default function Ladder({ ladder, claimedBy }: { ladder: { rungs: Rung[]; headline: Rung | null; sufficient: boolean; next: number }; claimedBy: string }) {
@@ -22,14 +22,14 @@ export default function Ladder({ ladder, claimedBy }: { ladder: { rungs: Rung[];
             <tr key={n}>
               <td>{TITLES[n].split(":")[0]}</td>
               <td className="small">{r ? <><span className={`pill ${verdictPill(r)}`}>{verdictWords(r)}</span> {measureWords(r)}{r.run ? <span className="muted"> · run #{r.run}</span> : null}{r.standins ? <span className="muted"> · {r.standins} stand-in{r.standins > 1 ? "s" : ""}</span> : null}</>
-                : <span className="muted">{n === 3 ? "not available yet (Live pentest)" : "not run yet: press Run code review below"}</span>}
+                : <span className="muted">{n === 3 ? "not available yet (External DAST)" : "not run yet: press Run code review below"}</span>}
                 <br /><span className="muted">{TITLES[n].split(": ")[1]}</span></td>
             </tr>
           );
         })}
       </tbody></table>
       {h && (
-        <p className="small muted">{ladder.sufficient ? "Enough to answer the question. Escalate only if the real system differs from what was tested." : "Reading the source cannot prove a vulnerability works. A live test (Live pentest) will add stronger evidence; until then this is an opinion from the code."}</p>
+        <p className="small muted">{ladder.sufficient ? "Enough to answer the question. Escalate only if the real system differs from what was tested." : "Reading the source cannot prove a vulnerability works. An External DAST test will add stronger evidence; until then this is an opinion from the code."}</p>
       )}
     </>
   );

@@ -6,7 +6,7 @@ import { api, Application, Assessment, Me } from "./api";
 import { productsOf, sameProduct } from "./ProductApp";
 
 type Section = "build" | "apptest" | "exploitability" | "pentest" | "remediation";
-const SECTIONS: [Section, string][] = [["build", "Build check"], ["apptest", "Full application test"], ["exploitability", "Exploitability Intelligence"], ["pentest", "Live pentest"], ["remediation", "Remediation Intelligence"]];
+const SECTIONS: [Section, string][] = [["build", "Build check"], ["apptest", "Full application test"], ["exploitability", "Exploitability Intelligence"], ["pentest", "External DAST"], ["remediation", "Remediation Intelligence"]];
 const ACTIVE = ["queued", "running"];
 
 const VISION: Record<string, { title: string; vision: string; now: string }> = {
@@ -25,7 +25,7 @@ export default function Dsari({ me }: { me: Me }) {
   return (
     <>
       <h2>Dynamic Security Assessment &amp; Remediation Intelligence</h2>
-      <p className="muted small">Evidence over assertion. What works today: <b>Code scan</b> and <b>code review of one finding</b> (SAST page), and the <b>Live pentest</b> tab, plus <b>Remediation Intelligence</b> (when each fix could first be installed). Building and attacking a whole application in a sandbox is the next step and is parked until applications carry a plan.</p>
+      <p className="muted small">Evidence over assertion. What works today: <b>Code scan</b> and <b>code review of one finding</b> (SAST page), and the <b>External DAST</b> tab, plus <b>Remediation Intelligence</b> (when each fix could first be installed). Building and attacking a whole application in a sandbox is the next step and is parked until applications carry a plan.</p>
       <nav className="sub">
         {SECTIONS.map(([s, label]) => <button key={s} className={section === s ? "active" : ""} onClick={() => setSection(s)}>{label}</button>)}
       </nav>
