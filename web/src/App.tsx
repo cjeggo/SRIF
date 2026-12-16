@@ -194,7 +194,7 @@ function CveImpact({ me }: { me: Me }) {
   );
 }
 
-const blank = { name: "", description: "", business_owner: "", engineering_owner: "", cost_centre: "", criticality: "medium", testing_policy: "", jira_project: "", product: "", exposure: "unknown", data_sensitivity: "unknown", pci_scope: false, environments: [], repositories: [] } as Omit<Application, "id">;
+const blank = { name: "", description: "", business_owner: "", engineering_owner: "", cost_centre: "", criticality: "medium", testing_policy: "", jira_project: "", product: "", exposure: "unknown", data_sensitivity: "unknown", pci_scope: false, environments: [], repositories: [], supporting_repos: [] } as Omit<Application, "id">;
 
 function Applications({ me, onOpenApp }: { me: Me; onOpenApp: (id: number) => void }) {
   const [apps, setApps] = useState<Application[]>([]);
@@ -202,6 +202,8 @@ function Applications({ me, onOpenApp }: { me: Me; onOpenApp: (id: number) => vo
   const [err, setErr] = useState("");
   const [newProduct, setNewProduct] = useState(false);  // the Product field is typing a name that is not in the list yet
   useEffect(() => setNewProduct(false), [editing === null, editing?.id]);
+  const [sup, setSup] = useState("");  // supporting repositories as typed: one per line, "group/repo | what is in it"
+  useEffect(() => setSup((editing?.supporting_repos ?? []).map((s) => (s.note ? `${s.path} | ${s.note}` : s.path)).join("\n")), [editing === null, editing?.id]);
   const [syncMsg, setSyncMsg] = useState<Record<number, string>>({});
   const load = () => api<Application[]>("/applications").then(setApps);
   useEffect(() => { load(); }, []);
@@ -222,9 +224,10 @@ function Applications({ me, onOpenApp }: { me: Me; onOpenApp: (id: number) => vo
 
   const save = async (e: React.FormEvent) => {
     e.preventDefault();
+    const body = { ...editing, supporting_repos: sup.split("\n").map((l) => l.trim()).filter(Boolean).map((l) => { const [p, ...n] = l.split("|"); return { path: p.trim(), note: n.join("|").trim() }; }) };
     try {
-      if (editing!.id) await api(`/applications/${editing!.id}`, "PUT", editing);
-      else await api("/applications", "POST", editing);
+      if (editing!.id) await api(`/applications/${editing!.id}`, "PUT", body);
+      else await api("/applications", "POST", body);
       setEditing(null); setErr(""); load();
     } catch (x) { setErr((x as Error).message); }
   };
@@ -283,6 +286,10 @@ function Applications({ me, onOpenApp }: { me: Me; onOpenApp: (id: number) => vo
           <label className="wide">Testing policy<input value={editing.testing_policy} onChange={(e) => set("testing_policy", e.target.value)} /></label>
           <label className="wide">GitLab repositories (comma separated)
             <input value={editing.repositories.join(", ")} onChange={(e) => setEditing({ ...editing, repositories: e.target.value.split(",").map((s) => s.trim()) })} />
+          </label>
+          <label className="wide">Supporting repositories (database scripts and the like), one per line: group/repo | what is in it
+            <textarea rows={3} value={sup} onChange={(e) => setSup(e.target.value)} placeholder="my-org/product-b/migration-tools | sql/product-b/prd = schema, sql/product-b/dev = test data" />
+            <span className="muted small">Given to the Sandbox DAST build as context. They are never scanned and never produce findings.</span>
           </label>
           <label className="wide">Environments (type=url, comma separated; type is dev/test/prod)
             <input value={editing.environments.map((x) => `${x.type}=${x.target}`).join(", ")}

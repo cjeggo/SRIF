@@ -17,7 +17,7 @@ from . import plan as planlib
 SKIP_DIRS = {".git", "node_modules", "target", "build", ".gradle", ".idea", ".vscode", "dist", "vendor", "__pycache__", ".venv", "venv", "test", "tests"}
 KEY_FILE = re.compile(
     r"(?i)^(dockerfile[\w.-]*|[\w.-]*\.dockerfile|docker-compose[\w.-]*\.ya?ml|compose\.ya?ml|pom\.xml|build\.gradle(\.kts)?|settings\.gradle(\.kts)?|package\.json|"
-    r"requirements[\w.-]*\.txt|pyproject\.toml|go\.mod|makefile|application[\w-]*\.(properties|ya?ml)|bootstrap[\w-]*\.ya?ml|logback[\w-]*\.xml|log4j2?[\w-]*\.(xml|ya?ml|properties)|\.env\.(example|sample|template)|readme(\.md)?)$")
+    r"requirements[\w.-]*\.txt|pyproject\.toml|go\.mod|makefile|application[\w-]*\.(properties|ya?ml)|bootstrap[\w-]*\.ya?ml|logback[\w-]*\.xml|log4j2?[\w-]*\.(xml|ya?ml|properties)|\.env\.(example|sample|template)|readme(\.md)?|(sample|example|default|dev|local)[\w.-]*config[\w.-]*\.(json|ya?ml)|[\w-]*config[\w-]*[.-](sample|example|dev|local)[\w.-]*\.(json|ya?ml))$")
 SECRET_FILE = re.compile(r"(?i)(\.pem|\.key|\.p12|\.pfx|\.jks|\.keystore|\.crt|id_rsa|id_ed25519|\.env|credentials[\w.-]*|secrets?\.(ya?ml|json|properties))$")
 SECRET_KEY = re.compile(r"(?i)(password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credential|client[_-]?secret|auth)")
 LINE = re.compile(r"^(\s*[-\w.\"']*?)([\"']?[\w.\-]*(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credential|auth)[\w.\-]*[\"']?\s*[:=]\s*)(.+)$", re.I)
@@ -44,6 +44,21 @@ def redact(text: str) -> tuple[str, int]:
 def _rank(name: str) -> int:
     low = name.lower()
     return next((i for i, k in enumerate(ORDER) if low.startswith(k) or k in low), len(ORDER))
+
+
+def migration_facts(src: str) -> list[str]:
+    """Plain facts found in the checkout, not guesses: does the application migrate its own database? (Liquibase or Flyway in a build file, and where its changelogs are.)"""
+    facts = []
+    for tool in ("Liquibase", "Flyway"):
+        hit = next((b for b in ("pom.xml", "build.gradle", "build.gradle.kts") if os.path.isfile(os.path.join(src, b))
+                    and tool.lower() in open(os.path.join(src, b), errors="replace").read(400_000).lower()), "")
+        if not hit:
+            continue
+        where = next((os.path.relpath(r, src) for r, ds, _ in os.walk(src) if os.path.basename(r).lower() in ("liquibase", "migration", "migrations") and r.count(os.sep) - src.count(os.sep) < 9), "")
+        facts.append(f"{tool} is a dependency of this application ({hit})" + (f" and its migrations are under {where}" if where else "")
+                     + ": the application creates and updates its OWN database schema when it starts, unless it is switched off. Keep it switched ON. Any supporting database script is only a baseline "
+                       "and may be older than the code, so let the migrations bring the schema up to date and never add columns or tables by hand.")
+    return facts
 
 
 def gather(src: str) -> dict:
@@ -82,7 +97,7 @@ def gather(src: str) -> dict:
         files_out.append({"path": path, "text": text})
         total += len(text)
         redactions += n
-    return {"tree": tree, "files": files_out, "skipped": skipped, "redactions": redactions, "bytes": total}
+    return {"tree": tree, "files": files_out, "skipped": skipped, "redactions": redactions, "bytes": total, "facts": migration_facts(src)}
 
 
 SYSTEM = """You prepare a disposable test environment for a software repository so a security assessment can run against it.
@@ -95,12 +110,13 @@ Rules:
 - If the repository's EXISTING Dockerfile fetches a base image that is NOT on that allow-list, choose the closest allowed image and list it in "image_substitutions": [{"from": "the image exactly as written in that Dockerfile", "to": "an allowed image", "reason": "one sentence on what differs: version, operating system, JDK"}]. Only images a Dockerfile really fetches can be substituted; with no Dockerfile, write your own instead.
 - For a legacy application (Java 6, Tomcat 7) look in the allow-list for an image that already matches the real runtime (for example a java6/tomcat7 image) and use it as the base before falling back to a newer JDK; compiling Java 6-era code with a newer javac often fails on overload ambiguity.
 - If the sandbox cannot match the real runtime (for example the application targets Java 6 or a specific Tomcat version and you can only use Java 8 or another Tomcat), list every difference that could change a security result in "runtime_differences": ["one plain sentence each"]. If the failure shows an image could not be pulled (timeout, no such host, denied), that registry cannot be reached from the sandbox host: do NOT use any image from it again, even if it is on the allow-list; use an image from another allowed registry (for example docker.io/library/...) and list the difference. Put "dockerfile_text", "image_substitutions" and "runtime_differences" at the top level of the JSON, next to "app", never inside it. SRIF shows every substitution and difference to the user and treats a negative result from a stand-in runtime as weaker.
-- NEVER build with ./gradlew or ./mvnw: the wrapper downloads the build tool from a host the sandbox cannot reach (the build fails with "407 Proxy Authentication Required"). Build in an image that already contains the tool: docker.io/library/gradle:8-jdk21 (run `gradle --no-daemon bootJar -x test`) or docker.io/library/maven:3-eclipse-temurin-21 (`mvn -B -DskipTests package`), then copy the jar into a JRE image.
+- Leave every supporting service on its default port (Postgres 5432, and so on) and do NOT set PGPORT or change an image's entrypoint or init mechanism: point the application at that port by changing its own configuration (an environment variable, or a sed in its Dockerfile). A moved port breaks the image's health check, its init scripts and its sockets, and costs a whole attempt to find.
+- NEVER build with ./gradlew or ./mvnw: the wrapper downloads the build tool from a host the sandbox cannot reach (the build fails with "407 Proxy Authentication Required"). Build in an image that already contains the tool: docker.io/library/gradle:8-jdk21 (run `gradle --no-daemon bootJar -x test`) or docker.io/library/maven:3-eclipse-temurin-21 (`mvn -B -DskipTests package`), then copy the jar into a JRE image. Do NOT write your own Maven settings.xml and do NOT add a mirror: SRIF already supplies a settings.xml with the private package registry login and its mirrors, and a settings.xml of your own replaces it, so the repository's internal packages can no longer be downloaded.
 - A service healthcheck must be trivial and need no login or seed data: a port check (["bash", "-c", "exec 3<>/dev/tcp/localhost/8080"]), pg_isready, redis-cli ping. Never put credentials, kcadm.sh or setup work in a healthcheck: do that in "setup".
 - Supporting services (databases, queues) may only use these images: {images}. Give them synthetic credentials made up by you.
 - Every environment variable the application needs to start must be set in app.env or the services' env, using made-up values. Never invent real-looking secrets.
 - Commands are argument lists, never shell strings. No volumes, ports, privileged mode, networks or host settings: they are not in the format and are refused.
-- If the application cannot start without another repository of the same application (listed under "Other repositories"), add it under "siblings" with its repository path exactly as listed. SRIF builds it from its own repository and runs it beside the application. Give it a short name, made-up env values, depends_on for any supporting service it needs, and its port and health_path if you can tell (otherwise SRIF reads them from its Dockerfile). Point the application at it by name, for example http://<name>:<port>. At most 5 siblings; never invent a repository that is not listed.
+- If the application cannot start without another repository of the same application (listed under "Other repositories"), add it under "siblings" with its repository path exactly as listed. SRIF builds it from its own repository and runs it beside the application. Give it a short name, made-up env values, depends_on for any supporting service it needs, and its port and health_path if you can tell (otherwise SRIF reads them from its Dockerfile). Point the application at it by name, for example http://<name>:<port>. At most 10 siblings; never invent a repository that is not listed.
 - Do NOT give up because the application needs data or configuration: your job is to get it running. Setup steps aimed at a SUPPORTING service run as soon as that service is healthy and BEFORE the application and siblings start, so create what they need at start-up there (a database schema the application's migrations assume, a Keycloak realm, topics); steps aimed at app or a sibling run after they are up. A database needs its schema or seed rows: add "setup" steps that run in the database service (for example ["psql", "-U", "app", "-d", "app", "-c", "CREATE TABLE ..."]) or in the application (a migration command it ships). A Keycloak server needs a realm, a client and a user: start it with its import or start-dev command and create them with "setup" steps (kcadm.sh) using made-up credentials, and point the application at it. A Kafka or RabbitMQ broker needs its topics or queues: create them the same way. Pick the simplest thing that makes the application start and answer, and list each made-up thing in "unknowns". Only say it cannot run when it truly needs a system that is neither supporting infrastructure nor a listed repository.
 - A batch job, worker or consumer with no web server: set app.http to false (port and health_path are then ignored) and the test is that the process stays running (app.stay_seconds, default 20).
 - If the application exited without printing anything, look at the logging configuration files shown: an appender is often active only in some Spring profile or environment variable, so set that profile or variable so errors reach the console. State what you changed in "unknowns".
@@ -113,6 +129,12 @@ def _files_part(ctx: dict) -> list[str]:
     parts = ["## Files in the repository (first %d)\n%s" % (len(ctx["tree"]), "\n".join(ctx["tree"]))]
     for f in ctx["files"]:
         parts.append(f"## {f['path']}\n{f['text']}")
+    if ctx.get("facts"):  # found by SRIF in the checkout itself: they outrank anyone's note
+        parts.append("## Facts found in the repository\n" + "\n".join(ctx["facts"]))
+    if ctx.get("scout"):  # a reader's summary of the real configuration and start-up order, made before the first plan
+        parts.append("## Configuration and start-up order found by reading the repositories (a summary: verify it against the files, and use what it found)\n" + ctx["scout"])
+    if ctx.get("support"):  # supporting repositories (database scripts etc.) set on the application: names and notes only, never their contents
+        parts.append(ctx["support"])
     return parts
 
 
@@ -151,10 +173,12 @@ def parse_json(text: str) -> dict:
     return plan
 
 
-def propose(db, entry, ctx: dict, prev_plan: dict | None, failure: str, logs: str, assessment_id: int, analysis: dict | None = None, siblings: list | None = None, sibling_ctx: dict | None = None, full: bool = False) -> dict:
-    """One model call. Returns the gateway answer (text, cost, outcome). A refusal or empty answer comes back with outcome 'refused': it is never read as a plan."""
+def propose(db, entry, ctx: dict, prev_plan: dict | None, failure: str, logs: str, assessment_id: int, analysis: dict | None = None, siblings: list | None = None, sibling_ctx: dict | None = None, full: bool = False, agent=None) -> dict:
+    """One model call (or, with `agent(system, user)`, a bounded read-then-answer loop in its place). Returns the gateway answer (text, cost, outcome). A refusal or empty answer comes back with outcome 'refused': it is never read as a plan."""
     system, user = build_messages(ctx, prev_plan, failure, logs, analysis, siblings, sibling_ctx, planlib.image_patterns(config.get("dsari.base_images"))[0], full)
-    return gateway.complete(db, entry, system, user, "plan", assessment_id, 24000)  # room for a whole Dockerfile and a reasoning model's thinking
+    if agent:  # the agent adds the budget notice to each turn itself
+        return agent(system, user)
+    return gateway.complete(db, entry, system, user + gateway.budget_notice(db, assessment_id), "plan", assessment_id, 48000)  # room for a whole Dockerfile and a reasoning model's thinking (24000 ran out on GLM-5.3 and nearly on Kimi)
 
 
 # ---- analysis before building: can this repository start on its own, and what does it need? ----
@@ -208,7 +232,7 @@ def clean_analysis(raw: dict, siblings: list) -> dict:
 
 def analyse(db, entry, ctx: dict, siblings: list, starting_point: dict | None, assessment_id: int, full: bool = False) -> dict:
     system, user = analyse_messages(ctx, siblings, starting_point, full)
-    return gateway.complete(db, entry, system, user, "analyse", assessment_id, 2000)
+    return gateway.complete(db, entry, system, user, "analyse", assessment_id, 8000)  # ponytail: a reasoning model spends its thinking inside this limit; 2000 left nothing for the answer
 
 
 parse_plan = parse_json  # a plan and an analysis are both one JSON object in a reply

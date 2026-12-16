@@ -2,6 +2,7 @@ import json
 import os
 import tempfile
 
+from app import modelprep
 from app.modelprep import analyse_messages, build_messages, clean_analysis, gather, parse_json, parse_plan, redact
 from app.plan import validate
 from app.worker import Stop, retryable
@@ -100,3 +101,46 @@ def test_messages_include_siblings_analysis_and_label_the_starting_point():
 if __name__ == "__main__":
     test_redaction_keeps_placeholders_and_hides_values(); test_gather_sends_only_key_files_and_withholds_secrets(); test_messages_carry_failure_and_previous_plan_but_not_secrets()
     test_parse_plan_and_controller_still_decides(); test_only_start_and_build_failures_are_retried(); test_logging_configuration_is_sent_so_a_silent_exit_can_be_explained(); test_analysis_is_cleaned_and_siblings_must_exist(); test_messages_include_siblings_analysis_and_label_the_starting_point(); print("ok")
+
+
+def test_support_text_reaches_the_planner():
+    ctx = {"tree": ["a"], "files": [], "support": "## Supporting repositories\nnote"}
+    assert "## Supporting repositories" in "\n".join(modelprep._files_part(ctx))
+    assert "Supporting" not in "\n".join(modelprep._files_part({"tree": ["a"], "files": []}))
+
+
+def test_migrations_are_found_in_the_checkout(tmp_path):
+    from app.modelprep import gather
+    (tmp_path / "pom.xml").write_text("<project><dependency><artifactId>liquibase-core</artifactId></dependency></project>")
+    (tmp_path / "src" / "main" / "resources" / "config" / "liquibase").mkdir(parents=True)
+    f = gather(str(tmp_path))["facts"]
+    assert len(f) == 1 and "Liquibase" in f[0] and "config/liquibase" in f[0] and "Keep it switched ON" in f[0]
+    (tmp_path / "pom.xml").write_text("<project/>")
+    assert gather(str(tmp_path))["facts"] == []
+
+
+def test_a_refused_plan_goes_back_to_the_model(monkeypatch):
+    from app import worker
+    calls = []
+    def fake(db, a, entry, src, prev, failure, logs, n, *args, **kw):
+        calls.append(failure)
+        if len(calls) < 3:
+            raise worker.Stop("The model's plan was refused by the execution controller:\n- siblings[0].depends_on bad", "requires_intervention")
+        return {"ok": True}
+    monkeypatch.setattr(worker, "_revise", fake)
+    monkeypatch.setattr(worker, "log", lambda *a, **k: None)
+    assert worker.revise(None, None, None, "", None, "build failed", "", 2) == {"ok": True}
+    assert "REFUSED by the execution controller" in calls[2] and "siblings[0].depends_on" in calls[2] and calls[0] == "build failed"
+    calls.clear()
+    monkeypatch.setattr(worker, "_revise", lambda *a, **k: (_ for _ in ()).throw(worker.Stop("other", "failed")))
+    try:
+        worker.revise(None, None, None, "", None, "", "", 1)
+        assert False
+    except worker.Stop as s:
+        assert str(s) == "other"
+
+
+def test_scout_findings_reach_the_planner():
+    ctx = {"tree": ["a"], "files": [], "scout": "decision-engine listens 3005; needs schema dme first"}
+    _, user = modelprep.build_messages(ctx, None, "", "", None, None, None, None, True)
+    assert "decision-engine listens 3005" in user and "found by reading the repositories" in user

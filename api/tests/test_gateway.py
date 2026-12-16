@@ -42,6 +42,7 @@ def test_status_and_usable():
 def test_openrouter_request_always_carries_the_conditions():
     e = entry()
     _, _, body = gateway.build_request(e, "sys", "hi", 50)
+    assert body["reasoning"] == {"effort": "low"}
     assert body["provider"] == {"only": ["mistral/nvfp4/eu"], "zdr": True, "data_collection": "deny", "allow_fallbacks": False}
     assert body["messages"][0] == {"role": "system", "content": "sys"} and body["max_tokens"] == 50
 
@@ -75,3 +76,27 @@ def test_parse_and_host_match():
 
 if __name__ == "__main__":
     test_validation(); test_status_and_usable(); test_openrouter_request_always_carries_the_conditions(); test_strix_env_and_anthropic_request(); test_llm_host(); test_parse_and_host_match(); print("ok")
+
+
+def test_budget_is_usd_with_one_grant_and_a_wrap_up_notice(monkeypatch):
+    from app import config as cfg, gateway as g
+    from app.db import Base, SessionLocal, engine
+    from app.models import Assessment, ModelCall
+    Base.metadata.create_all(engine, tables=[Assessment.__table__, ModelCall.__table__])
+    cfg_vals = {"models.budget_usd": "1"}
+    monkeypatch.setattr(cfg, "get", lambda k: cfg_vals.get(k, ""))
+    db = SessionLocal()
+    a = Assessment(target="t", environment="repository", profile="scan", status="running", cancel_requested=False, runner="x", initiator="t", justification="j", config={}, log="")
+    db.add(a); db.commit()
+    db.add(ModelCall(entry_id=0, model="m", purpose="plan", assessment_id=a.id, tokens_in=2_000_000, tokens_out=0, cost_usd=0.5)); db.commit()
+    g.check_budget(db, a.id)  # a million tokens do not matter, only dollars
+    assert g.budget_notice(db, a.id) == ""
+    db.add(ModelCall(entry_id=0, model="m", purpose="plan", assessment_id=a.id, cost_usd=0.35)); db.commit()
+    assert "wrap up" in g.budget_notice(db, a.id).lower() and "need_more_budget" in g.budget_notice(db, a.id)
+    db.add(ModelCall(entry_id=0, model="m", purpose="plan", assessment_id=a.id, cost_usd=0.2)); db.commit()
+    try:
+        g.check_budget(db, a.id); assert False
+    except g.GatewayError:
+        pass
+    a.config = {"budget_extra_usd": 1.0}; db.commit()
+    g.check_budget(db, a.id)  # the one grant

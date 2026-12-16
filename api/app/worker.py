@@ -19,7 +19,7 @@ import httpx
 
 from . import autosync, config, exploit, extdast, gateway, modelprep, pentest, pentest_store, scope
 from .db import SessionLocal
-from . import compute, plan as planlib, prepare, scans
+from . import agent_link, compute, plan as planlib, prepare, reviewer, scans
 from .models import Application, Assessment, EvidenceArtifact, Finding, ImageSubstitution, Observation, RegistryConnection, now
 
 POLL_SECONDS = 2
@@ -97,6 +97,44 @@ def fetch_repo(db, a: Assessment, work: str, base: str, token: str, target: str 
     return os.path.join(src, top), sha
 
 
+SUPPORT_HEAD = ("## Supporting repositories (database scripts and the like). They are NOT built and NOT part of the application.\n"
+                "Their files are copied read-only into /srif-support/<repository name>/ inside each SUPPORTING SERVICE (under \"services\") that has a setup step, just before its setup steps run. "
+                "To load a script, add a setup step aimed at that service, for example [\"bash\", \"-c\", \"psql -U app -d appdb -f /srif-support/<name>/<path>\"] (no ON_ERROR_STOP: a few errors in old scripts are expected). "
+                "Create the roles, databases and schemas the scripts expect BEFORE loading them, in the same step. Each repository's note is context from the people who own it. If the application's own code or configuration (including the facts above) contradicts a note, the code wins: follow the code and say so in unknowns.")
+
+
+def fetch_support(db, a: Assessment, work: str, base: str, token: str) -> tuple[str, str]:
+    """The supporting repositories set on the application: fetched read-only (same as any source), packed for the executor, described for the planner. Never scanned, never findings."""
+    entries = (db.get(Application, a.application_id).supporting_repos or [])[:5]
+    if not entries:
+        return "", ""
+    root = os.path.join(work, "support")
+    os.mkdir(root)
+    parts = [SUPPORT_HEAD]
+    for e in entries:
+        name = re.sub(r"[^A-Za-z0-9._-]", "-", e["path"].rsplit("/", 1)[-1])
+        d = os.path.join(work, f"sup-{name}")
+        os.mkdir(d)
+        log(db, a, f"Fetching supporting repository {e['path']}.")
+        try:
+            src_ = fetch_repo(db, a, d, base, token, target=e["path"])[0]
+        except Stop as s:
+            raise Stop(f"Supporting repository {e['path']} could not be fetched: {str(s).splitlines()[0]}", "requires_intervention")
+        shutil.copytree(src_, os.path.join(root, name), ignore=shutil.ignore_patterns(".git"))
+        files = sorted((os.path.relpath(os.path.join(dp, f), os.path.join(root, name)), os.path.getsize(os.path.join(dp, f)))
+                       for dp, _, fs in os.walk(os.path.join(root, name)) for f in fs)
+        rank = lambda x: (0 if x[0].endswith((".sql", ".sh", ".json", ".yml", ".yaml")) else 1, x[0])
+        listing = "\n".join(f"{p} ({n // 1024} KB)" for p, n in sorted(files, key=rank)[:150])
+        readme = next((os.path.join(root, name, f) for f in os.listdir(os.path.join(root, name)) if f.lower().startswith("readme")), "")
+        head = modelprep.redact(open(readme, errors="replace").read()[:1500])[0] if readme else ""
+        parts.append(f"### {name} (GitLab {e['path']}), copied to /srif-support/{name}/\nNote from its owners: {e.get('note') or 'none'}\nFiles (first 150, scripts first):\n{listing}" + (f"\nREADME start:\n{head}" if head else ""))
+        log(db, a, f"Supporting repository {name}: {len(files)} files, handed to the sandbox's supporting services, not scanned.")
+    archive = os.path.join(work, "support.tar.gz")
+    with tarfile.open(archive, "w:gz") as t:
+        t.add(root, arcname=".")
+    return archive, "\n\n".join(parts)[:12000]
+
+
 def run_repo_scan(db, a: Assessment):
     """Fetch the repository read-only, scan it, ingest findings, delete the copy."""
     token, base = config.get("gitlab.token"), config.get("gitlab.url").rstrip("/")
@@ -160,7 +198,7 @@ def wait_step(db, a: Assessment, ex: compute.Executor, env_id: str, step: str, e
         if a.cancel_requested:
             raise Stop("Cancelled on request.")
         if time.time() > end:
-            raise Stop(f"Stopped: exceeded the {a.config.get('max_minutes')} minute limit.", "timed_out")
+            raise Stop(f"Stopped: exceeded the {a.config.get('max_minutes', 60)} minute limit.", "timed_out")
     if st["state"] == "failed":
         tail = "\n".join(st["log"].strip().splitlines()[-15:])
         err = st["error"]
@@ -170,7 +208,8 @@ def wait_step(db, a: Assessment, ex: compute.Executor, env_id: str, step: str, e
 
 
 MAX_ATTEMPTS = 3  # the deterministic plan, then up to two revisions by the model
-MAX_SIBLINGS = 5  # other repositories of the application that one sandbox will build beside the one under test
+APP_KINDS = ("app-test", "sandbox-dast")  # build everything of one application and have Strix attack it black box; sandbox-dast also gets the supporting repositories and writes no findings
+MAX_SIBLINGS = 10  # other repositories of the application that one sandbox will build beside the one under test
 
 
 def ensure_siblings(db, a: Assessment, p: dict, work: str, base: str, token: str, bases: list, subs: dict, known: set, cache: dict) -> tuple[dict, dict]:
@@ -225,11 +264,13 @@ def run_sandbox(db, a: Assessment, ex: compute.Executor, p: dict, archive: str, 
     env_id = ""
     pre = "" if n == 1 else f"attempt{n}/"
     try:
-        env_id = ex.provision(p, f"assessment-{a.id}" + ("" if n == 1 else f"-attempt{n}"), regs, bases, creds)["id"]
+        env_id = ex.provision(p, f"assessment-{a.id}" + ("" if n == 1 else f"-attempt{n}"), regs, bases, creds, (db.get(Application, a.application_id).product if a.application_id else a.product) or "")["id"]
         log(db, a, f"Sandbox {env_id} provisioned on the executor.")
         ex.upload(env_id, archive)
         for sname, spath in (sib_archives or {}).items():
             ex.upload_sibling(env_id, sname, spath)
+        if carry.get("support"):
+            ex.upload_support(env_id, carry["support"])
         for name, step in (("building", "build"), ("deploying", "deploy"), ("deploying", "setup"), ("assessing", "test")):
             if step == "setup" and not p["setup"]:
                 continue
@@ -272,14 +313,14 @@ def analyse_repo(db, a: Assessment, entry, src: str, siblings: list, starting: d
     """Before any build: ask a model what the repository needs to run and whether it can start on its own. Advisory: if the model fails, the run goes on without it.
     Stops the run early (requires intervention) when the analysis is confident it cannot start alone, unless 'try anyway' was ticked at launch."""
     stage(db, a, "analysing")
-    ctx = modelprep.gather(src)
+    ctx = {**modelprep.gather(src), "support": a.config.get("support_text", ""), "scout": a.config.get("scout_text", "")}
     log(db, a, f"Analysing with {entry.name}: {len(ctx['files'])} key files ({ctx['bytes']} characters; {ctx['redactions']} secret-looking values replaced; {len(ctx['skipped'])} withheld) and the names of {len(siblings)} other repositories.")
     record = {"model": entry.name, "files_sent": [f["path"] for f in ctx["files"]], "withheld": ctx["skipped"], "redactions": ctx["redactions"], "sibling_names_sent": siblings}
     try:
-        reply = modelprep.analyse(db, entry, ctx, siblings, starting, a.id, a.kind == "app-test")
+        reply = modelprep.analyse(db, entry, ctx, siblings, starting, a.id, a.kind in APP_KINDS)
         record["outcome"], record["cost_usd"] = reply["outcome"], reply["cost_usd"]
         if reply["outcome"] != "ok":
-            raise ValueError(f"the model returned no answer ({reply['outcome']})")
+            raise ValueError(f"the model returned no answer ({reply['outcome']}{': ' + reply['note'] if reply.get('note') else ''})")
         record["reply"] = reply["text"][:6000]
         an = modelprep.clean_analysis(modelprep.parse_json(reply["text"]), siblings)
     except (gateway.GatewayError, ValueError) as e:
@@ -304,18 +345,46 @@ def analyse_repo(db, a: Assessment, entry, src: str, siblings: list, starting: d
     return an
 
 
-def revise(db, a: Assessment, entry, src: str, prev: dict | None, failure: str, logs: str, n: int, analysis: dict | None = None, siblings: list | None = None, first: bool = False, sibling_ctx: dict | None = None) -> dict:
+def revise(db, a: Assessment, entry, src: str, prev: dict | None, failure: str, logs: str, n: int, *args, **kw) -> dict:
+    """_revise, but a plan the execution controller refuses goes back to the model with the exact refusals (twice at most) instead of ending the run."""
+    for k in range(3):
+        try:
+            return _revise(db, a, entry, src, prev, failure, logs, n, *args, **kw)
+        except Stop as s:
+            if k == 2 or "refused by the execution controller" not in str(s):
+                raise
+            log(db, a, f"The controller refused the plan ({' '.join(str(s).split())[:300]}). Sending the refusals back to the model (try {k + 2} of 3).")
+            failure = (failure + "\n\n" if failure else "") + "Your last plan was REFUSED by the execution controller. Fix exactly these and return the whole plan again:\n" + str(s)
+
+
+def _revise(db, a: Assessment, entry, src: str, prev: dict | None, failure: str, logs: str, n: int, analysis: dict | None = None, siblings: list | None = None, first: bool = False, sibling_ctx: dict | None = None) -> dict:
     """Ask the model for a plan: the first one (first=True, prev is SRIF's own starting point) or a revision after a failed attempt. Returns a validated plan or stops as 'requires intervention'."""
-    ctx = modelprep.gather(src)
+    ctx = {**modelprep.gather(src), "support": a.config.get("support_text", ""), "scout": a.config.get("scout_text", "")}
     log(db, a, f"Sending {len(ctx['files'])} key files ({ctx['bytes']} characters; {ctx['redactions']} secret-looking values replaced; {len(ctx['skipped'])} files withheld) to {entry.name}.")
     record = {"model": entry.name, "attempt": n, "files_sent": [f["path"] for f in ctx["files"]], "withheld": ctx["skipped"], "redactions": ctx["redactions"]}
+    diag = ""
+    if failure and "REFUSED by the execution controller" not in failure and a.kind == "sandbox-dast" and agent_link.enabled(a):  # the Diagnostician reads the failed attempt and the repositories first; the planner then gets a cause, not just an excerpt
+        diag = agent_link.diagnose(db, entry, a, failure, logs, prev, lambda nm, tx: keep(db, a, f"attempt{n}/{nm}", tx), n - 1)
+        if diag:
+            log(db, a, "Diagnosis: " + " ".join(diag.split())[:600])
+            failure = failure + "\n\nDiagnosis from a reader of the failure and the repositories. Apply its fix (and each of next_likely) in this revision, unless a file in the repository contradicts it; if you choose a different fix, say why in unknowns. Do not keep an earlier workaround that the diagnosis shows is failing:\n" + diag
     try:
-        reply = modelprep.propose(db, entry, ctx, prev, failure, logs, a.id, analysis, siblings, sibling_ctx, a.kind == "app-test")
-        record["outcome"], record["cost_usd"] = reply["outcome"], reply["cost_usd"]
-        if reply["outcome"] != "ok":
-            raise Stop(f"{entry.name} did not return a plan ({reply['outcome']}{": " + reply["note"] if reply.get("note") else ""}). Recorded as insufficient evidence, not as safe.", "requires_intervention")
-        record["reply"] = reply["text"][:8000]
-        proposed = modelprep.parse_plan(reply["text"])
+        for k in range(2):  # one more ask if the reply is not valid JSON (a model sometimes breaks a long reply)
+            agent = agent_link.make(db, entry, a, lambda nm, tx: keep(db, a, f"attempt{n}/{nm}" if n > 1 else nm, tx)) if a.kind == "sandbox-dast" and agent_link.enabled(a) else None
+            reply = modelprep.propose(db, entry, ctx, prev, failure, logs, a.id, analysis, siblings, sibling_ctx, a.kind in APP_KINDS, agent=agent)
+            if agent:
+                log(db, a, f"{reply.get('note')}.")
+            record["outcome"], record["cost_usd"] = reply["outcome"], reply["cost_usd"]
+            if reply["outcome"] != "ok":
+                raise Stop(f"{entry.name} did not return a plan ({reply['outcome']}{": " + reply["note"] if reply.get("note") else ""}). Recorded as insufficient evidence, not as safe.", "requires_intervention")
+            record["reply"] = reply["text"][:8000]
+            try:
+                proposed = modelprep.parse_plan(reply["text"])
+                break
+            except ValueError as e:
+                if k == 1:
+                    raise
+                log(db, a, f"The reply was not valid JSON ({e}). Asking again.")
     except gateway.GatewayError as e:
         keep(db, a, f"model-plan-attempt{n}.json", json.dumps({**record, "error": str(e)}, indent=1))
         raise Stop(f"The model could not prepare a plan: {e}", "requires_intervention")
@@ -325,6 +394,13 @@ def revise(db, a: Assessment, entry, src: str, prev: dict | None, failure: str, 
     except Stop:
         keep(db, a, f"model-plan-attempt{n}.json", json.dumps(record, indent=1))
         raise
+    ask = proposed.pop("need_more_budget", None) if isinstance(proposed, dict) else None
+    if ask:  # the planner was told it is at 80% of the run's model budget and said it cannot finish: one extra budget, once, on the record
+        if not a.config.get("budget_extra_usd"):
+            a.config = {**a.config, "budget_extra_usd": float(config.get("models.budget_usd"))}
+            log(db, a, f"The planner asked for more model budget: {str(ask)[:300]}. Granted once: ${config.get('models.budget_usd')} more.")
+        else:
+            log(db, a, f"The planner asked for more model budget again ({str(ask)[:200]}). The extra was already granted; not granted twice.")
     app_ = proposed.get("app") if isinstance(proposed.get("app"), dict) else {}
     dtext = proposed.pop("dockerfile_text", None) or app_.pop("dockerfile_text", None)  # not part of the plan format: applied here, then recorded as stand-ins (models sometimes nest them in app)
     dsubs = proposed.pop("image_substitutions", None) or app_.pop("image_substitutions", None)
@@ -341,10 +417,17 @@ def revise(db, a: Assessment, entry, src: str, prev: dict | None, failure: str, 
     standins, berrs, bfiles = prepare.apply_model_build(src, proposed, dtext, dsubs, planlib.image_patterns(config.get("dsari.base_images"))[0], entry.name, ddiff) if (dtext or dsubs or ddiff) else ([], [], {})
     p, errs = planlib.validate(proposed, repositories=set(siblings or []), partial=True)  # a sibling's Dockerfile and port are filled in from its repository afterwards
     errs = berrs + errs
-    if a.kind == "app-test" and not first and prev:  # sticky: a revision fixes a failing sibling, it may not delete it
+    if a.kind in APP_KINDS and not first and prev:  # sticky: a revision fixes a failing sibling, it may not delete it
         dropped = [s["name"] for s in prev.get("siblings", []) if s.get("name") not in {x.get("name") for x in p.get("siblings", [])}]
         if dropped:
             errs.append(f"the revision removed sibling {', '.join(dropped)}; in a full application test a failing sibling must be fixed, not dropped")
+    if a.kind == "sandbox-dast" and not first and prev and not errs:  # the Reviewer: refuse a plan that repeats a known waste before it costs a build
+        try:
+            dj = modelprep.parse_json(diag) if diag else None
+        except ValueError:
+            dj = None
+        hosts_ = planlib.hosts(config.get("dsari.registries"))[0]
+        errs += reviewer.review(p, prev, dj, {**sib_texts, **({"app": dtext} if dtext else {})}, a.config.get("sibling_dockerfiles", {}), hosts_)
     a.config = {**a.config, "sibling_dockerfiles": sib_texts or a.config.get("sibling_dockerfiles", {})}
     df0 = (p.get("app", {}).get("build") or {}).get("dockerfile")
     if not (dtext or dsubs or ddiff):  # nothing new this attempt: the earlier model-written recipe (and its stand-ins) still applies only if the plan still points at it
@@ -618,6 +701,11 @@ def run_dynamic(db, a: Assessment):
         stage(db, a, "preparing")
         src, sha = fetch_repo(db, a, work, base, token)
         log(db, a, f"Source: {a.target} commit {sha[:12] or 'unknown'}")
+        sup_archive = ""
+        if a.kind == "sandbox-dast":
+            sup_archive, sup_text = fetch_support(db, a, work, base, token)
+            a.config = {**a.config, "support_text": sup_text}
+            db.commit()
         bases = planlib.image_patterns(config.get("dsari.base_images"))[0]
         product = db.get(Application, a.application_id).product
         conns = [c for c in db.query(RegistryConnection) if c.product in ("", product)]
@@ -628,7 +716,7 @@ def run_dynamic(db, a: Assessment):
         subs = {s.source: s.target for s in db.query(ImageSubstitution)}
         proposed, basis = prepare.prepare(src, bases, subs)
         retained = None
-        if not basis.startswith(".srif/plan.json") and a.kind != "app-test":  # a plan the team wrote in the repository is theirs; otherwise reuse the last one that worked (not for a full application test: it must re-analyse what else to build)
+        if not basis.startswith(".srif/plan.json") and a.kind not in APP_KINDS:  # a plan the team wrote in the repository is theirs; otherwise reuse the last one that worked (not for a full application test: it must re-analyse what else to build)
             hit = retained_plan(db, a.target)
             if hit:
                 rp, rerrs = planlib.validate(hit[0])
@@ -652,9 +740,15 @@ def run_dynamic(db, a: Assessment):
             analyser = None
         elif not analyser:
             log(db, a, f"Repository analysis skipped. {why_analyse}")
-        siblings = sorted(r for (r,) in db.query(Observation.repository).filter_by(application_id=a.application_id).distinct() if r != a.target)  # the projects SRIF has seen for this application
+        # the projects SRIF has seen for this application; a full application test may also use any repository onboarded under the same product (Decision 43)
+        own = db.get(Application, a.application_id)
+        ids = [a.application_id]
+        if a.kind in APP_KINDS and own and own.product:
+            ids = [i for (i,) in db.query(Application.id).filter_by(product=own.product)]
+        siblings = sorted(r for (r,) in db.query(Observation.repository).filter(Observation.application_id.in_(ids)).distinct() if r != a.target)
         analysis = analyse_repo(db, a, analyser, src, siblings, proposed, can_build_siblings=bool(entry)) if analyser else None  # may stop the run early
         sib_cache: dict = {}  # sibling repository -> its checked-out source, fetched once per run
+        agent_link.ROOTS[a.id] = {"app": src, "support": os.path.join(work, "support"), "siblings": sib_cache}  # what the planner agent may read; ponytail: entries are tiny and live until the worker restarts
         sib_ctx: dict = {}
         for repo in ((analysis or {}).get("needs", {}).get("sibling_services") or [])[:MAX_SIBLINGS]:  # what the model needs to see to write their entries
             try:
@@ -664,15 +758,22 @@ def run_dynamic(db, a: Assessment):
                 sib_ctx[repo] = modelprep.gather(sib_cache[repo])
             except Stop as s:
                 log(db, a, f"Could not read sibling {repo} ({str(s).splitlines()[0]}).")
+        if entry and not retained and a.kind == "sandbox-dast" and agent_link.enabled(a):  # the Config scout reads the real configuration of everything before the first plan, for every application
+            st = agent_link.scout(db, entry, a, f"Application under test: {a.target}. Siblings the analysis expects: {', '.join(sib_cache) or 'none'}.", lambda nm, tx: keep(db, a, nm, tx))
+            if st:
+                a.config = {**a.config, "scout_text": st}
+                log(db, a, f"Config scout: {len(st)} characters of configuration and start-up findings handed to the planner.")
+            else:
+                log(db, a, "Config scout: nothing usable; planning without it.")
         if entry and not retained:
             try:  # the model writes the first plan; SRIF's own plan is its starting point and the fallback
                 p = revise(db, a, entry, src, None if errs else p, "", "", 1, analysis, siblings, first=True, sibling_ctx=sib_ctx)
             except Stop as s:
-                if errs or a.kind == "app-test":  # a full application test never falls back to SRIF's frontend-only plan
+                if errs or a.kind in APP_KINDS:  # a full application test never falls back to SRIF's frontend-only plan
                     raise
                 log(db, a, f"The model's plan was not used ({' '.join(str(s).split())}). Using SRIF's own plan.")
             missing = [r for r in ((analysis or {}).get("needs", {}).get("sibling_services") or [])[:MAX_SIBLINGS] if r not in {x.get("repository") for x in p.get("siblings", [])}]
-            if a.kind == "app-test" and missing:  # a full application test must include what the application talks to: send the plan back once, not a silent frontend-only test
+            if a.kind in APP_KINDS and missing:  # a full application test must include what the application talks to: send the plan back once, not a silent frontend-only test
                 log(db, a, f"The plan left out {', '.join(missing)}; a full application test must include them. Asking the model once more.")
                 try:
                     p = revise(db, a, entry, src, p, f"The plan left out {', '.join(missing)}. This is a full application test, so each MUST be added under siblings with its infrastructure and seed data. "
@@ -685,7 +786,7 @@ def run_dynamic(db, a: Assessment):
         archive = os.path.join(work, "src.tar.gz")
         with tarfile.open(archive, "w:gz") as t:
             t.add(src, arcname=".")
-        attempts = (6 if a.kind == "app-test" else MAX_ATTEMPTS) if entry else 1  # a whole application has more to get wrong: more revisions
+        attempts = (6 if a.kind in APP_KINDS else MAX_ATTEMPTS) if entry else 1  # a whole application has more to get wrong: more revisions
         regs = planlib.hosts([urlparse(base).hostname or ""] + planlib.hosts(config.get("dsari.registries"))[0]
                              + [urlparse(c.url).hostname or "" for c in conns if c.purpose in ("packages", "both")])[0]
         creds = [{"name": c.name, "kind": c.kind, "host": urlparse(c.url).hostname or "", "url": c.url, "purpose": c.purpose, "username": c.username, "token": config.decrypt(c.token)}
@@ -694,8 +795,8 @@ def run_dynamic(db, a: Assessment):
             log(db, a, "Registry credentials passed to this sandbox (build stages and image pulls only, never the running app): " + ", ".join(c["name"] for c in creds) + ".")
         log(db, a, "Build may reach (HTTPS, through the executor's proxy): " + ", ".join(regs))
         log(db, a, "Base images allowed: " + (", ".join(bases) or "none"))
-        carry = {"logs": ""}
-        if a.kind == "app-test":
+        carry = {"logs": "", "support": sup_archive}
+        if a.kind in APP_KINDS:
             carry["hook"] = lambda env_id, plan: strix_app(db, a, gateway.entry_for(db, "dsari_exploit", "source"), ex, env_id, plan, sha)
         if a.kind == "exploit":
             fx, xentry = db.get(Finding, a.finding_id), gateway.entry_for(db, "dsari_exploit", "source")
@@ -714,6 +815,8 @@ def run_dynamic(db, a: Assessment):
             used = n
             try:
                 p, sib_archives = ensure_siblings(db, a, p, work, base, token, bases, subs, set(siblings), sib_cache)
+                with tarfile.open(archive, "w:gz") as t:  # again every attempt: a revision may have written a Dockerfile into src since the last pack
+                    t.add(src, arcname=".")
                 st = run_sandbox(db, a, ex, p, archive, regs, bases, creds, end, n, carry, sib_archives)
                 break
             except Stop as s:
@@ -731,7 +834,7 @@ def run_dynamic(db, a: Assessment):
         text = scope.statement(a.target, sha, p, analysis, sib_cache, entry.name if entry else "", used, attempts, len(p.get("unknowns", [])), results)
         if a.config.get("standins"):
             text = scope.standins_text(a.config["standins"]) + "\n\n" + text
-        if a.kind in ("exploit", "app-test"):  # the conclusion is the result; the sandbox's own scope statement follows the Strix one
+        if a.kind in ("exploit", *APP_KINDS):  # the conclusion is the result; the sandbox's own scope statement follows the Strix one
             log(db, a, f"Sandbox checks: {passed} of {len(results)} probes passed.")
             a.config = {**a.config, "scope": a.config.get("scope", "") + "\n\nThe sandbox it ran in:\n" + text}
             keep(db, a, "sandbox-scope-statement.txt", text)
@@ -814,9 +917,15 @@ def strix_app(db, a: Assessment, entry, ex: compute.Executor, env_id: str, p: di
             keep(db, a, "exploit/strix-failure.txt", (st.get("log") or "")[-20_000:])
             raise StrixStop(exploit.strix_failure({**st, "log": st.get("log", "")}, timeout_min, max_budget) + " No findings were changed.", "failed")
         items = exploit.app_items(rep.get("files") or {})
-        r = scans.ingest(db, a.application_id, scans.KINDS["app-test"]["source"], a.target, sha, items)
-        db.refresh(a)
-        a.summary = f"{r['total']} proven in the sandbox ({r['created']} new)" if r["total"] else "nothing proven in the sandbox"
+        if a.kind == "sandbox-dast":  # evidence only: nothing is written to Findings (the result of this run is the run itself)
+            r = {"total": len(items), "created": 0, "updated": 0, "no_longer_detected": 0}
+            keep(db, a, "exploit/reported-issues.json", json.dumps([{"title": i["title"], "severity": i.get("severity_label"), "location": i["location"]} for i in items], indent=1))
+            db.refresh(a)
+            a.summary = f"{r['total']} reported by Strix against the sandbox (not added to Findings)" if r["total"] else "nothing reported by Strix against the sandbox"
+        else:
+            r = scans.ingest(db, a.application_id, scans.KINDS["app-test"]["source"], a.target, sha, items)
+            db.refresh(a)
+            a.summary = f"{r['total']} proven in the sandbox ({r['created']} new)" if r["total"] else "nothing proven in the sandbox"
         a.config = {**a.config, "scope": f"Strix ({scan_mode} scan) attacked {len(targets)} service(s) of {a.target}'s sandbox black box, without the source: {', '.join(t for t, _, _ in targets)}. "
                                          f"It reported {len(items)}: {r['created']} new, {r['updated']} still present; {r['no_longer_detected']} earlier ones not reported this time (an AI run is not deterministic, so that is not proof of a fix). "
                                          "{('NOT BUILT, so not attacked: ' + ', '.join(a.config['left_out']) + '. ') if a.config.get('left_out') else ''}A finding here was proven against the sandbox, not the real deployment. Nothing found does NOT mean safe: it means this attacker, this budget and this build found nothing."}
@@ -956,7 +1065,7 @@ def main():
                 a = claim(db)
                 if a:
                     try:
-                        {"strix": run_pentest, "dynamic": run_dynamic, "app-test": run_app_test, "code-review": run_code_review, "ai-sast": run_ai_sast, "exploit": run_exploit_live}.get(a.kind, run_repo_scan)(db, a)
+                        {"strix": run_pentest, "dynamic": run_dynamic, "app-test": run_app_test, "sandbox-dast": run_app_test, "code-review": run_code_review, "ai-sast": run_ai_sast, "exploit": run_exploit_live}.get(a.kind, run_repo_scan)(db, a)
                     except Stop as s:
                         db.rollback()
                         a = db.get(Assessment, a.id)

@@ -99,6 +99,7 @@ class AppIn(BaseModel):
     pci_scope: bool = False
     environments: list[EnvIn] = []
     repositories: list[str] = []
+    supporting_repos: list[dict] = []
 
 
 def app_out(a: Application) -> dict:
@@ -109,6 +110,7 @@ def app_out(a: Application) -> dict:
         "exposure": a.exposure, "data_sensitivity": a.data_sensitivity, "pci_scope": a.pci_scope,
         "environments": [{"type": e.type, "target": e.target} for e in a.environments],
         "repositories": [r.gitlab_path for r in a.repositories],
+        "supporting_repos": a.supporting_repos or [],
     }
 
 
@@ -117,6 +119,7 @@ def apply(a: Application, body: AppIn):
         setattr(a, f, getattr(body, f))
     a.environments = [Environment(type=e.type, target=e.target) for e in body.environments]
     a.repositories = [Repository(gitlab_path=r) for r in body.repositories if r.strip()]
+    a.supporting_repos = [{"path": str(s.get("path", "")).strip().strip("/")[:256], "note": str(s.get("note", "")).strip()[:1500]} for s in body.supporting_repos[:5] if str(s.get("path", "")).strip()]  # ponytail: at most 5, like siblings
 
 
 @app.get("/applications")

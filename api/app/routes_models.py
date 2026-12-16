@@ -155,7 +155,7 @@ def list_models(db: Session = Depends(get_db), _: User = Depends(admin)):
     names = {e.id: e.name for e in db.query(ModelEntry)}
     return {"credentials": [credential_out(c, db) for c in db.query(ModelCredential).order_by(ModelCredential.name)],
             "entries": [out(e) for e in db.query(ModelEntry).order_by(ModelEntry.name)], "tasks": gateway.TASKS, "uses": uses(),
-            "budget": {"usd": config.get("models.budget_usd"), "tokens": config.get("models.budget_tokens")},
+            "budget": {"usd": config.get("models.budget_usd")},
             "calls": [{"at": c.at, "entry": names.get(c.entry_id, c.model), "purpose": c.purpose, "host": c.host, "tokens": c.tokens_in + c.tokens_out,
                        "cost_usd": c.cost_usd, "assessment_id": c.assessment_id, "outcome": c.outcome, "note": c.note} for c in calls]}
 
@@ -213,7 +213,6 @@ def test_model(mid: int, db: Session = Depends(get_db), me: User = Depends(admin
 class UsesIn(BaseModel):
     uses: dict[str, int | None]
     budget_usd: float | None = None
-    budget_tokens: float | None = None
 
 
 @router.put("/models-uses")
@@ -229,7 +228,7 @@ def set_uses(b: UsesIn, db: Session = Depends(get_db), me: User = Depends(admin)
             raise HTTPException(422, f"{gateway.TASKS[task]}: pick an approved model")
         chosen[task] = mid
     config.put(db, "models.uses", json.dumps(chosen), me.username)
-    for key, v in (("models.budget_usd", b.budget_usd), ("models.budget_tokens", b.budget_tokens)):
+    for key, v in (("models.budget_usd", b.budget_usd),):
         if v is not None:
             if v <= 0:
                 raise HTTPException(422, "budgets must be greater than zero")
@@ -255,7 +254,7 @@ def move_entry_keys(db: Session):
 # ---- spend by model and type over a calendar month ----
 PURPOSE = {"plan": "Build plan", "analyse": "Repository analysis", "remediation date": "Remediation date reading", "exploit_brief": "Test brief",
            "exploit_conclude": "Test conclusion", "sast_extract": "Intelligent SAST extraction", "test": "Connection test"}
-SCAN = {"code-review": "Targeted Intelligent SAST (scan)", "ai-sast": "Intelligent SAST (scan)", "strix": "External DAST (scan)", "app-test": "Application test (scan)", "exploit": "Test exploitability (scan)"}
+SCAN = {"code-review": "Targeted Intelligent SAST (scan)", "ai-sast": "Intelligent SAST (scan)", "strix": "External DAST (scan)", "app-test": "Application test (scan)", "sandbox-dast": "Sandbox DAST (scan)", "exploit": "Test exploitability (scan)"}
 
 
 def month_bounds(month: str) -> tuple[datetime, datetime]:

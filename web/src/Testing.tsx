@@ -7,8 +7,8 @@ import { productsOf, sameProduct } from "./ProductApp";
 
 const ACTIVE = ["queued", "running"];
 
-type Section = "ai-sast" | "sast" | "repo-scan" | "code-review" | "pentest";
-const SECTIONS: [Section, string][] = [["sast", "Static analysis (Semgrep)"], ["repo-scan", "Secrets and config (Trivy)"], ["ai-sast", "Intelligent SAST"], ["code-review", "Targeted Intelligent SAST"], ["pentest", "External DAST"]];
+type Section = "ai-sast" | "sast" | "repo-scan" | "code-review" | "pentest" | "sandbox-dast";
+const SECTIONS: [Section, string][] = [["sast", "Static analysis (Semgrep)"], ["repo-scan", "Secrets and config (Trivy)"], ["ai-sast", "Intelligent SAST"], ["code-review", "Targeted Intelligent SAST"], ["pentest", "External DAST"], ["sandbox-dast", "Sandbox DAST"]];
 
 /** Testing: everything you RUN. What the results say is read under Findings. Building and attacking a whole application (Build check, Full application test) is parked
  *  (decision 2026-12-14; the backend and the dsari.build_tests switch remain), so it has no tab. */

@@ -86,7 +86,9 @@ class Env:
     destroyed: bool = False
     has_source: bool = False
     sibling_sources: set = field(default_factory=set)  # names of sibling services whose source has been uploaded
+    has_support: bool = False  # supporting files (database scripts etc.) uploaded: copied read-only into each service that has a setup step
     pre_setup_done: bool = False  # setup steps aimed at supporting services already ran during deploy (before the siblings and app started)
+    product: str = ""  # whose build cache this sandbox may share: the same product only
     registries: list = field(default_factory=list)  # hosts the build may reach through the proxy
     proxy_secret: str = field(default_factory=lambda: secrets.token_urlsafe(24))
     egress: dict = field(default_factory=dict)  # host -> {"allowed": n, "denied": n}, kept as evidence
@@ -173,7 +175,7 @@ def compose_file(p: dict, env_id: str, policy: dict = POLICY, proxy_url: str = "
             svc["healthcheck"] = {"test": ["CMD", *s["healthcheck"]], "interval": "3s", "timeout": "5s", "retries": 60}
         services[s["name"]] = svc
     for sb in p.get("siblings", []):  # other repositories of the application, built from their own uploaded source
-        sv = {"environment": sb["env"], **limits, "build": {"context": f"./siblings/{sb['name']}", "dockerfile": BUILD_DOCKERFILE, "network": policy["build_network"], "labels": labels, "no_cache": True},
+        sv = {"environment": sb["env"], **limits, "build": {"context": f"./siblings/{sb['name']}", "dockerfile": BUILD_DOCKERFILE, "network": policy["build_network"], "labels": labels},
               "depends_on": {d: {"condition": "service_healthy" if services[d].get("healthcheck") else "service_started"} for d in sb["depends_on"]}}
         if proxy_url:
             sv["build"]["args"] = {k: proxy_url for k in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy")}
@@ -182,8 +184,8 @@ def compose_file(p: dict, env_id: str, policy: dict = POLICY, proxy_url: str = "
     app = {"environment": a["env"], **limits,
            "depends_on": {d: {"condition": "service_healthy" if services[d].get("healthcheck") else "service_started"} for d in a["depends_on"]}}
     if "build" in a:
-        # no_cache: nothing from an earlier assessment's build is reused (the cache is also pruned on destroy)
-        app["build"] = {"context": "./src", "dockerfile": BUILD_DOCKERFILE, "network": policy["build_network"], "labels": labels, "no_cache": True}
+        # build cache: reused between builds of the same product only (see cache_scope); layers are keyed by content, so a changed file, Dockerfile line or base image digest rebuilds from that step
+        app["build"] = {"context": "./src", "dockerfile": BUILD_DOCKERFILE, "network": policy["build_network"], "labels": labels}
         if proxy_url:  # Docker's predefined proxy build args: visible to RUN steps, never stored in the image history
             app["build"]["args"] = {k: proxy_url for k in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy")}
     else:
@@ -231,7 +233,7 @@ BUILD_DOCKERFILE = ".srif.Dockerfile"  # the repository's Dockerfile, plus SRIF'
 MAVEN_SETTINGS = ".srif-maven-settings.xml"
 
 
-def maven_settings(host: str, port: int, user: str, secret: str, mirror: tuple[str, str] | None = None, servers: list[tuple[str, str, str]] | None = None) -> str:
+def maven_settings(host: str, port: int, user: str, secret: str, mirror: tuple[str, str] | None = None, servers: list[tuple[str, str, str]] | None = None, props: dict | None = None) -> str:
     """Maven ignores HTTPS_PROXY, so builds get the egress proxy through settings.xml (one entry per repository scheme).
     mirror = (URL, token) of the GitLab Maven virtual registry: Maven Central is then fetched through GitLab's cache, with the token sent as a Deploy-Token header."""
     from xml.sax.saxutils import escape
@@ -244,6 +246,9 @@ def maven_settings(host: str, port: int, user: str, secret: str, mirror: tuple[s
                  f"<servers><server><id>srif-central</id><configuration><httpHeaders><property><name>Deploy-Token</name><value>{escape(mirror[1])}</value></property></httpHeaders></configuration></server>{login}</servers>")
     elif login:
         extra = f"<servers>{login}</servers>"
+    if props:  # variables a POM expects from GitLab CI (see ci_vars): defined here so ${CI_API_V4_URL} in a repository URL resolves
+        extra += ("<profiles><profile><id>srif-ci</id><properties>" + "".join(f"<{k}>{escape(v)}</{k}>" for k, v in props.items())
+                  + "</properties></profile></profiles><activeProfiles><activeProfile>srif-ci</activeProfile></activeProfiles>")
     return f'<?xml version="1.0"?>\n<settings>{extra}<proxies>{proxies}</proxies></settings>\n'
 
 
@@ -268,12 +273,25 @@ def pom_repositories(src: str) -> list[tuple[str, str]]:
     return found
 
 
+def ci_vars(env: Env) -> dict:
+    """GitLab CI variables a POM may put in its repository URL (HostedPage: ${CI_API_V4_URL}/groups/${CI_PROJECT_NAMESPACE_ID}/-/packages/maven), which only exist inside GitLab CI.
+    Taken from the first GitLab group packages connection in scope: its API URL and group id."""
+    for c in env.credentials:
+        m = re.match(r"(https://[^/]+/api/v4)/groups/(\d+)/-/packages/maven", c.get("url", ""))
+        if m and c["purpose"] in ("packages", "both"):
+            return {"CI_API_V4_URL": m.group(1), "CI_PROJECT_NAMESPACE_ID": m.group(2)}
+    return {}
+
+
 def maven_logins(env: Env, src: str) -> list[tuple[str, str, str]]:
     """Packages connections matching a repository the POMs declare (same URL): [(repository id, username, token)]. Nothing else gets a login."""
     norm = lambda u: u.strip().rstrip("/").lower()
     creds = [c for c in env.credentials if c["purpose"] in ("packages", "both") and MIRROR_MARK not in c.get("url", "")]
     out = []
+    vars_ = ci_vars(env)
     for rid, url in pom_repositories(src):
+        for k, v in vars_.items():
+            url = url.replace("${" + k + "}", v)
         c = next((c for c in creds if norm(c.get("url", "")) == norm(url)), None)
         if c and rid not in [o[0] for o in out]:
             out.append((rid, c.get("username") or "token", c["token"]))
@@ -409,7 +427,8 @@ def prepare_build(env: Env, name: str = "app"):
             env.used.append({"credential": mc["name"], "host": mc["host"], "used_for": "Maven build stages: Maven Central fetched through the GitLab Maven virtual registry"})
             env.say(f"Maven: public libraries come through the GitLab Maven virtual registry ({mc['name']}).")
         with open(os.path.join(src, MAVEN_SETTINGS), "w") as fh:
-            fh.write(maven_settings(POLICY["proxy_host"], POLICY["proxy_port"], env.id, env.proxy_secret, (mc["url"], mc["token"]) if mc else None, maven_logins(env, src)))
+            fh.write(maven_settings(POLICY["proxy_host"], POLICY["proxy_port"], env.id, env.proxy_secret, (mc["url"], mc["token"]) if mc else None, maven_logins(env, src),
+                                  ci_vars(env) if any("${CI_" in u for _, u in pom_repositories(src)) else None))
         os.chmod(os.path.join(src, MAVEN_SETTINGS), 0o600)
         ignore = os.path.join(src, ".dockerignore")
         if os.path.isfile(ignore):  # a repository that ignores everything by default must still send our settings file
@@ -527,6 +546,36 @@ def pull_images(env: Env, images: list[str], t: int):
     env.artifacts["base-images.json"] = json.dumps({"allowed": env.base_images, "pulled": record}, indent=1)
 
 
+def built_images() -> list[tuple[str, str]]:
+    """(id, name) of images SRIF built, newest first. On this host the legacy builder is in use (no buildx): its cache is the layers of images that still exist, so these ARE the cache."""
+    out = subprocess.run(["docker", "images", "--filter", "label=srif.managed=true", "--format", "{{.ID}}|{{.Repository}}:{{.Tag}}|{{.CreatedAt}}"], capture_output=True, text=True).stdout
+    rows = sorted((l.split("|") for l in out.splitlines() if l.count("|") == 2), key=lambda r: r[2], reverse=True)
+    return [(r[0], r[1]) for r in rows]
+
+
+def trim_built_images(keep: int):
+    for img_id, _ in built_images()[keep:]:
+        subprocess.run(["docker", "rmi", img_id], capture_output=True)  # refused if a container still uses it: never forced
+
+
+def cache_scope(env: Env):
+    """The daemon's build cache is shared by builds of one product and by nothing else: when the product changes (or is not known), the cache is emptied first.
+    ponytail: one cache for the whole host, flushed on a product switch, which is right while builds run one at a time (strix.max_concurrent 1); per-product builders if they ever overlap."""
+    marker = os.path.join(WORKDIR, ".build-cache-product")
+    try:
+        last = open(marker).read()
+    except OSError:
+        last = None
+    if last != env.product:
+        trim_built_images(0)  # another product's built images (the legacy builder's cache) go; in-use ones are refused
+        subprocess.run(["docker", "builder", "prune", "-af"], capture_output=True)  # and the BuildKit cache, if this host ever has it
+        with open(marker, "w") as fh:
+            fh.write(env.product)
+        env.say(f"Build cache emptied: it last served {'product ' + last if last else 'an unknown product'}, this sandbox is for {'product ' + env.product if env.product else 'no product'}.")
+    else:
+        env.say(f"Build cache kept: this product's earlier builds are reused where nothing they depend on changed.")
+
+
 def step_build(env: Env, t: int):
     a = env.plan["app"]
     images, buildable = [], []
@@ -549,6 +598,7 @@ def step_build(env: Env, t: int):
         buildable.append(sb["name"])
     pull_images(env, list(dict.fromkeys(images)), POLICY["minutes"]["pull"] * 60)
     if buildable:
+        cache_scope(env)
         rc, out = _run(env, _dc(env, "build", *buildable), t)  # no --pull: only the images pulled above are used
         if rc:
             why = [l.strip()[:240] for l in (out or "").splitlines() if re.search(r"error|failed|unauthorized|forbidden|not found|denied", l, re.I)][-4:]
@@ -657,6 +707,11 @@ def step_deploy(env: Env, t: int):
         rc, _ = _run(env, _dc(env, "up", "-d", "--no-build", "--wait", "--wait-timeout", str(t), *support), t + 30)
         if rc:
             raise RuntimeError("a supporting service did not become healthy before its setup steps could run")
+        if env.has_support:  # the files the setup steps read: copied in, read-only for the service's user, never mounted from the host
+            for svc in sorted({st["service"] for st in pre}):
+                rc, _ = _run(env, _dc(env, "cp", "./support/.", f"{svc}:/srif-support"), 300)
+                if rc:
+                    raise RuntimeError(f"could not copy the supporting files into {svc}")
         for st in pre:
             env.say(f"Setup in {st['service']} (before the application starts): {' '.join(st['command'])}")
             rc, _ = _run(env, _dc(env, "exec", "-T", st["service"], *st["command"]), t)
@@ -747,14 +802,13 @@ def _run_step(env: Env, s: str):
 def destroy(env: Env):
     env.destroyed = True
     if os.path.isdir(env.dir):
-        _run(env, _dc(env, "down", "-v", "--rmi", "local", "--remove-orphans", "-t", "5"), 300, stoppable=False)
+        _run(env, _dc(env, "down", "-v", "--remove-orphans", "-t", "5"), 300, stoppable=False)  # the built images stay: the classic builder's cache IS the images' layers (see cache_scope, trim_built_images)
     shutil.rmtree(env.dir, ignore_errors=True)
     # Base images go too (a private image must not be usable by the next sandbox without its key), unless another sandbox uses them.
     in_use = {i for e in ENVS.values() if e is not env and not e.destroyed for i in e.pulled}
     for img in [i for i in env.pulled if i not in in_use]:
         subprocess.run(["docker", "image", "rm", img], capture_output=True)
-    # ponytail: prunes all unused build cache on the host; per-sandbox builders if two concurrent builds ever need isolating from each other
-    subprocess.run(["docker", "builder", "prune", "-af"], capture_output=True)
+    trim_built_images(8)  # the cache stays for the next build of this product; it is bounded, and emptied when the product changes
 
 
 def reap_all():
@@ -772,8 +826,7 @@ def reap_all():
     for cid in subprocess.run(["docker", "ps", "-aq", "--filter", "name=srif-strix-"], capture_output=True, text=True).stdout.split():
         subprocess.run(["docker", "rm", "-f", cid], capture_output=True)  # Strix's own wrapper container, if the executor crashed mid-run
     shutil.rmtree(STRIX_WORKDIR, ignore_errors=True)  # a mount point: its contents go, the directory itself may stay
-    os.makedirs(STRIX_WORKDIR, exist_ok=True)
-    subprocess.run(["docker", "builder", "prune", "-af"], capture_output=True)
+    os.makedirs(STRIX_WORKDIR, exist_ok=True)  # the build cache is kept across a restart: cache_scope empties it if the product differs or is unknown
     # pulled base images are tracked in memory only, so after a restart every image no container uses is removed (the executor's own is in use)
     # ...except the Strix runner image (built by hand, label srif.keep): its removal here made every later test fail with exit 125
     subprocess.run(["docker", "image", "prune", "-af", "--filter", "label!=srif.keep=true"], capture_output=True)
@@ -930,7 +983,7 @@ def create(body: dict):
     with LOCK:
         if len(ENVS) >= POLICY["max_envs"]:
             raise HTTPException(429, f"executor is at its limit of {POLICY['max_envs']} environments")
-        env = Env(id=uuid.uuid4().hex[:12], label=str(body.get("label", ""))[:80], plan=p, registries=regs, base_images=bases, credentials=creds)
+        env = Env(id=uuid.uuid4().hex[:12], label=str(body.get("label", ""))[:80], plan=p, product=str(body.get("product", "")).strip().lower()[:64], registries=regs, base_images=bases, credentials=creds)
         ENVS[env.id] = env
     os.makedirs(env.dir)
     proxy = f"http://{env.id}:{env.proxy_secret}@{POLICY['proxy_host']}:{POLICY['proxy_port']}"
@@ -967,6 +1020,33 @@ async def upload(env_id: str, request: Request):
         os.remove(archive)
     env.has_source = True
     env.say(f"Source received ({size // 1024} KB).")
+    return status(env)
+
+
+@app.put("/environments/{env_id}/support", dependencies=[Depends(auth)])
+async def upload_support(env_id: str, request: Request):
+    """Supporting repositories (database scripts and the like): data for setup steps, never built or run. Copied into the supporting services at /srif-support."""
+    env = get(env_id)
+    if env.has_support or env.state == "running":
+        raise HTTPException(409, "supporting files already uploaded")
+    archive, size, cap = os.path.join(env.dir, "support.tar.gz"), 0, POLICY["max_source_mb"] << 20
+    with open(archive, "wb") as fh:
+        async for chunk in request.stream():
+            size += len(chunk)
+            if size > cap:
+                raise HTTPException(413, f"supporting files larger than {POLICY['max_source_mb']} MB")
+            fh.write(chunk)
+    dest = os.path.join(env.dir, "support")
+    os.mkdir(dest)
+    try:
+        with tarfile.open(archive) as t:
+            t.extractall(dest, filter="data")  # refuses absolute paths, traversal, devices and links out of the tree
+    except (tarfile.TarError, OSError) as e:
+        raise HTTPException(422, f"bad archive: {e}")
+    finally:
+        os.remove(archive)
+    env.has_support = True
+    env.say(f"Supporting files received ({size // 1024} KB).")
     return status(env)
 
 

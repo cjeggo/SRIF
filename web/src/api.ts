@@ -41,6 +41,7 @@ export type Application = {
   cost_centre: string; criticality: string; testing_policy: string; jira_project: string; product: string;
   exposure: string; data_sensitivity: string; pci_scope: boolean;
   environments: Env[]; repositories: string[];
+  supporting_repos: { path: string; note: string }[];
 };
 export type Observation = {
   application: string; repository: string; ecosystem: string; name: string; version: string;

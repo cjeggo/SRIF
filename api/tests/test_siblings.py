@@ -20,8 +20,8 @@ def test_sibling_validation():
     assert validate({**PLAN, "siblings": [{**SIB, "name": "app"}]}, repositories=KNOWN)[1]
     assert validate({**PLAN, "siblings": [{**SIB, "repository": "../etc"}]}, repositories=KNOWN)[1]
     assert validate({**PLAN, "siblings": [{**SIB, "image": "evil"}]}, repositories=KNOWN)[1]  # a sibling is built from source, never an arbitrary image
-    four = [{**SIB, "name": f"s{i}"} for i in range(6)]
-    assert any("at most 5" in e for e in validate({**PLAN, "app": {**APP, "depends_on": []}, "siblings": four}, repositories=KNOWN)[1])
+    four = [{**SIB, "name": f"s{i}"} for i in range(11)]
+    assert any("at most 10" in e for e in validate({**PLAN, "app": {**APP, "depends_on": []}, "siblings": four}, repositories=KNOWN)[1])
     assert validate({**PLAN, "siblings": [{**SIB, "depends_on": ["nope"]}]}, repositories=KNOWN)[1]
 
 
@@ -35,7 +35,7 @@ def test_compose_builds_siblings_from_their_own_source_and_publishes_nothing():
     p, _ = validate(PLAN, repositories=KNOWN)
     c = compose_file(p, "e1", proxy_url="http://e1:s@172.17.0.1:3128")
     e = c["services"]["engine"]
-    assert e["build"]["context"] == "./siblings/engine" and e["build"]["no_cache"] is True and e["networks"] == ["sbx"] and "ports" not in e
+    assert e["build"]["context"] == "./siblings/engine" and "no_cache" not in e["build"] and e["networks"] == ["sbx"] and "ports" not in e
     assert e["depends_on"] == {"db": {"condition": "service_started"}} or "db" in e["depends_on"]
     assert c["services"]["app"]["depends_on"]["engine"] == {"condition": "service_started"}
     assert c["networks"]["sbx"]["internal"] is True and e["build"]["args"]["HTTPS_PROXY"].startswith("http://e1:")
@@ -133,3 +133,17 @@ def test_strix_run_has_its_own_proxy_identity_and_allow_list():
 if __name__ == "__main__":
     test_sibling_validation(); test_partial_plans_may_omit_build_and_port_but_complete_ones_may_not(); test_compose_builds_siblings_from_their_own_source_and_publishes_nothing()
     test_executor_prepares_each_build_context(); test_worker_fills_a_sibling_from_its_repository_and_packs_it(); test_model_sees_the_siblings_key_files_but_only_those_asked_for(); test_a_failed_start_names_the_service_that_is_unhealthy_or_has_stopped(); test_span_noise_is_dropped_and_exceptions_are_kept(); test_a_logged_stack_trace_is_reduced_to_its_message_and_root_cause(); test_strix_run_has_its_own_proxy_identity_and_allow_list(); print("ok")
+
+
+def test_reviewer_refuses_known_wastes():
+    from app.reviewer import review
+    base = {"app": {"depends_on": ["db"]}, "services": [{"name": "db", "image": "postgres:16", "env": {}}], "siblings": [{"name": "eng", "depends_on": ["db"], "env": {}}], "setup": []}
+    new = {**base, "services": [{"name": "db", "image": "postgres:16", "env": {"PGPORT": "5434"}}]}
+    assert any("non-default port" in e for e in review(new, base, None, {}, {}, []))
+    assert any("identical" in e for e in review(base, base, None, {}, {}, []))
+    assert any("apk" in e for e in review(base, None, None, {"eng": "FROM alpine\nRUN apk upgrade --no-cache\n"}, {}, ["registry.npmjs.org"]))
+    assert not review(base, None, None, {"eng": "FROM alpine\nRUN apk add curl\n"}, {}, ["dl-cdn.alpinelinux.org"])
+    fixed = {**base, "setup": [{"service": "db", "command": ["psql"]}]}  # something about db changed; the diagnosis is about eng, which depends on db
+    assert not review(fixed, base, {"service": "eng"}, {}, {}, [])
+    other = {**base, "app": {"depends_on": ["db"], "env": {"X": "1"}}}  # only the app changed; the diagnosis is about eng
+    assert any("nothing about eng" in e for e in review(other, base, {"service": "eng"}, {}, {}, []))

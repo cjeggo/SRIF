@@ -16,6 +16,8 @@ KINDS = {
                 "description": "Searches a whole repository's source for NEW weaknesses and adds what it finds as findings (the application is never built or run). It does not judge findings already on the list: for one of those, run a code review from the finding. Findings a later scan no longer reports become no longer detected. Read-only; spends an LLM budget."},
     "app-test": {"label": "Full application test (sandbox)", "target": "repository", "active": False, "source": "strix-app",
                  "description": "Builds everything of one application in the disposable sandbox and lets Strix attack it black box (URLs only, no source). Touches no live system. What it proves becomes findings. Spends an LLM budget."},
+    "sandbox-dast": {"label": "Sandbox DAST", "target": "repository", "active": False, "source": "strix-sandbox",
+                     "description": "Builds the application, with the supporting repositories (database scripts and so on) set on it, in a disposable sandbox and lets Strix attack it black box. Touches no live system and writes no findings: the run, its evidence and what Strix reported stay on the run."},
     "dynamic": {"label": "Dynamic assessment (sandbox)", "target": "repository", "active": False, "source": "sandbox",
                 "description": "Builds the repository and runs it in a disposable sandbox on the execution VM, probes it, keeps the evidence and destroys the sandbox. "
                                "Touches no live system. The plan comes from the repository's Dockerfile or .srif/plan.json; no AI model is used yet."},

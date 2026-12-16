@@ -104,12 +104,13 @@ export default function Assessments({ me, fixedKind }: { me: Me; fixedKind: stri
           {open.cost && <p className="small">Cost <b>{money(open.cost.total)}</b> <span className="muted">(scan {money(open.cost.scan)}, SRIF's own model calls {money(open.cost.srif)})</span></p>}
           {open.justification && <p className="small">Justification: {open.justification}</p>}
           {open.kind === "code-review" && <p className="small muted">{open.finding ?? ""} Source only: the application was never built or run. The finding card shows the conclusion; the brief, log and evidence stay here.</p>}
+          {open.kind === "sandbox-dast" && <p className="small muted">The application was built and run in a disposable sandbox with the supporting repositories set on it, and attacked black box. Nothing was added to Findings; the log and evidence stay here.</p>}
           {open.kind === "ai-sast" && <p className="small muted">Source only: the application was never built or run. What it reported is in Findings (source Intelligent SAST); the log and Strix's own reports stay here.</p>}
-          {(open.kind === "code-review" || open.kind === "ai-sast") && typeof open.config?.scope === "string" && (
+          {(open.kind === "code-review" || open.kind === "ai-sast" || open.kind === "sandbox-dast") && typeof open.config?.scope === "string" && (
             <div className="small"><b>Scope of this result</b><pre style={{ whiteSpace: "pre-wrap", margin: "4px 0 10px" }}>{open.config.scope}</pre></div>
           )}
           <pre className="log">{open.log || "No output yet."}</pre>
-          {(open.kind === "code-review" || open.kind === "ai-sast") && <Evidence id={open.id} status={open.status} />}
+          {(open.kind === "code-review" || open.kind === "ai-sast" || open.kind === "sandbox-dast") && <Evidence id={open.id} status={open.status} />}
           <details><summary className="small muted">Authorised configuration (immutable snapshot)</summary><pre className="log">{JSON.stringify(open.config, null, 2)}</pre></details>
         </div>
       )}

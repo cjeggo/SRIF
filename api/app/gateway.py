@@ -154,6 +154,7 @@ def build_request(e: ModelEntry, system: str, user: str, max_tokens: int) -> tup
     body = {"model": e.model_id, "max_tokens": max_tokens, "messages": msgs}
     if e.route == "openrouter":
         body.update(extra_body(e))
+        body["reasoning"] = {"effort": "low"}  # ponytail: SRIF's calls are structured extraction; GLM-5.3 at its default spent 46000 tokens thinking before the answer. Per-model setting if one ever needs more.
         return (e.endpoint or ROUTES["openrouter"]).rstrip("/") + "/chat/completions", {"Authorization": f"Bearer {key_of(e)}"}, body
     return e.endpoint.rstrip("/") + "/chat/completions", ({"Authorization": f"Bearer {key_of(e)}"} if key_of(e) else {}), body
 
@@ -184,9 +185,27 @@ def spent(db: Session, assessment_id: int) -> tuple[float, int]:
 def check_budget(db: Session, assessment_id: int | None):
     if assessment_id is None:
         return
-    usd, tok = spent(db, assessment_id)
-    if usd >= float(config.get("models.budget_usd")) or tok >= float(config.get("models.budget_tokens")):
-        raise GatewayError(f"model budget for assessment {assessment_id} is used up (${usd:.2f}, {tok} tokens)")
+    usd, cap = budget_of(db, assessment_id)
+    if usd >= cap:
+        raise GatewayError(f"model budget for assessment {assessment_id} is used up (${usd:.2f} of ${cap:.2f})")
+
+
+def budget_of(db: Session, assessment_id: int) -> tuple[float, float]:
+    """(spent, cap) in USD. The cap is the Admin budget, plus one extra of the same size if a planner asked for more and it was granted (recorded in the assessment's config)."""
+    from .models import Assessment
+    a = db.get(Assessment, assessment_id)
+    return spent(db, assessment_id)[0], float(config.get("models.budget_usd")) + float((a.config or {}).get("budget_extra_usd", 0) if a else 0)
+
+
+def budget_notice(db: Session, assessment_id: int | None) -> str:
+    """Text added to a call once 80% of the run's budget is used: wrap up, and say so if it cannot finish."""
+    if assessment_id is None:
+        return ""
+    usd, cap = budget_of(db, assessment_id)
+    if usd < 0.8 * cap:
+        return ""
+    return (f"\n\n## Budget\n{usd / cap:.0%} of this run's model budget is used (${usd:.2f} of ${cap:.2f}). Wrap up: be decisive and give your best answer now. "
+            'If you truly cannot finish without more budget, add "need_more_budget": "<why, in one sentence>" to your JSON answer (it can be granted once).')
 
 
 def complete(db: Session, e: ModelEntry, system: str, user: str, purpose: str, assessment_id: int | None = None, max_tokens: int = 1024) -> dict:

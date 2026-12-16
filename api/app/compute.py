@@ -28,9 +28,9 @@ class Executor:
             raise ProviderError(f"Executor refused {method} {path} ({r.status_code}): {r.text[:1500]}")
         return r.json()
 
-    def provision(self, plan: dict, label: str, registries: list[str], base_images: list[str], credentials: list[dict] | None = None) -> dict:
-        """credentials: registry logins in scope for this product (name, kind, host, purpose, username, token). Held by the executor in memory for this sandbox only."""
-        return self._call("POST", "/environments", json={"plan": plan, "label": label, "registries": registries, "base_images": base_images, "credentials": credentials or []})
+    def provision(self, plan: dict, label: str, registries: list[str], base_images: list[str], credentials: list[dict] | None = None, product: str = "") -> dict:
+        """product: whose build cache the sandbox may share. credentials: registry logins in scope for this product (name, kind, host, purpose, username, token). Held by the executor in memory for this sandbox only."""
+        return self._call("POST", "/environments", json={"plan": plan, "label": label, "registries": registries, "base_images": base_images, "credentials": credentials or [], "product": product})
 
     def upload(self, env_id: str, archive_path: str) -> dict:
         with open(archive_path, "rb") as fh:
@@ -39,6 +39,10 @@ class Executor:
     def upload_sibling(self, env_id: str, name: str, archive_path: str) -> dict:
         with open(archive_path, "rb") as fh:
             return self._call("PUT", f"/environments/{env_id}/source/{name}", content=fh, headers={"Content-Type": "application/gzip"}, timeout=600)
+
+    def upload_support(self, env_id: str, archive_path: str) -> dict:
+        with open(archive_path, "rb") as fh:
+            return self._call("PUT", f"/environments/{env_id}/support", content=fh, headers={"Content-Type": "application/gzip"}, timeout=600)
 
     def start(self, env_id: str, step: str) -> dict:
         return self._call("POST", f"/environments/{env_id}/steps/{step}")

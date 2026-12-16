@@ -8,7 +8,7 @@ type Entry = {
   status: string; approved_by: string; approved_at: string | null; approval_note: string; data_allowed: string[]; review_expires: string | null; strix_extra_body: string;
 };
 type Call = { at: string; entry: string; purpose: string; host: string; tokens: number; cost_usd: number; assessment_id: number | null; outcome: string; note: string };
-type Data = { credentials: Cred[]; entries: Entry[]; tasks: Record<string, string>; uses: Record<string, number>; budget: { usd: string; tokens: string }; calls: Call[] };
+type Data = { credentials: Cred[]; entries: Entry[]; tasks: Record<string, string>; uses: Record<string, number>; budget: { usd: string }; calls: Call[] };
 type Form = { id?: number; name: string; route: string; model_id: string; endpoint: string; credential_id: number | null; hosts: Host[]; price_in: number; price_out: number;
   data_allowed: string[]; approve: boolean; approval_note: string };
 
@@ -24,7 +24,7 @@ export default function Models() {
   const [err, setErr] = useState("");
   const [msg, setMsg] = useState<Record<number, string>>({});
   const [uses, setUses] = useState<Record<string, number | null>>({});
-  const [budget, setBudget] = useState({ usd: "", tokens: "" });
+  const [budget, setBudget] = useState({ usd: "" });
   const [saved, setSaved] = useState("");
   const [cform, setCform] = useState<{ id?: number; name: string; provider: string; api_key: string } | null>(null);
   const load = () => api<Data>("/admin/models").then((x) => { setD(x); setUses(x.uses); setBudget(x.budget); });
@@ -58,7 +58,7 @@ export default function Models() {
   const saveUses = async () => {
     setErr(""); setSaved("");
     try {
-      await api("/admin/models-uses", "PUT", { uses, budget_usd: Number(budget.usd), budget_tokens: Number(budget.tokens) });
+      await api("/admin/models-uses", "PUT", { uses, budget_usd: Number(budget.usd) });
       setSaved("Saved"); load();
     } catch (x) { setErr((x as Error).message); }
   };
@@ -211,7 +211,6 @@ export default function Models() {
         </table>
         <div className="row">
           <label className="inline">Budget per assessment: $<input type="number" step="any" min="0" value={budget.usd} onChange={(e) => setBudget({ ...budget, usd: e.target.value })} style={{ minWidth: 80, width: 90 }} /></label>
-          <label className="inline"><input type="number" step="any" min="0" value={budget.tokens} onChange={(e) => setBudget({ ...budget, tokens: e.target.value })} style={{ minWidth: 100, width: 110 }} /> tokens</label>
           <button className="primary" onClick={saveUses}>Save</button>{saved && <span className="muted small">{saved}</span>}
         </div>
       </div>

@@ -16,6 +16,7 @@ MIGRATIONS = [
     "ALTER TABLE observations ADD COLUMN IF NOT EXISTS commit_sha varchar(64) NOT NULL DEFAULT ''",
     "ALTER TABLE users ADD COLUMN IF NOT EXISTS active boolean NOT NULL DEFAULT true",
     "ALTER TABLE findings ADD COLUMN IF NOT EXISTS kev_detail json NOT NULL DEFAULT '{}'::json",
+    "ALTER TABLE applications ADD COLUMN IF NOT EXISTS supporting_repos json NOT NULL DEFAULT '[]'::json",
     "ALTER TABLE applications ADD COLUMN IF NOT EXISTS exposure varchar(16) NOT NULL DEFAULT 'unknown'",
     "ALTER TABLE applications ADD COLUMN IF NOT EXISTS data_sensitivity varchar(16) NOT NULL DEFAULT 'unknown'",
     "ALTER TABLE findings ALTER COLUMN source_id TYPE varchar(200)",

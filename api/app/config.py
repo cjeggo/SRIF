@@ -22,6 +22,8 @@ REGISTRY = {
     "jira.issue_type": dict(group="Jira", label="Issue type", secret=False, default="Task"),
     "jira.risk_register_project": dict(group="Jira", label="Company Risk Register Project", secret=False,
                                        hint="Jira project key of the company risk register. SRIF's 'Add to company risk register' button creates the risk issue here. Blank in stub mode uses RISKREG."),
+    "dsari.agent": dict(group="Dynamic assessment", label="Planner may read the repositories on request (on or off)", secret=False, default="off",
+                        hint="On: for a Sandbox DAST run the planning model may ask to list, read and search the checked-out repositories (redacted, bounded, read-only) before it answers. Everything it reads goes to the planning model on the same route as the key files. Off: one call with the key files only."),
     "sync.enabled": dict(group="Automatic sync", label="Daily automatic sync (on or off)", secret=False, default="on",
                          hint="Once a day each application gets a GitLab inventory sync, a GitLab findings import and an OSV refresh. Applications are spread over the window below, never all at once."),
     "sync.start_hour_utc": dict(group="Automatic sync", label="Window start (hour, UTC, 1 to 23)", secret=False, default="1", number=True),
@@ -58,8 +60,7 @@ REGISTRY = {
     "dsari.app_timeout_minutes": dict(group="Strix tests (Intelligent SAST, Targeted)", label="Full application test: time limit per run (minutes)", secret=False, default="60", number=True),
     "models.uses": dict(group="Models", label="Which model does what", secret=False, default="", hint="JSON of task to model entry id. Set in Admin > Models."),
     "models.budget_usd": dict(group="Models", label="SRIF's own model calls: budget per run (USD)", secret=False, default="5", number=True,
-                              hint="Covers SRIF's own model calls in one run (repository analysis, build plans, the exploitability brief and conclusion). It does not limit what Strix itself spends: that is set per flow under Strix limits."),
-    "models.budget_tokens": dict(group="Models", label="SRIF's own model calls: budget per run (tokens)", secret=False, default="400000", number=True),
+                              hint="Covers SRIF's own model calls in one run (repository analysis, build plans, agents, the exploitability brief and conclusion). At 80% every call is told to wrap up. A planner that cannot finish may ask once for more: it is granted one extra budget of the same size and recorded in the run log. Then calls stop. It does not limit what Strix itself spends: that is set per flow under Strix limits."),
     "strix.max_concurrent": dict(group="External DAST (Strix)", label="Max concurrent jobs (every run type)", secret=False, default="1", number=True),
     "strix.cap_budget_usd": dict(group="External DAST budgets (Strix)", label="External DAST: hard cap on budget (USD)", secret=False, default="50", number=True,
                                  hint="No profile can exceed this. Lowering it also clamps existing profiles."),
@@ -105,7 +106,7 @@ def validate(key: str, value: str) -> str | None:
             return "must be JSON"
     if key == "dsari.strix_scan_mode":
         return None if value in ("quick", "standard", "deep") else "must be quick, standard or deep"
-    if key == "sync.enabled":
+    if key in ("sync.enabled", "dsari.agent"):
         return None if value.lower() in ("on", "off") else "must be on or off"
     if key == "sync.start_hour_utc" and value.replace(".", "", 1).isdigit() and not 1 <= float(value) <= 23:
         return "must be between 1 and 23"

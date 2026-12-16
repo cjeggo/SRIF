@@ -10,7 +10,7 @@ Plan shape:
            "http": true | false (false for a batch job or worker with no web server: port and health_path are ignored), "stay_seconds": 20},
    "services": [{"name": "db", "image": "postgres:16", "env": {...}, "command": ["postgres", "-c", "fsync=off"], "healthcheck": ["pg_isready", "-U", "app"]}],
    "siblings": [{"name": "decision-engine", "repository": "group/decision-engine", "build": {"dockerfile": "Dockerfile"}, "port": 8081, "env": {...}, "health_path": "/", "depends_on": ["db"]}]
-              (other repositories of the same application, built from source and run beside the app; at most 5),
+              (other repositories of the same application, built from source and run beside the app; at most 10),
    "setup": [{"service": "app", "command": ["./migrate.sh"]}],
    "tests": [{"name": "home page", "method": "GET", "path": "/", "expect_status": 200}, {"name": "stays running", "type": "process"}],
    "unknowns": ["what the preparer could not establish"]}
@@ -32,7 +32,7 @@ DEFAULT_ALLOWED_IMAGES = ("postgres", "mysql", "mariadb", "mongo", "redis", "rab
 DEFAULT_HEALTH = {"postgres": ["pg_isready"], "mysql": ["mysqladmin", "ping", "-h", "localhost"], "mariadb": ["healthcheck.sh", "--connect"],
                   "redis": ["redis-cli", "ping"], "mongo": ["mongosh", "--quiet", "--eval", "db.runCommand({ping:1})"],
                   "rabbitmq": ["rabbitmq-diagnostics", "-q", "ping"], "pulsar": ["curl", "-sf", "http://localhost:8080/admin/v2/brokers/health"]}
-LIMITS = {"siblings": 5, "services": 6, "setup": 30, "tests": 30, "env": 50, "argv": 30, "arg_len": 1000, "env_len": 2000, "unknowns": 30}
+LIMITS = {"siblings": 10, "services": 6, "setup": 30, "tests": 30, "env": 50, "argv": 30, "arg_len": 1000, "env_len": 2000, "unknowns": 30}
 
 
 def _repo(image: str) -> str:
