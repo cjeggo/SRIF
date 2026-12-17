@@ -2,13 +2,17 @@
 invented and nothing real is reachable: the sandbox is isolated and thrown away. Placeholders (${...}) and masked values are skipped, so a template yields no credential."""
 import json
 import os
+import re
 
 MAX_BYTES = 2_000_000
 LIMIT = 6  # users and clients per realm: enough to cross roles and tenants, not a dump
 
 
+PH = "@@PH@@"  # where a ${...} placeholder stood: the file is a template, and a value made of one is not a credential
+
+
 def literal(v) -> bool:
-    return isinstance(v, str) and bool(v) and "${" not in v and set(v) != {"*"} and not v.startswith("$")
+    return isinstance(v, str) and bool(v) and PH not in v and "${" not in v and set(v) != {"*"} and not v.startswith("$")
 
 
 def realm_of(doc) -> dict | None:
@@ -22,7 +26,7 @@ def realm_of(doc) -> dict | None:
         users.append({"username": u["username"], "password": pw, "roles": [r for r in (u.get("realmRoles") or []) if isinstance(r, str)][:6], "temporary": any(c.get("temporary") for c in u.get("credentials") or [] if isinstance(c, dict))})
     clients = [{"client_id": c["clientId"], "public": bool(c.get("publicClient")), "secret": c.get("secret") if literal(c.get("secret")) else "", "password_grant": bool(c.get("directAccessGrantsEnabled")),
                 "service_account": bool(c.get("serviceAccountsEnabled"))}
-               for c in doc.get("clients") or [] if isinstance(c, dict) and literal(c.get("clientId")) and c.get("enabled", True) and not c["clientId"].endswith(("-realm", "broker", "account", "account-console", "admin-cli", "security-admin-console"))]
+               for c in doc.get("clients") or [] if isinstance(c, dict) and literal(c.get("clientId")) and c.get("enabled", True) and not c["clientId"].endswith(("-realm", "broker", "account", "account-console", "admin-cli", "security-admin-console", "realm-management"))]
     if not users and not clients:
         return None
     return {"realm": doc["realm"], "users": users[:LIMIT], "clients": clients[:LIMIT]}
@@ -35,16 +39,21 @@ def find(support_root: str) -> list[dict]:
         dn[:] = [d for d in dn if d != ".git"]
         for f in sorted(fs):
             path = os.path.join(dp, f)
-            if not f.endswith(".json") or os.path.islink(path) or os.path.getsize(path) > MAX_BYTES:
+            if not f.endswith((".json", ".json.template")) or os.path.islink(path) or os.path.getsize(path) > MAX_BYTES:
                 continue
             try:
                 with open(path, errors="replace") as fh:
-                    r = realm_of(json.load(fh))
+                    raw = fh.read()
+                try:
+                    doc = json.loads(re.sub(r"\$\{[^}]*\}", PH, raw))  # a placeholder inside a string
+                except ValueError:
+                    doc = json.loads(re.sub(r"\$\{[^}]*\}", f'"{PH}"', raw))  # a placeholder standing alone as a value
+                r = realm_of(doc)
             except (ValueError, OSError):
                 continue
             if r:
                 out.append({**r, "source": os.path.relpath(path, support_root)})
-    return out[:3]
+    return out[:6]
 
 
 def text(realms: list[dict], host: str = "keycloak", port: int = 8080) -> str:

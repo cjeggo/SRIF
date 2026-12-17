@@ -14,10 +14,15 @@ def test_users_and_clients_come_only_from_the_teams_realm_file(tmp_path):
                                                   {"clientId": "tmpl", "secret": "${CLIENT_SECRET}"}, {"clientId": "account"}],
                      "users": [{"username": "alice", "enabled": True, "credentials": [{"type": "password", "value": "pw1"}], "realmRoles": ["admin"]}, {"username": "bob", "credentials": [{"type": "password", "value": "${BOB_PW}"}]},
                                {"username": "off", "enabled": False, "credentials": [{"type": "password", "value": "x"}]}]})
+    (tmp_path / "local" / "kc" / "acme-realm-export.json.template").write_text('{"realm": "acme", "clients": [{"clientId": "shop-portal", "publicClient": true, "directAccessGrantsEnabled": true, "secret": ${S}}, {"clientId": "realm-management"}], "users": [{"username": "acme-user", "credentials": [{"type": "password", "value": "acme-user"}]}]}')
     (tmp_path / "local" / "other.json").write_text('{"name": "not a realm"}')
     (tmp_path / "local" / "bad.json").write_text("{nope")
     r = identities.find(str(tmp_path))
-    assert len(r) == 1 and r[0]["source"] == "local/kc/realm.json"
+    assert {x["realm"] for x in r} == {"mp", "acme"}  # a .json.template is read too, even with an unquoted placeholder in it
+    acme = next(x for x in r if x["realm"] == "acme")
+    assert [c["client_id"] for c in acme["clients"]] == ["shop-portal"] and acme["clients"][0]["secret"] == "" and acme["users"][0]["password"] == "acme-user"
+    r = [x for x in r if x["realm"] == "mp"]
+    assert r[0]["source"] == "local/kc/realm.json"
     assert [c["client_id"] for c in r[0]["clients"]] == ["portal", "svc", "tmpl"] and r[0]["clients"][2]["secret"] == ""  # a placeholder is not a secret; built-in clients are not test clients
     assert [(u["username"], u["password"]) for u in r[0]["users"]] == [("alice", "pw1"), ("bob", "")]  # a disabled user is not offered; a placeholder password is not given
     t = identities.text(r, "kc", 8080)

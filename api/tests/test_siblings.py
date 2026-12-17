@@ -166,3 +166,23 @@ def test_lessons_are_kept_per_repository_and_reach_the_planner_text():
     assert "schema dme does not exist" in t and "g/dme" in t and "password is 'password'" in t and "g/mp" not in t.split("###")[0]
     assert lessons.text_for(db, ["g/none"]) == ""
     db.query(SiblingLesson).delete(); db.commit()
+
+
+def test_a_gitlab_hiccup_on_a_source_download_is_retried_but_a_real_refusal_is_not(monkeypatch):
+    from app import worker as w
+    monkeypatch.setattr(w.time, "sleep", lambda s: None)
+    monkeypatch.setattr(w, "log", lambda *a, **k: None)
+    calls = []
+    def flaky(db, a, work, base, token, target):
+        calls.append(1)
+        if len(calls) < 3:
+            raise w.Stop('GitLab returned 503 for the repository archive: {"message":"503 Service Unavailable"}')
+        return "src", "sha"
+    monkeypatch.setattr(w, "fetch_once", flaky)
+    assert w.fetch_repo(None, None, "/nonexistent", "b", "t") == ("src", "sha") and len(calls) == 3
+    calls.clear()
+    monkeypatch.setattr(w, "fetch_once", lambda *a: (calls.append(1), (_ for _ in ()).throw(w.Stop("GitLab returned 404 for the project.")))[1])
+    try:
+        w.fetch_repo(None, None, "/nonexistent", "b", "t"); assert False
+    except w.Stop:
+        assert len(calls) == 1

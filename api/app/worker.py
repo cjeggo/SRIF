@@ -70,6 +70,19 @@ MAX_ARCHIVE_MB = 500
 
 
 def fetch_repo(db, a: Assessment, work: str, base: str, token: str, target: str | None = None) -> tuple[str, str]:
+    """fetch_once, tried three times when GitLab is briefly unwell (5xx, 429, a dropped connection): a hiccup on a source download must not end a run. Anything else is final."""
+    for n in range(3):
+        try:
+            return fetch_once(db, a, work, base, token, target)
+        except (Stop, httpx.TransportError) as e:
+            if n == 2 or not (isinstance(e, httpx.TransportError) or re.match(r"GitLab returned (5\d\d|429)\b", str(e))):
+                raise
+            log(db, a, f"GitLab was not ready ({str(e).splitlines()[0][:80]}); trying again in {10 * (n + 1)} s.")
+            shutil.rmtree(os.path.join(work, "src"), ignore_errors=True)
+            time.sleep(10 * (n + 1))
+
+
+def fetch_once(db, a: Assessment, work: str, base: str, token: str, target: str | None = None) -> tuple[str, str]:
     """Download the default branch as an archive over the same API the connector uses (read-only, no git, no token in any command line)."""
     pid = quote(target or a.target, safe="")
     with httpx.Client(base_url=f"{base}/api/v4", headers={"PRIVATE-TOKEN": token}, timeout=60, follow_redirects=True) as c:
