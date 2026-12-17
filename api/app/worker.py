@@ -17,7 +17,7 @@ from urllib.parse import quote, urlparse
 
 import httpx
 
-from . import autosync, composeseed, config, exploit, extdast, gateway, lessons, modelprep, pentest, pentest_store, scope
+from . import autosync, composeseed, config, exploit, extdast, gateway, identities, lessons, modelprep, pentest, pentest_store, scope
 from .db import SessionLocal
 from . import agent_link, compute, plan as planlib, prepare, reviewer, scans
 from .models import Application, Assessment, EvidenceArtifact, Finding, ImageSubstitution, Observation, RegistryConnection, now
@@ -746,7 +746,11 @@ def run_dynamic(db, a: Assessment):
         if a.kind == "sandbox-dast":
             sup_archive, sup_text = fetch_support(db, a, work, base, token)
             seed = composeseed.load(os.path.join(work, "support")) if sup_archive else {}
-            a.config = {**a.config, "support_text": sup_text, "seed": seed, "seed_text": composeseed.text_for(seed)}
+            realms = identities.find(os.path.join(work, "support")) if sup_archive else []
+            kc = next((n for n, d in (seed.get("services") or {}).items() if "keycloak" in d.get("image", "")), "keycloak")
+            a.config = {**a.config, "support_text": sup_text, "seed": seed, "seed_text": composeseed.text_for(seed), "accounts_text": identities.text(realms, kc)}
+            if realms:
+                log(db, a, f"Test identities for the attacker, from the team's own files: {identities.summary(realms)}.")
             if seed:
                 log(db, a, f"The team's own compose file ({', '.join(seed['source'])}) defines {', '.join(seed['services'])}: the plan is pinned to those definitions, the model does not rewrite them.")
             db.commit()
@@ -934,7 +938,7 @@ def strix_app(db, a: Assessment, entry, ex: compute.Executor, env_id: str, p: di
         if not targets:
             raise Stop("Nothing in this application listens on a port (it is a batch job or worker), so there is nothing for Strix to attack over the network.", "requires_intervention")
         standins = a.config.get("standins") or []
-        brief = exploit.app_brief(db.get(Application, a.application_id).name, targets, scope.standins_text(standins))
+        brief = exploit.app_brief(db.get(Application, a.application_id).name, targets, scope.standins_text(standins), a.config.get("accounts_text", ""))
         keep(db, a, "exploit/brief.txt", brief)
         log(db, a, f"Black-box brief written from the sandbox layout (no model call, no source). Targets: {', '.join(u for _, u, _ in targets)}.")
         stage(db, a, "assessing")
