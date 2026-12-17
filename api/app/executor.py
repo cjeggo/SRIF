@@ -172,6 +172,10 @@ def compose_file(p: dict, env_id: str, policy: dict = POLICY, proxy_url: str = "
         svc = {"image": s["image"], "environment": s["env"], **limits}
         if s.get("command"):
             svc["command"] = s["command"]  # an argument list, validated by the controller
+        if s.get("entrypoint"):
+            svc["entrypoint"] = s["entrypoint"]
+        if s.get("user"):
+            svc["user"] = s["user"]
         if s["healthcheck"]:
             svc["healthcheck"] = {"test": ["CMD", *s["healthcheck"]], "interval": "3s", "timeout": "5s", "retries": 60}
         services[s["name"]] = svc
@@ -664,38 +668,90 @@ def exit_detail(env: Env, service: str = "app") -> str:
     return text
 
 
-def wait_siblings(env: Env, t: int):
-    """Start the supporting services and the sibling services first and wait until each sibling answers (or has stayed up), so the application finds them running."""
-    sibs = env.plan.get("siblings", [])
-    names = [s["name"] for s in env.plan["services"]] + [s["name"] for s in sibs]
-    rc, _ = _run(env, _dc(env, "up", "-d", "-V", "--no-build", "--wait", "--wait-timeout", str(t), *names), t + 30)
+def service_states(env: Env) -> dict:
+    """service -> (state, health, exit code) of every container of the sandbox except the probe."""
+    _, ps = _run(env, _dc(env, "ps", "-a", "--format", "{{.Service}}|{{.State}}|{{.Health}}|{{.ExitCode}}"), 30, keep=False)
+    out = {}
+    for line in ps.splitlines():
+        w = line.strip().split("|")
+        if len(w) >= 4 and w[0] != "probe":
+            out[w[0]] = (w[1], w[2], w[3])
+    return out
+
+
+def wait_all(env: Env, names: list, t: int) -> dict:
+    """Wait until EVERY named service has settled (healthy, stopped, or unhealthy) and return {name: 'healthy' | 'exited (code N)' | 'unhealthy' | 'not healthy in time'}.
+    It never stops at the first failure: one attempt must show everything that is wrong, because each attempt costs minutes."""
+    end, res = time.time() + t, {}
+    while True:
+        states = service_states(env)
+        for n in names:
+            state, health, code = states.get(n, ("missing", "", ""))
+            if state in ("exited", "dead", "missing"):
+                res[n] = f"exited (code {code})" if state != "missing" else "was never created"
+            elif health == "unhealthy":
+                res[n] = "unhealthy"
+            elif state == "running" and health in ("healthy", ""):
+                res[n] = "healthy"
+        if len(res) == len(names) or time.time() > end:
+            return {n: res.get(n, "not healthy in time") for n in names}
+        time.sleep(3)
+
+
+def wait_ready(env: Env, items: list, t: int) -> dict:
+    """items: [(name, http, port, path, stay_seconds)] of siblings and the application. Polls them together until each answers (HTTP below 500, or has stayed up for its
+    time when it has no web server), has stopped, or time is up. Returns {name: 'ready' | the reason it is not}."""
+    end, res, last, first = time.time() + t, {}, {}, {}
+    while len(res) < len(items):
+        for name, http, port, path, stay in items:
+            if name in res:
+                continue
+            state, code = app_state(env, name)
+            if state in ("exited", "dead"):
+                res[name] = f"exited (code {code}) before answering"
+            elif http:
+                status, body = _probe(env, "GET", path, name, port)
+                if status != "000" and int(status) < 500:
+                    env.say(f"{name} ready: GET {path} answered {status}.")
+                    res[name] = "ready"
+                else:
+                    last[name] = f"HTTP {status} {' '.join(body.split())[:400]}"
+            else:
+                first.setdefault(name, time.time())
+                if time.time() - first[name] >= stay:
+                    env.say(f"{name} still running after {stay}s (no HTTP: judged by staying up).")
+                    res[name] = "ready"
+        if time.time() > end:
+            for name, http, port, path, stay in items:
+                res.setdefault(name, f"never answered GET {path} without a server error; last answer: {last.get(name, 'none')}")
+            break
+        time.sleep(3)
+    return res
+
+
+def prestart_files(env: Env, services: list):
+    """Create the services that take `files` (without starting them), copy the files in, so entrypoints and init scripts are there when the container starts.
+    The source is only ever an uploaded supporting repository, inside this sandbox's own folder."""
+    plan = {s["name"]: s for s in env.plan.get("services", [])}
+    todo = [n for n in services if plan.get(n, {}).get("files")]
+    if not todo:
+        return
+    if not env.has_support:
+        raise RuntimeError(f"service {todo[0]} takes files from a supporting repository, but none was uploaded (set it on the application)")
+    rc, out = _run(env, _dc(env, "up", "--no-start", "-V", "--no-build", *todo), 300)
     if rc:
-        bad = failed_service(env)
-        if bad:
-            env.say(exit_detail(env, bad[0])[-3000:])
-            raise RuntimeError(f"{bad[0]} {bad[1]} while starting; the cause is in {'app-exit.txt' if bad[0] == 'app' else 'exit-' + bad[0] + '.txt'}")
-        raise RuntimeError(f"start failed (exit {rc}): a supporting service or sibling did not become healthy")
-    end = time.time() + t
-    for sb in sibs:
-        if not sb.get("http", True):
-            time.sleep(min(sb.get("stay_seconds", 20), 20))
-            state, code = app_state(env, sb["name"])
-            if state in ("exited", "dead"):
-                env.say(exit_detail(env, sb["name"])[-3000:])
-                raise RuntimeError(f"sibling {sb['name']} exited (code {code}); the cause is in exit-{sb['name']}.txt")
-            continue
-        while True:
-            status, body = _probe(env, "GET", sb["health_path"], sb["name"], sb["port"])
-            if status != "000" and int(status) < 500:
-                env.say(f"Sibling {sb['name']} ready: GET {sb['health_path']} answered {status}.")
-                break
-            state, code = app_state(env, sb["name"])
-            if state in ("exited", "dead"):
-                env.say(exit_detail(env, sb["name"])[-3000:])
-                raise RuntimeError(f"sibling {sb['name']} exited (code {code}) before answering; the cause is in exit-{sb['name']}.txt")
-            if time.time() > end:
-                raise RuntimeError(f"sibling {sb['name']} never answered GET {sb['health_path']} without a server error; last answer: HTTP {status} {' '.join(body.split())[:600]}")
-            time.sleep(3)
+        raise RuntimeError(f"could not create {', '.join(todo)} to copy files into them: {' '.join(out.split())[-300:]}")
+    root = os.path.realpath(os.path.join(env.dir, "support"))
+    for n in todo:
+        for f in plan[n]["files"]:
+            src = os.path.realpath(os.path.join(root, f["from"]))
+            if not (src == root or src.startswith(root + os.sep)) or not os.path.exists(src):
+                raise RuntimeError(f"files for {n}: '{f['from']}' is not in the uploaded supporting repositories")
+            rel = "./" + os.path.relpath(src, env.dir) + ("/." if os.path.isdir(src) else "")
+            rc, out = _run(env, _dc(env, "cp", rel, f"{n}:{f['to']}"), 120)
+            if rc:
+                raise RuntimeError(f"could not copy {f['from']} into {n}:{f['to']}: {' '.join(out.split())[-200:]}")
+            env.say(f"Copied {f['from']} into {n}:{f['to']} before it starts.")
 
 
 def step_key(st: dict) -> str:
@@ -710,60 +766,67 @@ def keep_setup(old_cf: dict, new_cf: dict, ran: set) -> set:
 
 
 def step_deploy(env: Env, t: int):
+    """Start everything and report EVERYTHING that is wrong, not the first thing. Supporting services first (files copied in before they start; each one's setup runs as
+    soon as it is healthy), then the siblings, then the application, each stage even if an earlier one had failures, so one attempt shows every independent fault."""
     end = time.time() + t
-    support = [sv["name"] for sv in env.plan.get("services", [])]
-    pre = [st for st in env.plan["setup"] if st["service"] in support]
-    if pre:  # a schema, a realm or topics must exist before the application and siblings start: start the supporting services alone, seed them, then everything
-        rc, _ = _run(env, _dc(env, "up", "-d", "-V", "--no-build", "--wait", "--wait-timeout", str(t), *support), t + 30)
-        if rc:
-            raise RuntimeError("a supporting service did not become healthy before its setup steps could run")
+    left = lambda: max(30, int(end - time.time()))
+    plan = env.plan
+    support = [sv["name"] for sv in plan.get("services", [])]
+    sibs = [x for x in plan.get("siblings", [])]
+    failures: dict = {}
+    pre = [st for st in plan["setup"] if st["service"] in support]
+    prestart_files(env, support)
+    rc, out = _run(env, _dc(env, "up", "-d", "-V", "--no-build", "probe", *support), left())
+    if rc:
+        raise RuntimeError(f"supporting services did not start: {' '.join(out.split())[-400:]}")
+    if support:
+        states = wait_all(env, support, left())
+        failures.update({n: r for n, r in states.items() if r != "healthy"})
+        healthy = [n for n, r in states.items() if r == "healthy"]
         if env.has_support:  # the files the setup steps read: copied in, read-only for the service's user, never mounted from the host
-            for svc in sorted({st["service"] for st in pre}):
+            for svc in sorted({st["service"] for st in pre} & set(healthy)):
                 rc, _ = _run(env, _dc(env, "cp", "./support/.", f"{svc}:/srif-support"), 300)
                 if rc:
-                    raise RuntimeError(f"could not copy the supporting files into {svc}")
+                    failures[svc] = "could not copy the supporting files into it"
         for st in pre:
+            if st["service"] not in healthy or st["service"] in failures:
+                continue  # its own failure is reported; a setup step cannot run in a service that is not up
             if step_key(st) in env.setup_ran:
                 env.say(f"Setup in {st['service']} already done in this sandbox (service unchanged): {' '.join(st['command'])[:120]}")
                 continue
             env.say(f"Setup in {st['service']} (before the application starts): {' '.join(st['command'])}")
-            rc, _ = _run(env, _dc(env, "exec", "-T", st["service"], *st["command"]), t)
+            rc, _ = _run(env, _dc(env, "exec", "-T", st["service"], *st["command"]), left())
             if rc:
-                raise RuntimeError(f"setup step failed in {st['service']} (exit {rc})")
-            env.setup_ran.add(step_key(st))
-        env.pre_setup_done = True
-    if env.plan.get("siblings"):  # after the seeding: a sibling that runs migrations needs its schema first (#110, #111, #113 all died here)
-        wait_siblings(env, t)
-    rc, _ = _run(env, _dc(env, "up", "-d", "-V", "--no-build", "--wait", "--wait-timeout", str(t)), t + 30)
+                failures[st["service"]] = f"setup step failed (exit {rc}): {' '.join(st['command'])[:200]}"
+            else:
+                env.setup_ran.add(step_key(st))
+        env.pre_setup_done = bool(pre)
+    if sibs:
+        names = [x["name"] for x in sibs]
+        rc, out = _run(env, _dc(env, "up", "-d", "-V", "--no-build", *names), left())
+        if rc:
+            for n in names:
+                failures.setdefault(n, f"not started: {' '.join(out.split())[-300:]}")
+        else:
+            res = wait_ready(env, [(x["name"], x.get("http", True), x["port"], x["health_path"], x.get("stay_seconds", 20)) for x in sibs], left())
+            failures.update({n: r for n, r in res.items() if r != "ready"})
+    a = plan["app"]
+    rc, out = _run(env, _dc(env, "up", "-d", "-V", "--no-build", "app"), left())
     if rc:
-        bad = failed_service(env)
-        if bad:
-            env.say(exit_detail(env, bad[0])[-3000:])
-            raise RuntimeError(f"{bad[0]} {bad[1]} while starting; the cause is in {'app-exit.txt' if bad[0] == 'app' else 'exit-' + bad[0] + '.txt'}")
-        raise RuntimeError(f"start failed (exit {rc}): a supporting service or the application did not become healthy")
-    if not env.plan["app"].get("http", True):  # no web server: it is ready when it has stayed up for the time the plan names
-        stay = env.plan["app"].get("stay_seconds", 20)
-        until = time.time() + stay
-        while time.time() < until:
-            state, code = app_state(env)
-            if state in ("exited", "dead"):
-                env.say(exit_detail(env)[-3000:])
-                raise RuntimeError(f"application exited (code {code}) within {stay}s of starting; the cause is in app-exit.txt")
-            time.sleep(2)
-        env.say(f"Application still running after {stay}s (no HTTP: judged by staying up).")
-        return
-    path = env.plan["app"]["health_path"]
-    while time.time() < end:  # readiness by probing, not a fixed delay
-        status, _ = _probe(env, "GET", path)
-        if status != "000" and int(status) < 500:
-            env.say(f"Application ready: GET {path} answered {status}.")
-            return
-        state, code = app_state(env)
-        if state in ("exited", "dead"):  # stop waiting for an application that has already stopped
-            env.say(exit_detail(env)[-3000:])
-            raise RuntimeError(f"application exited (code {code}) before answering; the cause is in app-exit.txt")
-        time.sleep(3)
-    raise RuntimeError(f"application never answered GET {path} without a server error")
+        failures["app"] = f"not started: {' '.join(out.split())[-300:]}"
+    else:
+        res = wait_ready(env, [("app", a.get("http", True), a.get("port"), a["health_path"], a.get("stay_seconds", 20))], left())
+        if res["app"] != "ready":
+            failures["app"] = res["app"]
+    for n, why in failures.items():  # what each failed service left behind: stored as evidence and shown to the planner
+        try:
+            env.say(exit_detail(env, n)[-1500:])
+        except RuntimeError:
+            pass
+    if failures:
+        raise RuntimeError(f"{len(failures)} service(s) failed: " + "; ".join(f"{n} {why}" + f" (cause in {'app-exit.txt' if n == 'app' else 'exit-' + n + '.txt'})" for n, why in failures.items()))
+    if a.get("http", True):
+        env.say(f"Application ready: GET {a['health_path']} answered.")
 
 
 def step_setup(env: Env, t: int):

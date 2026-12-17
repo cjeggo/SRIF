@@ -17,7 +17,7 @@ from urllib.parse import quote, urlparse
 
 import httpx
 
-from . import autosync, config, exploit, extdast, gateway, lessons, modelprep, pentest, pentest_store, scope
+from . import autosync, composeseed, config, exploit, extdast, gateway, lessons, modelprep, pentest, pentest_store, scope
 from .db import SessionLocal
 from . import agent_link, compute, plan as planlib, prepare, reviewer, scans
 from .models import Application, Assessment, EvidenceArtifact, Finding, ImageSubstitution, Observation, RegistryConnection, now
@@ -378,7 +378,7 @@ def revise(db, a: Assessment, entry, src: str, prev: dict | None, failure: str, 
 
 def _revise(db, a: Assessment, entry, src: str, prev: dict | None, failure: str, logs: str, n: int, analysis: dict | None = None, siblings: list | None = None, first: bool = False, sibling_ctx: dict | None = None) -> dict:
     """Ask the model for a plan: the first one (first=True, prev is SRIF's own starting point) or a revision after a failed attempt. Returns a validated plan or stops as 'requires intervention'."""
-    ctx = {**modelprep.gather(src), "support": a.config.get("support_text", ""), "scout": a.config.get("scout_text", "")}
+    ctx = {**modelprep.gather(src), "support": a.config.get("support_text", ""), "scout": a.config.get("scout_text", ""), "lessons": a.config.get("lessons_text", ""), "seed": a.config.get("seed_text", "")}
     log(db, a, f"Sending {len(ctx['files'])} key files ({ctx['bytes']} characters; {ctx['redactions']} secret-looking values replaced; {len(ctx['skipped'])} files withheld) to {entry.name}.")
     record = {"model": entry.name, "attempt": n, "files_sent": [f["path"] for f in ctx["files"]], "withheld": ctx["skipped"], "redactions": ctx["redactions"]}
     diag = ""
@@ -429,6 +429,10 @@ def _revise(db, a: Assessment, entry, src: str, prev: dict | None, failure: str,
             log(db, a, f"The planner asked for more model budget: {str(ask)[:300]}. Granted once: ${config.get('models.budget_usd')} more.")
         else:
             log(db, a, f"The planner asked for more model budget again ({str(ask)[:200]}). The extra was already granted; not granted twice.")
+    if a.config.get("seed") and isinstance(proposed, dict):  # the team's own definitions replace the model's version of the same services
+        proposed, pinned = composeseed.pin(proposed, a.config["seed"])
+        if pinned:
+            log(db, a, "Pinned to the team's compose file: " + "; ".join(x.split(" uses ")[0] for x in pinned) + ".")
     app_ = proposed.get("app") if isinstance(proposed.get("app"), dict) else {}
     dtext = proposed.pop("dockerfile_text", None) or app_.pop("dockerfile_text", None)  # not part of the plan format: applied here, then recorded as stand-ins (models sometimes nest them in app)
     dsubs = proposed.pop("image_substitutions", None) or app_.pop("image_substitutions", None)
@@ -732,7 +736,10 @@ def run_dynamic(db, a: Assessment):
         sup_archive = ""
         if a.kind == "sandbox-dast":
             sup_archive, sup_text = fetch_support(db, a, work, base, token)
-            a.config = {**a.config, "support_text": sup_text}
+            seed = composeseed.load(os.path.join(work, "support")) if sup_archive else {}
+            a.config = {**a.config, "support_text": sup_text, "seed": seed, "seed_text": composeseed.text_for(seed)}
+            if seed:
+                log(db, a, f"The team's own compose file ({', '.join(seed['source'])}) defines {', '.join(seed['services'])}: the plan is pinned to those definitions, the model does not rewrite them.")
             db.commit()
         bases = planlib.image_patterns(config.get("dsari.base_images"))[0]
         product = db.get(Application, a.application_id).product

@@ -223,3 +223,85 @@ def test_a_kept_sandbox_takes_a_revised_plan_and_repeats_only_setup_that_must_re
     except Exception as ex:
         assert "still running" in str(ex.detail)
     x.ENVS.pop("abc123")
+
+
+def test_service_files_entrypoint_and_user_are_validated():
+    ok = {**GOOD, "services": [{"name": "db", "image": "quay.io/keycloak/keycloak:26", "entrypoint": ["/init/start.sh"], "user": "root",
+                                "files": [{"from": "local-repo/init-scripts/keycloak", "to": "/keycloak-init"}]}]}
+    p, errs = validate(ok)
+    assert errs == [] and p["services"][0]["entrypoint"] == ["/init/start.sh"] and p["services"][0]["user"] == "root" and p["services"][0]["files"][0]["to"] == "/keycloak-init"
+    c = compose_file(p, "e1")["services"]["db"]
+    assert c["entrypoint"] == ["/init/start.sh"] and c["user"] == "root" and "files" not in c and "volumes" not in c  # files are copied by the executor, never mounted
+    def bad(**kw):
+        return validate({**GOOD, "services": [{"name": "db", "image": "postgres:16", **kw}]})[1]
+    assert bad(files=[{"from": "../etc/passwd", "to": "/x"}]) and bad(files=[{"from": "/etc/passwd", "to": "/x"}]) and bad(files=[{"from": "a/b/../c", "to": "/x"}])
+    assert bad(files=[{"from": "r/p", "to": "/proc/x"}]) and bad(files=[{"from": "r/p", "to": "/var/run/docker.sock"}]) and bad(files=[{"from": "r/p", "to": "rel"}])
+    assert bad(files=[{"from": "r/p", "to": "/x", "mode": "rw"}]) and bad(user="root; rm") and bad(entrypoint="sh -c x")
+    assert validate({**GOOD, "services": [{"name": "db", "image": "postgres:16", "user": "1000:1000"}]})[1] == []
+
+
+def _fake_env(monkeypatch, tmp_path, plan, states, probes=None):
+    """An Env whose docker calls are recorded; `states` is what `compose ps` reports (service -> state|health|exit)."""
+    from app import executor as x
+    monkeypatch.setattr(x, "WORKDIR", str(tmp_path))
+    p, errs = validate(plan)
+    assert errs == [], errs
+    env = x.Env(id="dep1", label="t", plan=p)
+    os.makedirs(env.dir)
+    calls = []
+
+    def run(e, cmd, t, **k):
+        calls.append(cmd)
+        if "ps" in cmd and "{{.Service}}|{{.State}}|{{.Health}}|{{.ExitCode}}" in cmd:
+            return 0, "\n".join(f"{n}|{v}" for n, v in states.items())
+        if "ps" in cmd:
+            return 0, "running 0"
+        return 0, ""
+    monkeypatch.setattr(x, "_run", run)
+    monkeypatch.setattr(x, "_probe", lambda e, m, path, svc="app", port=None: (probes or {}).get(svc, ("000", "")))
+    monkeypatch.setattr(x, "app_state", lambda e, svc="app": ((states.get(svc) or "running||0").split("|")[0], (states.get(svc) or "||0").split("|")[2]))
+    monkeypatch.setattr(x, "exit_detail", lambda e, svc="app": f"detail of {svc}")
+    monkeypatch.setattr(x.time, "sleep", lambda s: None)
+    return x, env, calls
+
+
+def test_deploy_reports_every_failure_and_still_runs_the_setup_of_healthy_services(monkeypatch, tmp_path):
+    plan = {**GOOD, "services": [{"name": "db", "image": "postgres:16"}, {"name": "kc", "image": "quay.io/keycloak/keycloak:26"}],
+            "setup": [{"service": "db", "command": ["psql", "-c", "create schema x"]}, {"service": "kc", "command": ["kcadm.sh", "x"]}]}
+    x, env, calls = _fake_env(monkeypatch, tmp_path, plan, {"db": "running|healthy|0", "kc": "running|unhealthy|0", "app": "exited||1"})
+    try:
+        x.step_deploy(env, 600); assert False
+    except RuntimeError as e:
+        msg = str(e)
+    assert "2 service(s) failed" in msg and "kc unhealthy" in msg and "app exited (code 1" in msg  # both, in one attempt
+    ran = [c[-3:] for c in calls if "exec" in c]
+    assert ["psql", "-c", "create schema x"] in ran and not any("kcadm.sh" in c for c in calls)  # db's setup ran; kc's could not
+    assert env.setup_ran == {x.step_key(plan_s) for plan_s in env.plan["setup"][:1]}
+
+
+def test_deploy_succeeds_when_everything_is_up(monkeypatch, tmp_path):
+    x, env, calls = _fake_env(monkeypatch, tmp_path, GOOD, {"db": "running|healthy|0", "app": "running||0"}, probes={"app": ("200", "ok")})
+    x.step_deploy(env, 600)
+    assert any("probe" in c for c in calls if "up" in c)
+
+
+def test_files_for_a_service_must_come_from_an_uploaded_supporting_repository(monkeypatch, tmp_path):
+    plan = {**GOOD, "services": [{"name": "db", "image": "postgres:16", "files": [{"from": "local/init", "to": "/docker-entrypoint-initdb.d"}]}]}
+    x, env, calls = _fake_env(monkeypatch, tmp_path, plan, {"db": "running|healthy|0", "app": "running||0"}, probes={"app": ("200", "")})
+    try:
+        x.prestart_files(env, ["db"]); assert False
+    except RuntimeError as e:
+        assert "none was uploaded" in str(e)
+    env.has_support = True
+    os.makedirs(os.path.join(env.dir, "support", "local", "init"))
+    open(os.path.join(env.dir, "support", "local", "init", "a.sql"), "w").write("select 1")
+    x.prestart_files(env, ["db"])
+    cp = [c for c in calls if "cp" in c][0]
+    assert cp[-2:] == ["./support/local/init/.", "db:/docker-entrypoint-initdb.d"]  # directory contents, into the container before it starts
+    os.symlink("/etc", os.path.join(env.dir, "support", "local", "escape"))
+    plan["services"][0]["files"] = [{"from": "local/escape", "to": "/x"}]
+    env.plan = validate(plan)[0]
+    try:
+        x.prestart_files(env, ["db"]); assert False
+    except RuntimeError as e:
+        assert "not in the uploaded supporting repositories" in str(e)  # a link out of the repository is refused

@@ -8,7 +8,10 @@ Resource limits and timeouts are policy, set by the executor, and never read fro
 Plan shape:
   {"app": {"build": {"dockerfile": "Dockerfile"} | "image": "...", "port": 8080, "env": {...}, "health_path": "/", "depends_on": ["db"],
            "http": true | false (false for a batch job or worker with no web server: port and health_path are ignored), "stay_seconds": 20},
-   "services": [{"name": "db", "image": "postgres:16", "env": {...}, "command": ["postgres", "-c", "fsync=off"], "healthcheck": ["pg_isready", "-U", "app"]}],
+   "services": [{"name": "db", "image": "postgres:16", "env": {...}, "command": ["postgres", "-c", "fsync=off"], "healthcheck": ["pg_isready", "-U", "app"],
+                 "entrypoint": ["/bin/sh", "/init/start.sh"], "user": "root" | "1000" | "app:app",
+                 "files": [{"from": "support-repo/init-scripts/postgres", "to": "/docker-entrypoint-initdb.d"}]}],
+              (files: copied into the service BEFORE it starts, from a supporting repository the application names; read from there only, never from the host)
    "siblings": [{"name": "decision-engine", "repository": "group/decision-engine", "build": {"dockerfile": "Dockerfile"}, "port": 8081, "env": {...}, "health_path": "/", "depends_on": ["db"]}]
               (other repositories of the same application, built from source and run beside the app; at most 10),
    "setup": [{"service": "app", "command": ["./migrate.sh"]}],
@@ -25,6 +28,10 @@ DOCKERFILE = re.compile(r"^(?!/)(?!.*\.\.)[A-Za-z0-9._/-]{1,200}$")
 PATH = re.compile(r"^/[\x21-\x7e]{0,500}$")  # printable, no spaces
 METHODS = {"GET", "HEAD", "POST", "PUT", "DELETE", "OPTIONS", "PATCH"}
 RESERVED = {"app", "probe"}
+USER = re.compile(r"^([a-z_][a-z0-9_-]{0,31}|[0-9]{1,6})(:([a-z_][a-z0-9_-]{0,31}|[0-9]{1,6}))?$")
+FILE_FROM = re.compile(r"^(?!/)(?!.*(^|/)\.\.(/|$))[A-Za-z0-9._ -]+(/[A-Za-z0-9._ -]+)*$")  # supporting repository name, then a path inside it
+FILE_TO = re.compile(r"^/(?!.*(^|/)\.\.(/|$))[A-Za-z0-9._/-]{1,200}$")
+FILE_TO_DENIED = ("/proc", "/sys", "/dev", "/var/run/docker.sock", "/run/docker.sock")
 
 # Supporting-service images the controller will pull. Prefix match on the repository part (before the tag).
 DEFAULT_ALLOWED_IMAGES = ("postgres", "mysql", "mariadb", "mongo", "redis", "rabbitmq", "memcached", "bitnami/kafka", "apache/kafka", "apachepulsar/pulsar",
@@ -32,7 +39,7 @@ DEFAULT_ALLOWED_IMAGES = ("postgres", "mysql", "mariadb", "mongo", "redis", "rab
 DEFAULT_HEALTH = {"postgres": ["pg_isready"], "mysql": ["mysqladmin", "ping", "-h", "localhost"], "mariadb": ["healthcheck.sh", "--connect"],
                   "redis": ["redis-cli", "ping"], "mongo": ["mongosh", "--quiet", "--eval", "db.runCommand({ping:1})"],
                   "rabbitmq": ["rabbitmq-diagnostics", "-q", "ping"], "pulsar": ["curl", "-sf", "http://localhost:8080/admin/v2/brokers/health"]}
-LIMITS = {"siblings": 10, "services": 6, "setup": 30, "tests": 30, "env": 50, "argv": 30, "arg_len": 1000, "env_len": 2000, "unknowns": 30}
+LIMITS = {"siblings": 10, "services": 10, "files": 20, "setup": 30, "tests": 30, "env": 50, "argv": 30, "arg_len": 1000, "env_len": 2000, "unknowns": 30}
 
 
 def _repo(image: str) -> str:
@@ -58,6 +65,28 @@ def _keys(d, allowed: set, where: str, errs: list) -> bool:
     if extra:
         errs.append(f"{where}: fields not allowed: {', '.join(sorted(extra))}")
     return True
+
+
+def _files(v, where: str, errs: list) -> list[dict]:
+    """Files copied into a service before it starts: {"from": "<supporting repository>/<path>", "to": "/absolute/path"}. The source can only be an uploaded supporting
+    repository (the executor checks it exists), never a host path; the target cannot be a device, process or Docker socket path."""
+    if not v:
+        return []
+    if not isinstance(v, list) or len(v) > LIMITS["files"]:
+        errs.append(f"{where} must be a list of at most {LIMITS['files']}")
+        return []
+    out = []
+    for i, f in enumerate(v):
+        if not _keys(f, {"from", "to"}, f"{where}[{i}]", errs):
+            continue
+        src, dst = f.get("from"), f.get("to")
+        if not (isinstance(src, str) and FILE_FROM.match(src)):
+            errs.append(f"{where}[{i}].from must be '<supporting repository>/<path inside it>' with no '..' and no leading '/'")
+        elif not (isinstance(dst, str) and FILE_TO.match(dst) and not any(dst == d or dst.startswith(d + "/") for d in FILE_TO_DENIED)):
+            errs.append(f"{where}[{i}].to must be an absolute path (not /proc, /sys, /dev or a Docker socket)")
+        else:
+            out.append({"from": src, "to": dst})
+    return out
 
 
 def _argv(v, where: str, errs: list) -> list[str]:
@@ -148,7 +177,7 @@ def validate(plan, allowed_images=DEFAULT_ALLOWED_IMAGES, repositories=None, par
         w = f"services[{i}]"
         if isinstance(s, dict) and "depends_on" in s:  # the controller starts supporting services together and waits for health: ordering is not the model's to set, so drop it instead of refusing the plan
             s = {k: v for k, v in s.items() if k != "depends_on"}
-        if not _keys(s, {"name", "image", "env", "healthcheck", "command"}, w, errs):
+        if not _keys(s, {"name", "image", "env", "healthcheck", "command", "entrypoint", "user", "files"}, w, errs):
             continue
         n, img = s.get("name", ""), s.get("image", "")
         if not isinstance(n, str) or not NAME.match(n) or n in RESERVED or n in names:
@@ -160,7 +189,13 @@ def validate(plan, allowed_images=DEFAULT_ALLOWED_IMAGES, repositories=None, par
         names.add(n)
         hc = _argv(s["healthcheck"], f"{w}.healthcheck", errs) if s.get("healthcheck") else default_health(str(img))
         cmd = _argv(s["command"], f"{w}.command", errs) if s.get("command") else []
-        out["services"].append({"name": n, "image": img, "env": _env(s.get("env"), f"{w}.env", errs), "healthcheck": hc, "command": cmd})
+        ep = _argv(s["entrypoint"], f"{w}.entrypoint", errs) if s.get("entrypoint") else []
+        user = s.get("user", "")
+        if user and not (isinstance(user, str) and USER.match(user)):
+            errs.append(f"{w}.user must be a user name or number (optionally name:group)")
+            user = ""
+        files = _files(s.get("files"), f"{w}.files", errs)
+        out["services"].append({"name": n, "image": img, "env": _env(s.get("env"), f"{w}.env", errs), "healthcheck": hc, "command": cmd, "entrypoint": ep, "user": user, "files": files})
 
     sibs = plan.get("siblings") or []
     if not isinstance(sibs, list) or len(sibs) > LIMITS["siblings"]:
