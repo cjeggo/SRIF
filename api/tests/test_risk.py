@@ -67,3 +67,25 @@ def test_a_proven_medium_rates_as_high_and_a_proven_finding_does_not_lift_an_unr
     assert lv([f("H", None, 8.0), f("H2", "exploitable", 8.0)]) == "Critical" and lv([f("C", "exploitable", 9.5)]) == "Critical"  # a proven high is critical; the top does not overflow
     res = meth.assess(app, [f("M", "exploitable", 5.0)], [], date.today())
     assert [s["step"] for s in res["steps"]][:2] == ["Technical severity", "Exploit evidence"] and "counts as High, not Medium" in res["steps"][1]["detail"]
+
+
+def test_findings_list_puts_a_proven_medium_above_an_unproven_one_of_the_same_score(monkeypatch):
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from app import routes_risk as rr
+    from app.db import Base
+    from app.models import Application, Finding
+    eng = create_engine("sqlite://")
+    Base.metadata.create_all(eng)
+    with sessionmaker(eng)() as db:
+        ap = Application(name="A", product="p")
+        db.add(ap)
+        db.flush()
+        db.add(Finding(id=1, application_id=ap.id, source="semgrep", kind="code", source_id="A-high", ecosystem="code", component="c", version="", repository="r", title="h", severity_label="HIGH", cvss_score=7.5))
+        db.add(Finding(id=2, application_id=ap.id, source="strix-app", kind="exploit", source_id="B-medium-proven", ecosystem="exploit", component="c", version="", repository="r", title="m", severity_label="MEDIUM", cvss_score=5.0))
+        db.add(Finding(id=3, application_id=ap.id, source="semgrep", kind="code", source_id="C-medium", ecosystem="code", component="c", version="", repository="r", title="m2", severity_label="MEDIUM", cvss_score=6.0))
+        db.commit()
+        monkeypatch.setattr(rr, "clocks", lambda db, fs: {f.id: None for f in fs}, raising=False)
+        total, rows = rr._find(db, 0, 50)
+        order = [r["source_id"] for r in rows]
+        assert order.index("B-medium-proven") < order.index("C-medium") and order[0] in ("A-high", "B-medium-proven")  # proven Medium counts as High: above the unproven Medium, level with the High

@@ -185,9 +185,12 @@ def _find(db: Session, offset: int = 0, limit: int = 2000, hide_duplicates: bool
     if q.strip():
         like = f"%{q.strip()}%"
         st = st.filter(Finding.source_id.ilike(like) | Finding.component.ilike(like) | Finding.title.ilike(like) | Finding.location.ilike(like))
-    # Worst first: severity bucket (CVSS, or the tool's label when there is no CVSS), then known-exploited, then CVSS, then id.
+    # Worst first: severity bucket (CVSS, or the tool's label when there is no CVSS; one level higher when shown exploitable), then known-exploited, then CVSS, then id.
     rank = {"critical": 0, "high": 1, "medium": 2, "low": 3, "unrated": 4}
-    rows = sorted(st, key=lambda r: (rank.get(bucket(r[0]), 5), not r[0].kev, -(r[0].cvss_score or 0), r[0].source_id, r[0].id))
+    runs = _test_summary(db)  # finding id -> latest DSARI test and latest AI code review, and every test's verdict (needed here: a proven exploit moves a finding up the list)
+    def proven(f: Finding) -> bool:
+        return (f.id in runs or f.source in ("strix-app", "strix-dast")) and ladder.risk_state(ladder.build(f.source, runs.get(f.id, {}).get("runs", []))["headline"]) == "exploitable"
+    rows = sorted(st, key=lambda r: (max(rank.get(bucket(r[0]), 5) - (1 if proven(r[0]) else 0), 0), not r[0].kev, -(r[0].cvss_score or 0), r[0].source_id, r[0].id))  # a finding shown exploitable counts one level higher, as in the risk method
     want = {s for s in severity.lower().split(",") if s}  # severity is derived, so it is filtered here, before paging
     if want:
         rows = [r for r in rows if bucket(r[0]) in want]
@@ -213,7 +216,6 @@ def _find(db: Session, offset: int = 0, limit: int = 2000, hide_duplicates: bool
         rows = [r for r in rows if r[0].id in mine]
     elif risk_state == "accepted":
         rows = [r for r in rows if any(x["status"] == "accepted" for x in mine.get(r[0].id, []))]
-    runs = _test_summary(db)  # finding id -> latest DSARI test and latest AI code review
     if tested == "dsari":
         rows = [r for r in rows if runs.get(r[0].id, {}).get("dsari", {}).get("outcome")]
     elif tested in ("isast", "targeted", "dast", "sandbox"):  # the same ladder the Tested column shows, so the filter and the column cannot disagree
