@@ -776,9 +776,13 @@ def step_deploy(env: Env, t: int):
     failures: dict = {}
     pre = [st for st in plan["setup"] if st["service"] in support]
     prestart_files(env, support)
-    rc, out = _run(env, _dc(env, "up", "-d", "-V", "--no-build", "probe", *support), left())
-    if rc:
-        raise RuntimeError(f"supporting services did not start: {' '.join(out.split())[-400:]}")
+    with_files = [n for n in support if next(sv for sv in plan["services"] if sv["name"] == n).get("files")]
+    # -V (fresh anonymous volumes) recreates a container, which would throw away the files just copied into it: the ones that take files were created fresh by prestart_files already
+    for names, flags in ((["probe"] + [n for n in support if n not in with_files], ["-V"]), (with_files, [])):
+        if names:
+            rc, out = _run(env, _dc(env, "up", "-d", *flags, "--no-build", *names), left())
+            if rc:
+                raise RuntimeError(f"supporting services did not start: {' '.join(out.split())[-400:]}")
     if support:
         states = wait_all(env, support, left())
         failures.update({n: r for n, r in states.items() if r != "healthy"})

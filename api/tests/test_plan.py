@@ -305,3 +305,14 @@ def test_files_for_a_service_must_come_from_an_uploaded_supporting_repository(mo
         x.prestart_files(env, ["db"]); assert False
     except RuntimeError as e:
         assert "not in the uploaded supporting repositories" in str(e)  # a link out of the repository is refused
+
+
+def test_services_that_took_files_are_started_without_recreating_them(monkeypatch, tmp_path):
+    plan = {**GOOD, "services": [{"name": "db", "image": "postgres:16", "files": [{"from": "local/init", "to": "/docker-entrypoint-initdb.d"}]}]}
+    x, env, calls = _fake_env(monkeypatch, tmp_path, plan, {"db": "running|healthy|0", "app": "running||0"}, probes={"app": ("200", "")})
+    env.has_support = True
+    os.makedirs(os.path.join(env.dir, "support", "local", "init"))
+    x.step_deploy(env, 600)
+    ups = [c for c in calls if "up" in c and "-d" in c]
+    assert any("db" in c and "-V" not in c for c in ups) and not any("db" in c and "-V" in c for c in ups)  # -V would recreate it and lose the copied files
+    assert any(c for c in calls if "--no-start" in c and "db" in c)
