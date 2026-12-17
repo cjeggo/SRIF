@@ -382,6 +382,9 @@ def _revise(db, a: Assessment, entry, src: str, prev: dict | None, failure: str,
                 log(db, a, f"{reply.get('note')}.")
             record["outcome"], record["cost_usd"] = reply["outcome"], reply["cost_usd"]
             if reply["outcome"] != "ok":
+                if k == 0:  # an empty answer (no refusal text) happens now and then; one more ask before giving up
+                    log(db, a, f"{entry.name} returned no plan ({reply['outcome']}{': ' + reply['note'] if reply.get('note') else ''}). Asking again.")
+                    continue
                 raise Stop(f"{entry.name} did not return a plan ({reply['outcome']}{": " + reply["note"] if reply.get("note") else ""}). Recorded as insufficient evidence, not as safe.", "requires_intervention")
             record["reply"] = reply["text"][:8000]
             try:
