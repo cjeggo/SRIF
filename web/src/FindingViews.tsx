@@ -60,18 +60,21 @@ export function Remediation() {
 
 type ProductFinding = { id: number; product: string; title: string; endpoint: string; severity: string; state: string; application_id: number | null; application: string; linked_by: string; link_reason: string; assessment_id: number | null; origin: string; cvss: number | null; finding_id: number | null; first_seen: string; detail?: StrixBits & { description?: string; fix?: string; cwe?: string[]; confidence?: string } };
 
+const SEVPILL: Record<string, string> = { critical: "lvl-Critical", high: "lvl-High", medium: "lvl-Medium", low: "lvl-Low" };
+const SevPill = ({ s, cvss }: { s?: string; cvss?: number | null }) => s ? <span className={`pill ${SEVPILL[s.toLowerCase()] ?? "lvl-Informational"}`} title={cvss ? `CVSS ${cvss}` : "Severity reported by Strix"}>{s.charAt(0).toUpperCase() + s.slice(1).toLowerCase()}</span> : <>-</>;
+
 const ORDER: [string, string][] = [["Evidence", "Evidence: what came back"], ["proof_of_concept", "Proof of concept: how to repeat it"], ["impact", "Impact"], ["counterevidence", "What did not work, and the limits of the proof"],
   ["Confidence Rationale", "Why Strix is this confident"], ["What Would Change This Severity", "What would change the severity"], ["Technical Analysis", "Technical analysis"], ["Assumptions", "Assumptions"], ["fix", "How to fix"], ["Fix Verification", "How to check the fix"]];
 
 /** Everything Strix wrote about one issue it proved, in the order a reader needs it. Used on the issue lists and on the finding card (which already shows the description). */
 export function StrixDetail({ d, cvss, severity, skipDescription }: { d: NonNullable<ProductFinding["detail"]>; cvss?: number | null; severity?: string; skipDescription?: boolean }) {
   const text = (k: string) => (d as Record<string, unknown>)[k] as string || d.sections?.[k] || "";
-  const facts: [string, string][] = ([["Severity", severity ? `${severity}${cvss ? ` (CVSS ${cvss})` : ""}` : ""], ["Attacked", d.target ?? ""], ["Request", [d.method, d.endpoint].filter(Boolean).join(" ")], ["Weakness", (d.cwe ?? []).join(", ")],
+  const facts: [string, string][] = ([["Attacked", d.target ?? ""], ["Request", [d.method, d.endpoint].filter(Boolean).join(" ")], ["Weakness", (d.cwe ?? []).join(", ")],
     ["Strix confidence", d.confidence ?? ""], ["Effort to fix", d.fix_effort ?? ""], ["Sandbox service", d.service ? `${d.service}${d.repository ? ` (${d.repository})` : ""}` : ""], ["Found", d.found_at ?? ""],
     ["Run", d.run_id ? `#${d.run_n ?? d.run_id}: Testing > ${d.found_by?.startsWith("Sandbox") || d.found_by?.startsWith("Strix (Full") ? "Sandbox DAST" : "External DAST"}` : ""]] as [string, string][]).filter(([, v]) => v);
   return (
     <>
-      <table className="kv"><tbody>{facts.map(([k, v]) => <tr key={k}><td>{k}</td><td className="brk">{v}</td></tr>)}</tbody></table>
+      <table className="kv"><tbody>{severity && <tr><td>Severity</td><td><SevPill s={severity} cvss={cvss} />{cvss ? <span className="muted small"> CVSS {cvss}</span> : null}</td></tr>}{facts.map(([k, v]) => <tr key={k}><td>{k}</td><td className="brk">{v}</td></tr>)}</tbody></table>
       {!skipDescription && d.description && <><h4>What it is</h4><p className="pre">{d.description}</p></>}
       {ORDER.map(([k, label], n) => text(k) && <details key={k} open={n < 2}><summary><b>{label}</b></summary><pre className="log" style={{ whiteSpace: "pre-wrap" }}>{text(k)}</pre></details>)}
       {d.found_by && <p className="small muted">{d.found_by}</p>}
@@ -97,7 +100,7 @@ export function ProductFindings({ apps, me, assessmentId, origin }: { apps: Appl
       {err && <p className="error">{err}</p>}
       <table><thead><tr><th>Issue</th><th>Severity</th><th>Application</th><th>First seen</th></tr></thead><tbody>
         {rows.flatMap((r) => [
-          <tr key={r.id} className="click" onClick={() => setOpen(open === r.id ? null : r.id)}><td>{r.title}<br /><span className="muted small brk">{r.product}: {r.detail?.target ?? ""} {r.endpoint}</span></td><td>{r.severity || "-"}</td>
+          <tr key={r.id} className="click" onClick={() => setOpen(open === r.id ? null : r.id)}><td>{r.title}<br /><span className="muted small brk">{r.product}: {r.detail?.target ?? ""} {r.endpoint}</span></td><td className="nw"><SevPill s={r.severity} cvss={r.cvss} /></td>
             <td onClick={(e) => e.stopPropagation()}>{me.can_cve ? (
               <>
                 <select value={r.application_id ?? ""} onChange={(e) => e.target.value ? act(`/product-findings/${r.id}/link`, { application_id: Number(e.target.value) }) : act(`/product-findings/${r.id}/unlink`)}>
