@@ -9,14 +9,18 @@ def run(rung_kind, outcome="likely_exploitable", conf="medium", standins=0):
     return {"id": 1, "kind": rung_kind, "outcome": outcome, "confidence": conf, "standins": standins}
 
 
-def test_next_step_uses_the_sandbox_when_it_can_and_reads_only_as_the_fallback():
-    assert ev.next_step("semgrep", [], [], True) == (2, "")  # a sandbox recipe works: one build covers it, no separate read
-    assert ev.next_step("semgrep", [], [], False) == (1, "")  # no sandbox: read the source
-    assert ev.next_step("semgrep", [run("code-review")], [1], False) == (None, ev.NO_SANDBOX)  # read, and a person is needed for the rest
-    assert ev.next_step("semgrep", [run("sandbox-dast", "confirmed_exploitable", "high")], [2], True) == (None, "strong evidence")
-    assert ev.next_step("semgrep", [run("sandbox-dast", "not_currently_exploitable", "high", standins=2)], [2], True)[1].startswith("ready for External DAST")  # a weak negative is not enough: only the live rung is left
-    assert ev.next_step("semgrep", [], [2], True) == (None, ev.NOT_COVERED)  # tried, nothing came of it: no loop
-    assert ev.next_step("strix-app", [], [], True)[0] is None  # a finding Strix already proved in a sandbox is strong evidence already
+def test_escalation_reads_first_builds_only_if_weak_and_only_suggests_external_dast():
+    quoted = dict(run("code-review", "confirmed_exploitable", "high"), quoted=True)
+    assert ev.next_step("semgrep", [], [], True) == (1, "") and ev.next_step("semgrep", [], [], False) == (1, "")  # always read first, build or no build
+    assert ev.next_step("semgrep", [quoted], [1], True) == (None, ev.CODE_PROVED)  # the code shows it: no build
+    assert ev.next_step("semgrep", [dict(quoted, quoted=False)], [1], True) == (2, "")  # a read opinion without the quoted path is not enough to skip the build
+    assert ev.next_step("semgrep", [run("code-review", "not_currently_exploitable")], [1], True) == (2, "")  # a read that found no path is weak: try the sandbox
+    assert ev.next_step("semgrep", [], [1], True) == (2, "")  # a read that examined nothing: same
+    assert ev.next_step("semgrep", [run("code-review")], [1], False) == (None, ev.NO_SANDBOX)  # cannot build: suggest External DAST
+    assert ev.next_step("semgrep", [run("code-review"), run("sandbox-dast", "confirmed_exploitable", "high")], [1, 2], True) == (None, "strong evidence")
+    assert ev.next_step("semgrep", [run("code-review"), run("sandbox-dast", "not_currently_exploitable", "high", standins=2)], [1, 2], True) == (None, ev.SUGGEST)  # weak after both: suggest, never run
+    assert ev.next_step("semgrep", [], [1, 2], True) == (None, ev.SUGGEST)  # each rung once, no loop
+    assert ev.next_step("strix-app", [], [], True)[0] is None  # Strix already proved it in a sandbox
 
 
 def test_what_is_worth_testing_and_who_goes_first():
@@ -73,7 +77,7 @@ def test_dispatch_starts_one_run_at_a_time_a_person_goes_first_and_no_auto_rerun
     assert r.origin == "manual"
     ev.dispatch(db, auto_ok=False)
     a = db.query(Assessment).one()
-    assert a.kind == "code-review" and a.finding_id == f.id and r.state == "running" and r.tried == [1] and r.assessment_id == a.id
+    assert a.kind == "code-review" and a.finding_id is None and a.config["claim_ids"] == [f.id] and r.state == "running" and r.tried == [1] and r.assessment_id == a.id
     ev.dispatch(db, auto_ok=True)
     assert db.query(Assessment).count() == 1  # one run at a time
     a.status = "failed"
@@ -96,18 +100,19 @@ def test_one_sandbox_run_for_every_waiting_finding_of_an_application_most_severe
     db.add_all([mid, Assessment(application_id=ap.id, target="g/r", environment="repository", profile="scan", kind="sandbox-dast", status="completed", config={"kind": "sandbox-dast", "target": "g/r", "max_minutes": 150, "extra": "x"})])
     db.flush()
     rc, rm = ev.request(db, crit, "auto"), ev.request(db, mid, "auto")
+    rc.tried = rm.tried = [1]  # both were read and the read was not conclusive
     runs = {}
     monkeypatch.setattr(ev, "_runs", lambda db, ids: {i: runs.get(i, {}) for i in ids})
     ev.dispatch(db, auto_ok=True)
     a = db.query(Assessment).filter_by(initiator=ev.SYSTEM).one()
     assert a.kind == "sandbox-dast" and a.target == "g/r" and a.config["max_minutes"] == 150 and "extra" not in a.config and a.config["authorised_by"] == ev.SYSTEM
     assert a.config["claim_ids"] == [crit.id, mid.id] and "critical" in a.justification and "medium" in a.justification  # one build, both findings, worst first
-    assert rc.assessment_id == rm.assessment_id == a.id and rc.tried == rm.tried == [2]  # no separate read first
+    assert rc.assessment_id == rm.assessment_id == a.id and rc.tried == rm.tried == [1, 2]
     a.status = "completed"
     runs[crit.id] = {"runs": [run("sandbox-dast", "confirmed_exploitable", "high")]}
     ev.settle(db)
     assert rc.state == "stopped" and rc.stop_reason == "strong evidence"  # proven: done
-    assert rm.state == "stopped" and rm.stop_reason == ev.NOT_COVERED  # the run produced nothing for it: stopped with the reason, not run again
+    assert rm.state == "stopped" and rm.stop_reason == ev.SUGGEST  # the run produced nothing for it: External DAST is suggested, not run
 
 
 def test_an_automatic_request_waits_for_the_findings_of_the_same_sync(db, monkeypatch):
@@ -120,3 +125,18 @@ def test_an_automatic_request_waits_for_the_findings_of_the_same_sync(db, monkey
     r.created_at = r.created_at - timedelta(minutes=31)
     ev.dispatch(db, auto_ok=True)
     assert db.query(Assessment).count() == 1
+
+
+def test_a_read_is_one_run_per_repository_for_every_waiting_finding(db, monkeypatch):
+    from app.models import Assessment, Finding
+    monkeypatch.setattr(ev.config, "get", lambda k: {"dsari.auto_evidence_daily_runs": "10", "dsari.auto_evidence_settle_minutes": "0"}.get(k, ""))
+    ap, f1 = mk(db)
+    f2 = Finding(application_id=ap.id, source="semgrep", kind="code", source_id="R2", ecosystem="code", component="c", version="", repository="g/r", title="t2", cvss_score=5.0)
+    other = Finding(application_id=ap.id, source="semgrep", kind="code", source_id="R3", ecosystem="code", component="c", version="", repository="g/other", title="t3", cvss_score=3.0)
+    db.add_all([f2, other])
+    db.flush()
+    for f in (f1, f2, other):
+        ev.request(db, f, "auto")
+    ev.dispatch(db, auto_ok=True)
+    a = db.query(Assessment).one()
+    assert a.kind == "code-review" and a.target == "g/r" and a.config["claim_ids"] == [f1.id, f2.id]  # one pull of g/r for both; the other repository waits for its own run

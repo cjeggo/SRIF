@@ -656,6 +656,8 @@ def run_code_review(db, a: Assessment):
     """AI code review for one finding (SAST page; was the first "Test exploitability"). Strix examines
     a source checkout of the finding's own commit; it does not build or deploy the application (that is the next increment).
     Brief, Strix run and conclusion all use the one model entry set for task 'dsari_exploit' (Admin > Models)."""
+    if a.finding_id is None and (a.config or {}).get("claim_ids"):
+        return run_review_batch(db, a)
     f = db.get(Finding, a.finding_id)
     if not f:
         raise Stop("The finding this test was for no longer exists.", "requires_intervention")
@@ -681,6 +683,87 @@ def run_code_review(db, a: Assessment):
             t.add(src, arcname=".")
         strix_test(db, a, f, entry, ex, src, sha, archive)
     finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def run_review_batch(db, a: Assessment):
+    """Targeted Intelligent SAST for a batch (automatic evidence, rung 1): ONE pull of one repository and one Strix read, source only, for every finding in config["claim_ids"].
+    The same claim lines, reconcile and code-checked verdicts as the sandbox rung, written per finding as read-rung evidence. A read that quotes the code path is a positive; it never builds anything."""
+    entry, why = gateway.check_for(db, "dsari_exploit", "source")
+    rentry = gateway.entry_for(db, "srif_standard", "findings")
+    if not entry or not rentry:
+        raise Stop(why or "No model is set for 'SRIF build plans'.", "requires_intervention")
+    token, base = config.get("gitlab.token"), config.get("gitlab.url").rstrip("/")
+    if not token:
+        raise Stop("GitLab token is not configured (Admin > Settings).")
+    fs = [dict(id=f.id, kind=f.kind, title=f.title, component=f.component, location=f.location, source_id=f.source_id, cvss_score=f.cvss_score, kev=f.kev)
+          for f in db.query(Finding).filter(Finding.id.in_(a.config["claim_ids"]), Finding.state == "open")]
+    claims = extdast.pick_claims(fs)
+    if not claims:
+        raise Stop("None of the findings in this batch is still open and reachable.", "failed")
+    try:
+        ex = compute.Executor()
+    except compute.ProviderError as e:
+        raise Stop(str(e), "requires_intervention")
+    work, run_id = tempfile.mkdtemp(prefix="srif-read-"), ""
+    try:
+        stage(db, a, "preparing")
+        src, sha = fetch_repo(db, a, work, base, token)
+        log(db, a, f"Source: {a.target} commit {sha[:12] or 'unknown'}. Strix reads it for {len(claims)} suspected weakness(es); the application is not built or run.")
+        archive = os.path.join(work, "src.tar.gz")
+        with tarfile.open(archive, "w:gz") as t:
+            t.add(src, arcname=".")
+        stage(db, a, "assessing")
+        bases = planlib.image_patterns(config.get("dsari.base_images"))[0]
+        scan_mode, max_budget, timeout_min = config.get("dsari.strix_scan_mode"), float(config.get("dsari.sast_max_budget_usd")), int(float(config.get("dsari.sast_timeout_minutes")))
+        llm_host = gateway.llm_host(entry)
+        run_id = ex.strix_create(f"read-{a.id}", gateway.strix_env(entry), scan_mode, max_budget, timeout_min, bases, registries=[llm_host] if llm_host else [])["id"]
+        a.config = {**(a.config or {}), "model": entry.name, "claims": claims}
+        log(db, a, f"Strix run {run_id} provisioned (scan mode {scan_mode}, max budget ${max_budget:.2f}, {timeout_min} min limit).")
+        ex.strix_upload(run_id, archive)
+        ex.strix_start(run_id, exploit.read_claims_brief(claims))
+        end = time.time() + timeout_min * 60 + 120
+        while True:
+            time.sleep(5)
+            st = ex.strix_status(run_id)
+            if st["state"] != "running":
+                break
+            db.refresh(a)
+            if a.cancel_requested:
+                raise Stop("Cancelled on request.")
+            if time.time() > end:
+                raise StrixStop("Strix did not stop at its own time limit.", "timed_out")
+        a.log = (a.log + st["log"][-5000:])[-50_000:]
+        rep = ex.strix_report(run_id)
+        keep(db, a, "strix-run.json", json.dumps(rep["report"], indent=1) if rep["report"] else "{}")
+        for name, txt in (rep.get("files") or {}).items():
+            keep(db, a, "strix/" + name, txt)
+        if not (st["state"] == "ok" and rep["report"]):
+            keep(db, a, "strix-failure.txt", (st.get("log") or "")[-20_000:])
+            raise StrixStop(exploit.strix_failure({**st, "log": st.get("log", "")}, timeout_min, max_budget) + " No findings were changed.", "failed")
+        items = exploit.strix_md_items(rep.get("files") or {})
+        said = extdast.parse_claim_lines(list((rep.get("files") or {}).values()) + [json.dumps(rep["report"] or {})])
+        stage(db, a, "reconciling")
+        product = (db.get(Application, a.application_id).product or "")
+        rec_raw = gateway.complete(db, rentry, extdast.RECONCILE_SYSTEM, extdast.reconcile_user(product, claims, said, items, []), "read_reconcile", a.id, 6000)
+        keep(db, a, "reconcile-raw.txt", rec_raw.get("text") or f"(no text; outcome {rec_raw['outcome']})")
+        rec = extdast.parse_reconcile(rec_raw["text"]) if rec_raw["outcome"] == "ok" else None
+        if rec is None:
+            raise StrixStop(f"The reconcile step ({rentry.name}) gave no usable answer, so no finding was updated.", "failed")
+        n = pentest_store.counts(pentest_store.write_verdicts(db, a, claims, said, items, rec, rentry.name))  # a read never moves a rating (ladder.risk_state), so no rerate
+        a.summary = f"of {len(claims)} finding(s) read: {n['found']} confirmed from the code, {n['possible']} possible, {n['not_found']} followed and not exploitable, {n['not_tested']} not examined"
+        a.config = {**a.config, "scope": f"Strix ({scan_mode} scan) read the source of {a.target} at commit {sha[:12]}. The application was not built or run: a negative here says only that the code reading found no path."}
+        log(db, a, a.summary)
+        a.status, a.finished_at = "completed", now()
+        db.commit()
+    except compute.ProviderError as e:
+        raise StrixStop(f"The executor refused or lost the Strix run: {e}", "failed")
+    finally:
+        if run_id:
+            try:
+                ex.strix_destroy(run_id)
+            except compute.ProviderError as e:
+                log(db, a, f"WARNING: Strix run {run_id} not confirmed destroyed ({e}).")
         shutil.rmtree(work, ignore_errors=True)
 
 

@@ -150,8 +150,8 @@ def _test_summary(db: Session, ids: list[int] | None = None) -> dict[int, dict]:
     pq = db.query(AssessmentFinding, Assessment.kind, Assessment.config).join(Assessment, Assessment.id == AssessmentFinding.assessment_id).filter(AssessmentFinding.verdict != "not_tested")
     for r, kind, cfg in (pq if ids is None else pq.filter(AssessmentFinding.finding_id.in_(ids))).order_by(AssessmentFinding.id):
         sandbox = kind == "sandbox-dast"
-        out.setdefault(r.finding_id, {}).setdefault("runs", []).append({"id": r.assessment_id, "kind": kind if sandbox else "pentest", "outcome": r.outcome, "confidence": r.confidence,
-                                                                         "standins": len((cfg or {}).get("standins") or []) if sandbox else 0})
+        out.setdefault(r.finding_id, {}).setdefault("runs", []).append({"id": r.assessment_id, "kind": kind if kind in ("sandbox-dast", "code-review") else "pentest", "outcome": r.outcome,
+                                                                         "confidence": r.confidence, "standins": len((cfg or {}).get("standins") or []) if sandbox else 0, "quoted": bool(r.quote)})
     return out
 
 
