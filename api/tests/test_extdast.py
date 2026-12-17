@@ -203,3 +203,24 @@ def test_sandbox_claims_become_rung_2_and_proof_issues_are_not_new_findings(monk
         l1, l2 = build("semgrep", runs[1]["runs"]), build("semgrep", runs[2]["runs"])
         assert l1["headline"]["rung"] == 2 and l1["headline"]["strength"] == "strong" and risk_state(l1["headline"]) == "exploitable"
         assert l2["headline"]["rung"] == 2 and l2["headline"]["strength"] == "weak" and risk_state(l2["headline"]) is None  # a negative against a stand-in build never calls a finding safe
+
+
+def test_an_issue_on_a_supporting_service_is_labelled_a_stand_in_and_not_linked_by_code(monkeypatch):
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from app import pentest_store as ps
+    from app.db import Base
+    from app.models import Application, Assessment, ProductFinding
+    eng = create_engine("sqlite://")
+    Base.metadata.create_all(eng)
+    with sessionmaker(eng)() as db:
+        ap = Application(name="A", product="p")
+        db.add(ap)
+        db.flush()
+        asm = Assessment(target="r", profile="quick", kind="sandbox-dast", product="p", application_id=ap.id)
+        db.add(asm)
+        db.flush()
+        svc = {"app": {"repository": "r", "application_id": ap.id}, "keycloak": {"repository": "", "application_id": None, "standin": True}}
+        ps.store_sandbox(db, asm, "p", [{"title": "Default admin", "severity_label": "CRITICAL", "detail": {"endpoint": "/token", "target": "http://keycloak:8080"}}], svc)
+        pf = db.query(ProductFinding).one()
+        assert pf.detail["service"] == "keycloak" and pf.detail["standin"] is True and pf.application_id is None

@@ -970,6 +970,8 @@ def strix_app(db, a: Assessment, entry, ex: compute.Executor, env_id: str, p: di
         services = {"app": {"repository": a.target, "application_id": a.application_id}}
         for sb in p.get("siblings", []):
             services[sb["name"]] = {"repository": sb["repository"], "application_id": pentest_store.app_for_repo(db, sb["repository"], ids)}
+        for sv in p.get("services", []):  # the supporting services are stand-ins for the team's real ones: an issue on one is labelled so and never linked by code
+            services.setdefault(sv["name"], {"repository": "", "application_id": None, "standin": True})
         claims = []
         if a.kind == "sandbox-dast":  # rung 2 of the evidence ladder: the open findings of the applications built here are tried too, and only what the run says it tried can become evidence
             fs = [dict(id=f.id, kind=f.kind, title=f.title, component=f.component, location=f.location, source_id=f.source_id, cvss_score=f.cvss_score, kev=f.kev)

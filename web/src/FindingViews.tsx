@@ -92,6 +92,8 @@ export function ProductFindings({ apps, me, assessmentId, origin }: { apps: Appl
   useEffect(() => { load(); }, [assessmentId, origin]);
   const act = async (url: string, body?: object) => { setErr(""); try { await api(url, "POST", body); load(); } catch (x) { setErr((x as Error).message); } };
   const unlinked = rows.filter((r) => !r.application_id && r.state === "open").length;
+  const RANK: Record<string, number> = { critical: 0, high: 1, medium: 2, low: 3 };
+  const sorted = [...rows].sort((a, b) => (RANK[a.severity.toLowerCase()] ?? 4) - (RANK[b.severity.toLowerCase()] ?? 4) || (b.cvss ?? 0) - (a.cvss ?? 0) || b.id - a.id);  // worst first, then the higher score, then newest
   const sandbox = origin === "sandbox-dast" || !!assessmentId;
   return (
     <div className="card">
@@ -99,8 +101,8 @@ export function ProductFindings({ apps, me, assessmentId, origin }: { apps: Appl
       {sandbox && <p className="small muted">Strix attacked a copy of the application built in a sandbox, black box. An issue is real code behaviour, but check what differs from the real deployment (stand-ins, dev configuration). Click an issue for everything Strix wrote.</p>}
       {err && <p className="error">{err}</p>}
       <table><thead><tr><th>Issue</th><th>Severity</th><th>Application</th><th>First seen</th></tr></thead><tbody>
-        {rows.flatMap((r) => [
-          <tr key={r.id} className="click" onClick={() => setOpen(open === r.id ? null : r.id)}><td>{r.title}<br /><span className="muted small brk">{r.product}: {r.detail?.target ?? ""} {r.endpoint}</span></td><td className="nw"><SevPill s={r.severity} cvss={r.cvss} /></td>
+        {sorted.flatMap((r) => [
+          <tr key={r.id} className="click" onClick={() => setOpen(open === r.id ? null : r.id)}><td>{r.title}{r.detail?.standin && <> <span className="pill stale" title={`The attacked service (${r.detail.service}) is a supporting service started from the team's local setup, not the application's own code. It may not match the real system: check before treating it as a defect of an application.`}>stand-in service</span></>}<br /><span className="muted small brk">{r.product}: {r.detail?.target ?? ""} {r.endpoint}</span></td><td className="nw"><SevPill s={r.severity} cvss={r.cvss} /></td>
             <td onClick={(e) => e.stopPropagation()}>{me.can_cve ? (
               <>
                 <select value={r.application_id ?? ""} onChange={(e) => e.target.value ? act(`/product-findings/${r.id}/link`, { application_id: Number(e.target.value) }) : act(`/product-findings/${r.id}/unlink`)}>

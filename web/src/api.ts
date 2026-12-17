@@ -112,4 +112,4 @@ export type AuditRow = { at: string; actor: string; action: string; entity: stri
 
 /** What Strix wrote about an issue it proved (Sandbox DAST and External DAST): kept whole, shown whole. */
 export type StrixBits = { target?: string; endpoint?: string; method?: string; found_at?: string; fix_effort?: string; proof_of_concept?: string; counterevidence?: string; strix_id?: string;
-  sections?: Record<string, string>; service?: string; repository?: string; run_id?: number; run_n?: number | null; found_by?: string };
+  sections?: Record<string, string>; service?: string; standin?: boolean; repository?: string; run_id?: number; run_n?: number | null; found_by?: string };
