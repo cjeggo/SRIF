@@ -33,3 +33,24 @@ def test_decommission_keeps_everything_stops_what_is_in_flight_and_can_be_undone
     assert db.query(EvidenceRequest).one().state == "stopped"
     lifecycle.reinstate(a)
     assert a.status == "active" and not a.decommissioned_at and not a.decommission_reason and f.state == "open"
+
+
+def test_build_cycle_outcome_is_read_from_what_the_run_did(db):
+    from app import onboard
+    from app.models import Observation, now
+    a = Application(name="MP", product="p")
+    db.add(a)
+    db.flush()
+    assert onboard.start(db, a, "ciso") is None  # no repository yet
+    db.add(Observation(application_id=a.id, repository="g/mp", ecosystem="e", name="n", version="1", manifest_path="m", source="gitlab", collected_at=now()))
+    db.flush()
+    run = onboard.start(db, a, "ciso")
+    assert run.config["build_only"] and run.config["max_attempts"] == 10 and a.build_state == "building"
+    assert onboard.start(db, a, "ciso") is None  # one at a time
+    run.status, run.log = "failed", "Stage: building\nStage: deploying\nAttempt 10 failed"
+    onboard.finish(db)
+    assert a.build_state == "close"
+    run2 = Assessment(application_id=a.id, target="g/mp", environment="repository", profile="s", kind="sandbox-dast", status="failed", log="Stage: building\nWhy: no Dockerfile")
+    assert onboard.classify(run2) == ("failed", "no Dockerfile")
+    run2.status = "completed"
+    assert onboard.classify(run2)[0] == "buildable"

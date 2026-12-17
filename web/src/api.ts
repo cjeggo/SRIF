@@ -39,7 +39,7 @@ export type Env = { type: string; target: string };
 export type Application = {
   id: number; name: string; description: string; business_owner: string; engineering_owner: string;
   cost_centre: string; criticality: string; testing_policy: string; jira_project: string; product: string;
-  exposure: string; data_sensitivity: string; pci_scope: boolean; status?: string;
+  exposure: string; data_sensitivity: string; pci_scope: boolean; status?: string; build?: { state: string; note: string; run: number | null };
   environments: Env[]; repositories: string[];
   supporting_repos: { path: string; note: string }[];
 };

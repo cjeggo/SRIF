@@ -6,7 +6,7 @@ from pydantic import BaseModel
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from . import cve, lifecycle, gitlab, routes_admin, routes_models, routes_dashboard, routes_flow, routes_graph, routes_risk
+from . import cve, lifecycle, onboard, gitlab, routes_admin, routes_models, routes_dashboard, routes_flow, routes_graph, routes_risk
 from .auth import ACCEPTERS, COOKIE, SECURITY, WRITERS, audit, check_pw, current_user, hash_pw, make_token, require
 from .db import Base, SessionLocal, engine, get_db, migrate
 from .models import Application, AuditEvent, Environment, Observation, Repository, User, now
@@ -111,6 +111,7 @@ def app_out(a: Application) -> dict:
         "environments": [{"type": e.type, "target": e.target} for e in a.environments],
         "repositories": [r.gitlab_path for r in a.repositories],
         "supporting_repos": a.supporting_repos or [], "status": a.status,
+        "build": {"state": a.build_state, "note": a.build_note, "run": a.build_run_id},
     }
 
 
@@ -170,6 +171,32 @@ def decommission_app(app_id: int, b: DecommissionIn, db: Session = Depends(get_d
     audit(db, user, "application.decommission", f"application:{a.id}", {"name": a.name, **counts})
     db.commit()
     return {"status": a.status, **counts}
+
+
+class BuildIn(BaseModel):
+    action: str  # start | continue | give_up
+
+
+@app.post("/applications/{app_id}/build-cycle")
+def build_cycle(app_id: int, b: BuildIn, db: Session = Depends(get_db), user: User = Depends(require(*SECURITY))):
+    """Post-onboarding build cycle (onboard.py): a person starts one, continues one that came close, or gives up on an application."""
+    a = db.get(Application, app_id)
+    if not a or a.status != "active":
+        raise HTTPException(404)
+    if b.action == "give_up":
+        if a.build_state not in ("close", "failed", ""):
+            raise HTTPException(409, f"nothing to give up on: the state is '{a.build_state or 'untried'}'")
+        a.build_state = "given_up"
+    elif b.action in ("start", "continue"):
+        if a.build_state in ("building", "buildable"):
+            raise HTTPException(409, f"already {a.build_state}")
+        if not onboard.start(db, a, user.username):
+            raise HTTPException(409, "no repository synced yet, or a sandbox run is already queued or running (one at a time)")
+    else:
+        raise HTTPException(422, "action must be start, continue or give_up")
+    audit(db, user, f"application.build_{b.action}", f"application:{a.id}", {"name": a.name})
+    db.commit()
+    return app_out(a)
 
 
 @app.post("/applications/{app_id}/reinstate")

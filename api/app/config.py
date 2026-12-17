@@ -61,6 +61,8 @@ REGISTRY = {
     "dsari.app_timeout_minutes": dict(group="Strix tests (Intelligent SAST, Targeted)", label="Sandbox DAST: time limit per run (minutes)", secret=False, default="90", number=True),
     "dsari.auto_evidence": dict(group="Strix tests (Intelligent SAST, Targeted)", label="Automatic evidence for new findings", secret=False, default="off",
                                 hint="on: a NEW finding (first seen after this was switched on, not a duplicate, reachable from outside) is read by Targeted Intelligent SAST and then tried by a Sandbox DAST run, one run at a time, until the evidence is strong or only External DAST is left. Never launches External DAST. A person's request always goes first. Off: only requests made by hand run."),
+    "dsari.build_cycle": dict(group="Strix tests (Intelligent SAST, Targeted)", label="Post-onboarding build cycle", secret=False, default="off",
+                              hint="on: SRIF tries to build every application that has not been tried yet, one at a time, up to 10 plan revisions each (no attack, build and start only). A person can also start one per application. A working plan is kept and replayed by later runs."),
     "dsari.auto_evidence_since": dict(group="Strix tests (Intelligent SAST, Targeted)", label="Automatic evidence: only findings first seen after", secret=False, default="",
                                       hint="Set when automatic evidence is first switched on (so the findings already there are not all queued). Clear it to start again from now."),
     "dsari.auto_evidence_paused_until": dict(group="Strix tests (Intelligent SAST, Targeted)", label="Automatic evidence: paused until (UTC)", secret=False, default="",

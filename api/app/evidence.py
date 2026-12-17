@@ -205,6 +205,9 @@ def tick():
         db.commit()
         dispatch(db, auto and not paused())  # a person's requests still go; automatic ones wait out the pause
         db.commit()
+        from . import onboard  # imports this module
+        onboard.tick(db)
+        db.commit()
 
 
 def safe_tick():

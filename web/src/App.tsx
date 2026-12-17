@@ -70,6 +70,8 @@ export default function App() {
   );
 }
 
+const BUILD: Record<string, string> = { "": "not tried", building: "trying now", buildable: "works", close: "close: built and started but its checks did not pass", failed: "could not be built", given_up: "given up" };
+
 function Profile({ me }: { me: Me }) {
   const can = [me.can_write && "edit applications, controls and risks", me.can_cve && "run CVE impact analysis, scans and assessments", me.can_decide && "accept risks", me.is_admin && "manage users and settings"].filter(Boolean);
   return (
@@ -207,6 +209,10 @@ function Applications({ me, onOpenApp }: { me: Me; onOpenApp: (id: number) => vo
   const [syncMsg, setSyncMsg] = useState<Record<number, string>>({});
   const [decom, setDecom] = useState<{ a: Application; reason: string } | null>(null);  // decommissioning: asks why first
   const load = () => api<Application[]>("/applications").then(setApps);
+  const build = async (a: Application, action: string) => {
+    try { await api(`/applications/${a.id}/build-cycle`, "POST", { action }); setErr(""); load(); }
+    catch (x) { setErr((x as Error).message); }
+  };
   const decommission = async () => {
     try { await api(`/applications/${decom!.a.id}/decommission`, "POST", { reason: decom!.reason }); setDecom(null); setErr(""); load(); }
     catch (x) { setErr((x as Error).message); }
@@ -327,6 +333,10 @@ function Applications({ me, onOpenApp }: { me: Me; onOpenApp: (id: number) => vo
                 {me.can_write && a.repositories.length > 0 && <button title="Reads the repositories, imports GitLab's own vulnerabilities, then matches components against OSV and KEV" onClick={() => sync(a)}>Sync from GitLab</button>}
                 {me.can_decide && <>{" "}<button title="Soft delete: hidden everywhere, everything kept for audit" onClick={() => { setErr(""); setDecom({ a, reason: "" }); }}>Decommission</button></>}
                 {syncMsg[a.id] && <div className="muted small">{syncMsg[a.id]}</div>}
+                {a.repositories.length > 0 && <div className="small muted">Sandbox build: {BUILD[a.build?.state ?? ""]}{a.build?.note ? ` (${a.build.note})` : ""}{" "}
+                  {me.can_cve && ["", "failed", "given_up"].includes(a.build?.state ?? "") && <button onClick={() => build(a, "start")}>{a.build?.state ? "Try again" : "Try to build"}</button>}
+                  {me.can_cve && a.build?.state === "close" && <><button title="Another cycle of up to 10 attempts" onClick={() => build(a, "continue")}>Continue</button>{" "}<button title="Stop trying; automatic evidence will not use the sandbox for this application" onClick={() => build(a, "give_up")}>Give up</button></>}
+                </div>}
               </td>
             </tr>
           ))}

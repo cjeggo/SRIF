@@ -1,6 +1,6 @@
 from datetime import date, datetime, timezone
 
-from sqlalchemy import Boolean, Date, DateTime, Float, ForeignKey, JSON, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, Date, DateTime, Float, ForeignKey, Integer, JSON, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .db import Base
@@ -49,6 +49,10 @@ class Application(Base):
     decommissioned_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     decommissioned_by: Mapped[str] = mapped_column(String(64), default="")
     decommission_reason: Mapped[str] = mapped_column(Text, default="")
+    build_state: Mapped[str] = mapped_column(String(16), default="")  # '' untried | building | buildable | close | failed | given_up (onboard.py)
+    build_note: Mapped[str] = mapped_column(Text, default="")
+    build_run_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    build_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     supporting_repos: Mapped[list] = mapped_column(JSON, default=list)  # [{"path": "group/repo", "note": "what is in it"}]: DB scripts etc. handed to Sandbox DAST builds; never scanned, never findings
     environments: Mapped[list["Environment"]] = relationship(cascade="all, delete-orphan", lazy="selectin")
     repositories: Mapped[list["Repository"]] = relationship(cascade="all, delete-orphan", lazy="selectin")

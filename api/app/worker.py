@@ -986,7 +986,7 @@ def run_dynamic(db, a: Assessment):
         archive = os.path.join(work, "src.tar.gz")
         with tarfile.open(archive, "w:gz") as t:
             t.add(src, arcname=".")
-        attempts = (6 if a.kind in APP_KINDS else MAX_ATTEMPTS) if entry else 1  # a whole application has more to get wrong: more revisions
+        attempts = (int(a.config.get("max_attempts") or 6) if a.kind in APP_KINDS else MAX_ATTEMPTS) if entry else 1  # a whole application has more to get wrong: more revisions
         regs = planlib.hosts([urlparse(base).hostname or ""] + planlib.hosts(config.get("dsari.registries"))[0]
                              + [urlparse(c.url).hostname or "" for c in conns if c.purpose in ("packages", "both")])[0]
         creds = [{"name": c.name, "kind": c.kind, "host": urlparse(c.url).hostname or "", "url": c.url, "purpose": c.purpose, "username": c.username, "token": config.decrypt(c.token)}
@@ -996,7 +996,7 @@ def run_dynamic(db, a: Assessment):
         log(db, a, "Build may reach (HTTPS, through the executor's proxy): " + ", ".join(regs))
         log(db, a, "Base images allowed: " + (", ".join(bases) or "none"))
         carry = {"logs": "", "support": sup_archive}
-        if a.kind in APP_KINDS:
+        if a.kind in APP_KINDS and not a.config.get("build_only"):  # a build cycle only proves the application builds and starts
             carry["hook"] = lambda env_id, plan: strix_app(db, a, gateway.entry_for(db, "dsari_exploit", "source"), ex, env_id, plan, sha)
         if a.kind == "exploit":
             fx, xentry = db.get(Finding, a.finding_id), gateway.entry_for(db, "dsari_exploit", "source")
@@ -1039,6 +1039,8 @@ def run_dynamic(db, a: Assessment):
             text = scope.standins_text(a.config["standins"]) + "\n\n" + text
         if a.kind in ("exploit", *APP_KINDS):  # the conclusion is the result; the sandbox's own scope statement follows the Strix one
             log(db, a, f"Sandbox checks: {passed} of {len(results)} probes passed.")
+            if a.config.get("build_only"):
+                a.summary = f"Build cycle: built and started in {used} attempt(s); {passed} of {len(results)} probes passed"
             a.config = {**a.config, "scope": a.config.get("scope", "") + "\n\nThe sandbox it ran in:\n" + text}
             keep(db, a, "sandbox-scope-statement.txt", text)
         else:
