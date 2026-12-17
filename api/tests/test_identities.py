@@ -34,3 +34,11 @@ def test_brief_uses_the_accounts_when_there_are_some_and_says_so_when_not():
     assert "Log in with each" in exploit.app_brief("A", [("app", "http://app:1", "x")], "", "user 'alice'") and "No test accounts" not in exploit.app_brief("A", [("app", "http://app:1", "x")], "", "user 'alice'")
     assert "No test accounts were created" in exploit.app_brief("A", [("app", "http://app:1", "x")])
     assert identities.text([]) == ""
+
+
+def test_passwords_are_taken_out_of_what_is_kept():
+    held = [("acme-user", "acme-user"), ("bob", "Sup3rSecret")]
+    out = identities.mask('curl -d "username=acme-user&password=acme-user" and {"password": "acme-user"}; bob used Sup3rSecret; user acme-user logged in', held)
+    assert "password=" + identities.WITHHELD in out and '"password": "' + identities.WITHHELD in out and "Sup3rSecret" not in out  # written as a password, or distinctive: gone
+    assert "username=acme-user" in out and "user acme-user logged in" in out  # a user name that is also its password is still a user name
+    assert identities.mask("nothing here", held) == "nothing here" and identities.mask("x", []) == "x"

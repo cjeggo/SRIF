@@ -761,7 +761,9 @@ def run_dynamic(db, a: Assessment):
             seed = composeseed.load(os.path.join(work, "support")) if sup_archive else {}
             realms = identities.find(os.path.join(work, "support")) if sup_archive else []
             kc = next((n for n, d in (seed.get("services") or {}).items() if "keycloak" in d.get("image", "")), "keycloak")
-            a.config = {**a.config, "support_text": sup_text, "seed": seed, "seed_text": composeseed.text_for(seed), "accounts_text": identities.text(realms, kc)}
+            a.config = {**a.config, "support_text": sup_text, "seed": seed, "seed_text": composeseed.text_for(seed)}
+            if realms:
+                identities.HELD[a.id] = (identities.text(realms, kc), identities.pairs(realms))  # passwords stay out of the stored configuration
             if realms:
                 log(db, a, f"Test identities for the attacker, from the team's own files: {identities.summary(realms)}.")
             if seed:
@@ -951,8 +953,9 @@ def strix_app(db, a: Assessment, entry, ex: compute.Executor, env_id: str, p: di
         if not targets:
             raise Stop("Nothing in this application listens on a port (it is a batch job or worker), so there is nothing for Strix to attack over the network.", "requires_intervention")
         standins = a.config.get("standins") or []
-        brief = exploit.app_brief(db.get(Application, a.application_id).name, targets, scope.standins_text(standins), a.config.get("accounts_text", ""))
-        keep(db, a, "exploit/brief.txt", brief)
+        acc_text, held = identities.HELD.pop(a.id, ("", []))
+        brief = exploit.app_brief(db.get(Application, a.application_id).name, targets, scope.standins_text(standins), acc_text)
+        keep(db, a, "exploit/brief.txt", identities.mask(brief, held))
         log(db, a, f"Black-box brief written from the sandbox layout (no model call, no source). Targets: {', '.join(u for _, u, _ in targets)}.")
         stage(db, a, "assessing")
         bases = planlib.image_patterns(config.get("dsari.base_images"))[0]
@@ -973,13 +976,14 @@ def strix_app(db, a: Assessment, entry, ex: compute.Executor, env_id: str, p: di
                 raise Stop("Cancelled on request.")
             if time.time() > end:
                 raise StrixStop("Strix did not stop at its own time limit.", "timed_out")
-        a.log = (a.log + st["log"][-5000:])[-50_000:]
+        a.log = (a.log + identities.mask(st["log"][-5000:], held))[-50_000:]
         rep = ex.strix_report(run_id)
+        rep = {**rep, "files": {n: identities.mask(t, held) for n, t in (rep.get("files") or {}).items()}, "report": json.loads(identities.mask(json.dumps(rep["report"]), held)) if rep.get("report") else rep.get("report")}
         keep(db, a, "exploit/strix-run.json", json.dumps(rep["report"], indent=1) if rep["report"] else "{}")
         for name, txt in (rep.get("files") or {}).items():
             keep(db, a, "exploit/strix/" + name, txt)
         if not (st["state"] == "ok" and rep["report"]):
-            keep(db, a, "exploit/strix-failure.txt", (st.get("log") or "")[-20_000:])
+            keep(db, a, "exploit/strix-failure.txt", identities.mask((st.get("log") or "")[-20_000:], held))
             raise StrixStop(exploit.strix_failure({**st, "log": st.get("log", "")}, timeout_min, max_budget) + " No findings were changed.", "failed")
         items = exploit.app_items(rep.get("files") or {})
         if a.kind == "sandbox-dast":  # product-level issues of this run, linked by code to the application that owns the attacked service (Decision 41 rules), promoted to Findings

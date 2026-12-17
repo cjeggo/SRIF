@@ -72,3 +72,22 @@ def text(realms: list[dict], host: str = "keycloak", port: int = 8080) -> str:
 def summary(realms: list[dict]) -> str:
     """For the log: names only, never a password."""
     return "; ".join(f"realm {r['realm']}: {len(r['users'])} user(s) ({', '.join(u['username'] for u in r['users'])}), {len(r['clients'])} client(s)" for r in realms)
+
+
+HELD: dict[int, tuple[str, list]] = {}  # run id -> (the brief's accounts text, [(user, password)]): in memory only, for the life of the run; never in the run's config, log or evidence
+WITHHELD = "[sandbox password withheld]"
+
+
+def pairs(realms: list[dict]) -> list[tuple[str, str]]:
+    return [(u["username"], u["password"]) for r in realms for u in r["users"] if u["password"]] + [("client " + c["client_id"], c["secret"]) for r in realms for c in r["clients"] if c["secret"]]
+
+
+def mask(text: str, held: list[tuple[str, str]]) -> str:
+    """What is kept of the run (brief, Strix's reports and log, findings) with the sandbox passwords taken out: wherever a password is written as one (password=..., "password": "...") and,
+    if it is not also a user name, wherever it appears. Best effort: a password written some other way, next to its own user name, can survive in Strix's prose."""
+    names = {u for u, _ in held}
+    for _, pw in held:
+        text = re.sub(r"(?i)(pass(?:word|wd)?\W{0,12})" + re.escape(pw), r"\1" + WITHHELD, text)
+        if pw not in names:
+            text = text.replace(pw, WITHHELD)
+    return text
