@@ -47,6 +47,13 @@ class Stop(Exception):
         self.status = status  # failed | timed_out | requires_intervention
 
 
+class SiblingProblem(Stop):
+    """A sibling the plan names cannot be used (cannot be fetched, no build recipe, a base image that is not allowed): the model can fix that by dropping or changing the sibling, so it goes back to it. If the attempts run out, a person is asked."""
+
+    def __init__(self, msg: str):
+        super().__init__(msg, "requires_intervention")
+
+
 def run(db, a: Assessment, cmd: list[str], timeout: int, secret: str = "", **kw) -> int:
     """Run a command, polling for cancellation and the time limit. Output goes to the job log with any secret scrubbed."""
     with tempfile.TemporaryFile("w+") as out:
@@ -236,12 +243,15 @@ def ensure_siblings(db, a: Assessment, p: dict, work: str, base: str, token: str
             d = os.path.join(work, f"sib{len(cache)}")
             os.mkdir(d)
             log(db, a, f"Fetching sibling repository {repo}.")
-            cache[repo] = fetch_repo(db, a, d, base, token, target=repo)[0]
+            try:
+                cache[repo] = fetch_repo(db, a, d, base, token, target=repo)[0]
+            except Stop as e:
+                raise SiblingProblem(f"Sibling {sb['name']} ({repo}) could not be fetched: {str(e).splitlines()[0][:200]}. Drop it from the plan, or name another repository of this application.")
         mt = ((a.config if a else {}).get("sibling_dockerfiles") or {}).get(sb["name"])
         if mt and (sb.get("build") or {}).get("dockerfile") == prepare.MODEL_DOCKERFILE:  # the model wrote this sibling's recipe
             bad = [i for i in planlib.dockerfile_images(planlib.SYNTAX.sub("", mt))[0] if not planlib.base_image_allowed(i, bases)]
             if bad:
-                raise Stop(f"The model-written Dockerfile for sibling {sb['name']} starts from {', '.join(bad)}, which is not on the base-image allow-list.", "requires_intervention")
+                raise SiblingProblem(f"The model-written Dockerfile for sibling {sb['name']} starts from {', '.join(bad)}, which is not on the base-image allow-list. Use an allowed base image.")
             os.makedirs(os.path.join(cache[repo], ".srif"), exist_ok=True)
             with open(os.path.join(cache[repo], prepare.MODEL_DOCKERFILE), "w") as fh:
                 fh.write(mt)
@@ -258,7 +268,7 @@ def ensure_siblings(db, a: Assessment, p: dict, work: str, base: str, token: str
             prop, _ = prepare.prepare(cache[repo], bases, subs)
             found = prop.get("app")
             if not found or "build" not in found:
-                raise Stop(f"Sibling {sb['name']} ({repo}) has no build definition SRIF can use. " + " ".join(prop.get("unknowns", [])[:2]), "requires_intervention")
+                raise SiblingProblem(f"Sibling {sb['name']} ({repo}) has no build definition SRIF can use. " + " ".join(prop.get("unknowns", [])[:2]) + " Write its Dockerfile in the plan, or drop the sibling.")
             if not sb.get("build"):
                 sb["build"] = found["build"]
             if sb.get("http", True) and not sb.get("port"):
@@ -278,7 +288,7 @@ def ensure_siblings(db, a: Assessment, p: dict, work: str, base: str, token: str
 
 def retryable(s: "Stop") -> bool:
     """A failed build, start or setup can be fixed by a better plan. A timeout, a cancel, an allow-list refusal or a plan refused by the controller cannot."""
-    return s.status == "failed" and any(f"Executor step {x} failed" in str(s) for x in ("build", "deploy", "setup"))
+    return isinstance(s, SiblingProblem) or (s.status == "failed" and any(f"Executor step {x} failed" in str(s) for x in ("build", "deploy", "setup")))
 
 
 def run_sandbox(db, a: Assessment, ex: compute.Executor, p: dict, archive: str, regs: list, bases: list, creds: list, end: float, n: int, carry: dict, sib_archives: dict | None = None) -> dict:

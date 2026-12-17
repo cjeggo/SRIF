@@ -186,3 +186,16 @@ def test_a_gitlab_hiccup_on_a_source_download_is_retried_but_a_real_refusal_is_n
         w.fetch_repo(None, None, "/nonexistent", "b", "t"); assert False
     except w.Stop:
         assert len(calls) == 1
+
+
+def test_a_sibling_that_cannot_be_used_goes_back_to_the_model_not_to_a_person(monkeypatch, tmp_path):
+    from app import worker as w
+    def gone(*a, **k):
+        raise w.Stop("GitLab returned 404 for the repository archive: x", "requires_intervention")
+    monkeypatch.setattr(w, "fetch_repo", gone)
+    monkeypatch.setattr(w, "log", lambda *a, **k: None)
+    try:
+        w.ensure_siblings(None, None, {"siblings": [{"name": "web", "repository": "g/web"}]}, str(tmp_path), "b", "t", [], {}, set(), {}); assert False
+    except w.SiblingProblem as e:
+        assert "Sibling web (g/web) could not be fetched" in str(e) and "Drop it" in str(e) and w.retryable(e)
+    assert not w.retryable(w.Stop("GitLab returned 404 for the project.", "requires_intervention"))
