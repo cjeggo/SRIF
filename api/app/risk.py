@@ -1,14 +1,15 @@
 """SRIF risk methodology v1 - deterministic and fully explained. CVSS is an input, not the rating (FR-RISK-06).
 
 inherent = technical level (+1 known exploited) (+1 internet exposed) (+/-1 business context), clamped Low..Critical
-inherent also +1 if an open finding was shown exploitable by a sandbox or live test (ladder.risk_state)
+technical level = the highest of the open findings' levels, where a finding shown exploitable by a sandbox or live test (ladder.risk_state) counts one level higher
+                  itself (a proven Medium is a High; a proven finding never lifts an unrelated finding)
 residual = inherent minus 1 if at least one control is *validated* and applies to the risk's finding types (asserted controls never count, FR-CTRL-03),
            minus 1 more if the worst finding itself was tested and the attack did not succeed in an equivalent build or live (never from a code read)
 confidence = starts at 3, loses a point per missing/stale input; Low confidence routes the risk to review (FR-RISK-10)
 """
 from datetime import date
 
-VERSION = "v1"
+VERSION = "v1.1"  # v1.1 (2026-12-17): a finding shown exploitable is raised by one level itself, and the risk takes the highest effective level (v1 added one level to the whole risk)
 LEVELS = ["Informational", "Low", "Medium", "High", "Critical"]
 LABEL_LEVEL = {"CRITICAL": 4, "HIGH": 3, "MODERATE": 2, "MEDIUM": 2, "LOW": 1}
 STALE_DAYS = 30
@@ -48,19 +49,18 @@ def assess(app: dict, findings: list[dict], controls: list[dict], today: date) -
         steps.append({"step": "Technical", "effect": 0, "detail": "No open linked findings"})
         return {"inherent": "Informational", "residual": "Informational", "confidence": "High", "review_required": False, "steps": steps}
 
-    levels = [(_tech_level(f), f) for f in open_f]
-    (base, why), worst = max(levels, key=lambda x: x[0][0])
-    steps.append({"step": "Technical severity", "effect": base, "detail": f"Worst open finding: {worst['source_id']} on {worst['component']} ({why}) = {LEVELS[base]}"})
+    levels = [(lv, 1 if f.get("proof") == "exploitable" and lv < 4 else 0, why, f) for (lv, why), f in ((_tech_level(f), f) for f in open_f)]
+    raw, lift, why, worst = max(levels, key=lambda x: (x[0] + x[1], x[1]))  # highest effective level; between equals, the proven one
+    base = raw + lift
+    steps.append({"step": "Technical severity", "effect": raw, "detail": f"Worst open finding: {worst['source_id']} on {worst['component']} ({why}) = {LEVELS[raw]}"})
+    if lift:
+        steps.append({"step": "Exploit evidence", "effect": +1, "detail": f"{worst['source_id']} was shown exploitable (sandbox or live test), so it counts as {LEVELS[base]}, not {LEVELS[raw]}"})
     total = base
 
     kev = [f["source_id"] for f in open_f if f.get("kev")]
     if kev:
         total += 1
         steps.append({"step": "Threat context", "effect": +1, "detail": f"Known exploited (CISA KEV): {', '.join(sorted(set(kev)))}"})
-    proven = [f["source_id"] for f in open_f if f.get("proof") == "exploitable"]
-    if proven:
-        total += 1
-        steps.append({"step": "Exploit evidence", "effect": +1, "detail": f"Exploitation shown (sandbox or live test): {', '.join(sorted(set(proven)))}"})
     if app["exposure"] == "internet":
         total += 1
         steps.append({"step": "Exposure", "effect": +1, "detail": "Application is internet facing"})

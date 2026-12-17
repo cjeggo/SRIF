@@ -53,3 +53,17 @@ def test_exploit_evidence_moves_rating_only_through_the_narrow_rules():
     assert meth.LEVELS.index(safe["residual"]) == meth.LEVELS.index(base["residual"]) - 1 and safe["inherent"] == base["inherent"]
     other = meth.assess(app, [f("A", None), f("B", "safe", cvss=3.0)], [], date.today())  # safe, but not the worst finding: nothing changes
     assert other["residual"] == base["residual"]
+
+
+def test_a_proven_medium_rates_as_high_and_a_proven_finding_does_not_lift_an_unrelated_one():
+    from datetime import date, datetime
+    from app import risk as meth
+    app = {"criticality": "medium", "exposure": "internal", "data_sensitivity": "medium"}
+    def f(sid, proof, cvss):
+        return {"proof": proof, "kind": "code", "source_id": sid, "component": "c", "cvss_score": cvss, "severity_label": "", "kev": False, "state": "open", "observed_at": datetime.now()}
+    lv = lambda fs: meth.assess(app, fs, [], date.today())["inherent"]
+    assert lv([f("M", None, 5.0)]) == "Medium" and lv([f("M", "exploitable", 5.0)]) == "High"  # the point: a proven medium is not ignored
+    assert lv([f("H", None, 8.0), f("M", "exploitable", 5.0)]) == "High"  # v1 would have said Critical: the proof was on a medium
+    assert lv([f("H", None, 8.0), f("H2", "exploitable", 8.0)]) == "Critical" and lv([f("C", "exploitable", 9.5)]) == "Critical"  # a proven high is critical; the top does not overflow
+    res = meth.assess(app, [f("M", "exploitable", 5.0)], [], date.today())
+    assert [s["step"] for s in res["steps"]][:2] == ["Technical severity", "Exploit evidence"] and "counts as High, not Medium" in res["steps"][1]["detail"]

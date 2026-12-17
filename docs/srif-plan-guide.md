@@ -12,6 +12,12 @@ SRIF can build your application in a disposable sandbox (no way out, nothing liv
    - What must exist before it starts (database schema, identity realm and client, topics, seed users)?
    - Which URL answers when it is healthy, and which port does it listen on?
 
+## 1a. The easiest path: a working `docker-compose.yml` in a supporting repository
+
+If your team already has a local-development stack (a `docker-compose.yml` that starts the database, identity provider and broker), **add that repository to the application as a supporting repository** (Applications > supporting repositories). SRIF reads the compose file and uses *your* definitions for every supporting service it needs: image, environment, command, entrypoint, user, healthcheck, `depends_on`, the files you mount from the same repository, and one-shot init containers (they become setup steps). The AI planner then only decides which of those the application needs and writes the application's own build; it does not rewrite what you wrote. Keep the compose file self-contained and the init scripts in the same repository (a bind mount from outside the repository is ignored).
+
+**Test accounts.** If the supporting repository also holds your identity provider's realm export (`*.json` or `*.json.template`, for example Keycloak realms with users and clients), SRIF gives the attacker those test users and clients, so it can log in and test the authenticated routes, tenant by tenant and role by role. Use throwaway dev passwords written literally in the file; a value that is a `${PLACEHOLDER}` is not given to anyone. The passwords are held in memory for the run and are masked out of the saved evidence.
+
 ## 2. Plan format
 
 A plan is data, not commands. Anything not listed is rejected.
@@ -39,7 +45,8 @@ A plan is data, not commands. Anything not listed is rejected.
 
 - **`siblings`**: other repositories of the same application (a backend behind a frontend). `{"name", "repository": "group/project", "build": {"dockerfile"}, "port", "env", "health_path", "depends_on"}`; at most 5.
 - **`setup`**: runs once a supporting service is healthy, **before the application and siblings start**. Put schema, realm, client, topic and seed-user creation here.
-- **Limits** (a plan over any is refused): siblings 5, services 6, setup 30, tests 30, env 50 per service.
+- **Supporting service fields**: `name`, `image`, `env`, `healthcheck`, `command`, `entrypoint`, `user`, `depends_on` (other services of the plan only; a cycle is refused), and `files`: `[{"from": "<supporting repo>/<path>", "to": "/abs/path"}]`, copied INTO the service before it starts (never mounted from the host; `to` cannot be under /proc, /sys, /dev or a Docker socket; `from` must be inside a supporting repository you set on the application). A service that takes files is started once and its copied files survive.
+- **Limits** (a plan over any is refused): siblings 5, services 10, files 20, setup 30, tests 30, env 50 per service.
 - **Images**: supporting services come from an allow-list (Postgres, MySQL, MariaDB, Mongo, Redis, RabbitMQ, Kafka, Pulsar, SQL Server, MinIO, Keycloak). Base images and registries are allowed in Admin.
 
 ## 3. Rules that decided every failed run
@@ -52,7 +59,11 @@ A plan is data, not commands. Anything not listed is rejected.
 - **Throwaway secrets only.** Plans hold made-up passwords for a disposable sandbox. Never put a real credential in a plan. Private package registries are supplied to builds by SRIF.
 - **Kafka**: use `apache/kafka` (single-node KRaft). The `bitnami/kafka` tags are gone.
 
+- **A sibling SRIF cannot use** (it cannot be downloaded, has no build recipe, or its Dockerfile starts from a base image that is not allowed) is reported back to the planner, which drops or fixes it; a person is only asked when the attempts run out.
+
 ## 4. What SRIF does with the result
+
+Issues the tester proves are kept per run (Findings > Sandbox DAST issues, ids `SBDAST-…`) with Strix's whole report, and linked to the application that owns the attacked service. The tester is also asked to try the application's existing open findings; what it says about each is code-checked and shown as the **Sandbox** rung of that finding's evidence ladder. A proven exploit raises the finding's own rating by one level.
 
 Everything found is tagged as found against a **sandbox stand-in** (a made-up identity realm is not your real one), and "nothing found" is never "safe": it means this tester, this budget and this build found nothing.
 
