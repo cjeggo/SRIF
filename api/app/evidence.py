@@ -20,8 +20,8 @@ CODE_PROVED = "confirmed from the code: the exploit path is quoted from the sour
 
 
 def wanted(f: dict) -> bool:
-    """Worth testing from outside: code findings, and dependencies that are known exploited or serious (the same rule as the claims of a pentest)."""
-    return f["kind"] == "code" or bool(f.get("kev")) or (f.get("cvss_score") or 0) >= 7
+    """Only vulnerabilities with a known exploit (the KEV list) for now (user, 2026-12-17). Code findings, and vulnerabilities with no known exploit or a novel exposure, wait for MVP phase 4."""
+    return bool(f.get("kev"))
 
 
 def next_step(source: str, runs: list[dict], tried: list[int], has_sandbox: bool) -> tuple[int | None, str]:
@@ -102,19 +102,23 @@ def settle(db):
         r.updated_at = now()
 
 
-def discover(db, since: datetime):
-    """New findings of the deduplicated list that deserve evidence."""
+def discover(db, since: datetime | None = None) -> int:
+    """Findings of the deduplicated list that deserve evidence and have no request yet: the ones first seen since `since`, or every open one when it is None (the one-off
+    backfill of what was onboarded before automatic evidence). Returns how many were queued."""
     from .routes_risk import _also, _is_duplicate, _overlaps
     have = {fid for (fid,) in db.query(EvidenceRequest.finding_id)}
     idx = _overlaps(db)
     live = {i for (i,) in db.query(Application.id).filter(Application.status == "active")}
-    for f in db.query(Finding).filter(Finding.state == "open", Finding.first_seen >= since):
+    n = 0
+    for f in db.query(Finding).filter(Finding.state == "open", *([Finding.first_seen >= since] if since else [])):
         if f.application_id not in live:
             continue
         if f.id in have or _is_duplicate(f, _also(idx, f)) or not f.repository:
             continue
         if wanted(dict(kind=f.kind, kev=f.kev, cvss_score=f.cvss_score)):
             request(db, f, "auto")
+            n += 1
+    return n
 
 
 def _today_auto(db) -> int:

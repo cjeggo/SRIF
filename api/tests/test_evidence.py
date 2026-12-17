@@ -24,8 +24,8 @@ def test_escalation_reads_first_builds_only_if_weak_and_only_suggests_external_d
 
 
 def test_what_is_worth_testing_and_who_goes_first():
-    assert ev.wanted({"kind": "code"}) and ev.wanted({"kind": "dependency", "kev": True}) and ev.wanted({"kind": "dependency", "cvss_score": 7.5})
-    assert not ev.wanted({"kind": "dependency", "cvss_score": 5.0}) and not ev.wanted({"kind": "container", "cvss_score": 3.0})
+    assert ev.wanted({"kind": "dependency", "kev": True}) and ev.wanted({"kind": "code", "kev": True})  # only a known exploit, for now
+    assert not ev.wanted({"kind": "code"}) and not ev.wanted({"kind": "dependency", "cvss_score": 9.8}) and not ev.wanted({"kind": "container", "cvss_score": 7.5})
     from types import SimpleNamespace as N
     q = [(N(id=1, origin="auto"), N(kev=True, cvss_score=9.0)), (N(id=2, origin="auto"), N(kev=False, cvss_score=9.8)), (N(id=3, origin="manual"), N(kev=False, cvss_score=3.0))]
     assert [r.id for r, f in sorted(q, key=lambda x: ev.order_key(*x))] == [3, 1, 2]  # a person's request, then known exploited, then the higher score
@@ -57,6 +57,7 @@ def mk(db):
 def test_a_new_finding_is_queued_once_and_an_old_one_is_not(db, monkeypatch):
     from app.models import EvidenceRequest, Finding
     ap, f = mk(db)
+    f.kev = True
     monkeypatch.setattr("app.routes_risk._overlaps", lambda db: {})
     ev.discover(db, f.first_seen - timedelta(seconds=1))
     ev.discover(db, f.first_seen - timedelta(seconds=1))
@@ -140,3 +141,14 @@ def test_a_read_is_one_run_per_repository_for_every_waiting_finding(db, monkeypa
     ev.dispatch(db, auto_ok=True)
     a = db.query(Assessment).one()
     assert a.kind == "code-review" and a.target == "g/r" and a.config["claim_ids"] == [f1.id, f2.id]  # one pull of g/r for both; the other repository waits for its own run
+
+
+def test_backfill_queues_only_known_exploited_open_findings_once(db, monkeypatch):
+    from app.models import EvidenceRequest, Finding
+    ap, f = mk(db)
+    f.kev = True
+    db.add(Finding(application_id=ap.id, source="semgrep", kind="code", source_id="R9", ecosystem="code", component="c", version="", repository="g/r", title="no known exploit", cvss_score=9.9))
+    db.flush()
+    monkeypatch.setattr("app.routes_risk._overlaps", lambda db: {})
+    assert ev.discover(db) == 1 and ev.discover(db) == 0  # every open finding, not just new ones; and a second press queues nothing more
+    assert [r.finding_id for r in db.query(EvidenceRequest)] == [f.id]

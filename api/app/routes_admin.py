@@ -295,6 +295,18 @@ def delete_substitution(sid: int, db: Session = Depends(get_db), me: User = Depe
     return {"ok": True}
 
 
+@router.post("/evidence-backfill")
+def evidence_backfill(db: Session = Depends(get_db), user: User = Depends(admin)):
+    """One-off: queue automatic evidence for the findings onboarded before it existed (known-exploited ones only, deduplicated, active applications). Only queues: nothing
+    starts until dsari.auto_evidence is on, and each request still waits for the settle time. Safe to repeat: findings that already have a request are skipped."""
+    from . import evidence
+    n = evidence.discover(db, None)
+    audit(db, user, "evidence.backfill", "evidence", {"queued": n})
+    db.commit()
+    from .models import EvidenceRequest
+    return {"queued": n, "waiting": db.query(EvidenceRequest).filter(EvidenceRequest.state == "queued").count()}
+
+
 @router.get("/decommissioned-applications")
 def decommissioned_applications(db: Session = Depends(get_db), _: User = Depends(admin)):
     """The applications that dropped out of every view, with who and why; reinstated from here. (Hard delete will sit here too, once evidence retention is decided.)"""

@@ -20,7 +20,7 @@ export default function Admin({ meName }: { meName: string }) {
       </nav>
       {tab === "users" && <><Users meName={meName} /><Settings hide={[ALLOW_LISTS, MODELS, ...STRIX]} /></>}
       {tab === "registries" && <Registries />}
-      {tab === "models" && <><Models /><h2>Strix limits</h2><Settings only={STRIX} /></>}
+      {tab === "models" && <><Models /><h2>Strix limits</h2><Settings only={STRIX} /><EvidenceBackfill /></>}
       {tab === "decommissioned" && <Decommissioned />}
       {tab === "audit" && <Audit />}
     </>
@@ -264,6 +264,21 @@ function Settings({ hide = [], only }: { hide?: string[]; only?: string[] }) {
 }
 
 type Decom = { id: number; name: string; product: string; decommissioned_at: string; decommissioned_by: string; reason: string; findings: number; open_findings: number };
+
+function EvidenceBackfill() {
+  const [msg, setMsg] = useState("");
+  const go = async () => {
+    try { const r = await api<{ queued: number; waiting: number }>("/admin/evidence-backfill", "POST"); setMsg(`Queued ${r.queued} finding(s); ${r.waiting} now waiting. Nothing starts until Automatic evidence is on.`); }
+    catch (x) { setMsg((x as Error).message); }
+  };
+  return (
+    <>
+      <h2>Automatic evidence: findings already onboarded</h2>
+      <p className="muted small">Automatic evidence only picks up findings that appear after it is switched on. This queues the ones already here that have a known exploit (the KEV list), once; pressing it again adds nothing new. It only queues: runs start when Automatic evidence is on, one at a time, after the settle time.</p>
+      <button onClick={go}>Queue existing known-exploited findings</button>{msg && <p className="small">{msg}</p>}
+    </>
+  );
+}
 
 function Decommissioned() {
   const [rows, setRows] = useState<Decom[] | null>(null);
