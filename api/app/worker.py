@@ -92,7 +92,7 @@ def fetch_repo(db, a: Assessment, work: str, base: str, token: str, target: str 
 def fetch_once(db, a: Assessment, work: str, base: str, token: str, target: str | None = None) -> tuple[str, str]:
     """Download the default branch as an archive over the same API the connector uses (read-only, no git, no token in any command line)."""
     pid = quote(target or a.target, safe="")
-    with httpx.Client(base_url=f"{base}/api/v4", headers={"PRIVATE-TOKEN": token}, timeout=60, follow_redirects=True) as c:
+    with httpx.Client(base_url=f"{base}/api/v4", headers={"PRIVATE-TOKEN": token}, timeout=httpx.Timeout(60, read=240), follow_redirects=True) as c:  # GitLab builds an archive on demand: allow it time before it is called a failure
         proj = c.get(f"/projects/{pid}")
         if proj.status_code != 200:
             raise Stop(f"GitLab returned {proj.status_code} for the project. Check the token has read access to repository contents.")
@@ -245,8 +245,9 @@ def ensure_siblings(db, a: Assessment, p: dict, work: str, base: str, token: str
             log(db, a, f"Fetching sibling repository {repo}.")
             try:
                 cache[repo] = fetch_repo(db, a, d, base, token, target=repo)[0]
-            except Stop as e:
-                raise SiblingProblem(f"Sibling {sb['name']} ({repo}) could not be fetched: {str(e).splitlines()[0][:200]}. Drop it from the plan, or name another repository of this application.")
+            except (Stop, httpx.TransportError) as e:  # a refusal, or GitLab not answering after the retries
+                why = str(e).splitlines()[0][:200] if isinstance(e, Stop) else f"GitLab did not answer ({type(e).__name__})"
+                raise SiblingProblem(f"Sibling {sb['name']} ({repo}) could not be fetched: {why}. Drop it from the plan, or name another repository of this application.")
         mt = ((a.config if a else {}).get("sibling_dockerfiles") or {}).get(sb["name"])
         if mt and (sb.get("build") or {}).get("dockerfile") == prepare.MODEL_DOCKERFILE:  # the model wrote this sibling's recipe
             bad = [i for i in planlib.dockerfile_images(planlib.SYNTAX.sub("", mt))[0] if not planlib.base_image_allowed(i, bases)]

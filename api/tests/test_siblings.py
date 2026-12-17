@@ -199,3 +199,16 @@ def test_a_sibling_that_cannot_be_used_goes_back_to_the_model_not_to_a_person(mo
     except w.SiblingProblem as e:
         assert "Sibling web (g/web) could not be fetched" in str(e) and "Drop it" in str(e) and w.retryable(e)
     assert not w.retryable(w.Stop("GitLab returned 404 for the project.", "requires_intervention"))
+
+
+def test_a_sibling_download_that_keeps_timing_out_is_an_unusable_sibling_too(monkeypatch, tmp_path):
+    import httpx
+    from app import worker as w
+    def slow(*a, **k):
+        raise httpx.ReadTimeout("The read operation timed out")
+    monkeypatch.setattr(w, "fetch_repo", slow)
+    monkeypatch.setattr(w, "log", lambda *a, **k: None)
+    try:
+        w.ensure_siblings(None, None, {"siblings": [{"name": "web", "repository": "g/web"}]}, str(tmp_path), "b", "t", [], {}, set(), {}); assert False
+    except w.SiblingProblem as e:
+        assert "GitLab did not answer (ReadTimeout)" in str(e) and w.retryable(e)
