@@ -845,10 +845,10 @@ def run_ai_sast(db, a: Assessment):
         shutil.rmtree(work, ignore_errors=True)
 
 
-def retained_plan(db, target: str) -> tuple[dict, int, dict, list] | None:
+def retained_plan(db, target: str) -> tuple[dict, int, dict, list, dict] | None:
     """The plan of the latest run of this repository that actually worked: a build check whose probes all passed, or a DSARI test whose sandbox checks all passed.
     Its plan is stored as evidence (the last attempt's, which is the one that passed). Saves the model's cost, and its non-determinism, on every later run."""
-    for r in db.query(Assessment).filter(Assessment.target == target, Assessment.kind.in_(("dynamic", "exploit")), Assessment.status == "completed").order_by(Assessment.id.desc()).limit(15):
+    for r in db.query(Assessment).filter(Assessment.target == target, Assessment.kind.in_(("dynamic", "exploit", "sandbox-dast")), Assessment.status == "completed").order_by(Assessment.id.desc()).limit(15):
         m = re.search(r"(\d+) of (\d+) probes passed", (r.summary if r.kind == "dynamic" else r.log) or "")
         if not m or m.group(1) != m.group(2) or m.group(1) == "0":
             continue
@@ -868,7 +868,7 @@ def retained_plan(db, target: str) -> tuple[dict, int, dict, list] | None:
                 standins = json.loads(ev.get(pre + "standins.json", "[]"))
             except ValueError:
                 standins = []
-            return plan, r.id, files, standins
+            return plan, r.id, files, standins, (r.config or {}).get("sibling_dockerfiles") or {}  # a whole-application plan also needs its siblings' model-written Dockerfiles
     return None
 
 
@@ -915,10 +915,10 @@ def run_dynamic(db, a: Assessment):
         subs = {s.source: s.target for s in db.query(ImageSubstitution)}
         proposed, basis = prepare.prepare(src, bases, subs)
         retained = None
-        if not basis.startswith(".srif/plan.json") and a.kind not in APP_KINDS:  # a plan the team wrote in the repository is theirs; otherwise reuse the last one that worked (not for a full application test: it must re-analyse what else to build)
+        if not basis.startswith(".srif/plan.json"):  # a plan the team wrote in the repository is theirs; otherwise reuse the last one that worked (a full application test too: re-analysing gave a different set of siblings and a failed build, run 134)
             hit = retained_plan(db, a.target)
             if hit:
-                rp, rerrs = planlib.validate(hit[0])
+                rp, rerrs = planlib.validate(hit[0], repositories={x.get("repository") for x in hit[0].get("siblings") or [] if isinstance(x, dict)})
                 df = ((rp.get("app") or {}).get("build") or {}).get("dockerfile")
                 for path, text in hit[2].items():  # restore the model-written Dockerfile the plan refers to
                     os.makedirs(os.path.join(src, ".srif"), exist_ok=True)
@@ -926,8 +926,8 @@ def run_dynamic(db, a: Assessment):
                         fh.write(text)
                 if not rerrs and (not df or os.path.isfile(os.path.join(src, df))):
                     retained, proposed, basis = hit[1], hit[0], f"the plan that worked in run id {hit[1]} (retained)"
-                    a.config = {**a.config, "standins": hit[3]}
-        p, errs = planlib.validate(proposed)
+                    a.config = {**a.config, "standins": hit[3], "sibling_dockerfiles": hit[4]}
+        p, errs = planlib.validate(proposed, repositories={x.get("repository") for x in proposed.get("siblings") or [] if isinstance(x, dict)} if retained else None)
         keep(db, a, "preparation.json", json.dumps({"basis": basis, "commit": sha, "proposed": proposed, "validated": p, "errors": errs}, indent=1))
         log(db, a, f"Plan from {basis}.")
         for u in p.get("unknowns", []):

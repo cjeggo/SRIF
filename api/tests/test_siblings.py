@@ -233,3 +233,26 @@ def test_a_repository_fetched_a_moment_ago_is_not_downloaded_again(monkeypatch, 
     assert not os.path.isfile(p1)  # past the keep time: gone
     monkeypatch.setattr(w.config, "get", lambda k: "0")
     assert w.cache_path(C(), "g%2Fr", "main") == ""  # off: nothing is kept
+
+
+def test_a_sandbox_dast_run_that_worked_is_the_plan_reused_with_its_sibling_dockerfiles():
+    import json
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from app import worker
+    from app.db import Base
+    from app.models import Application, Assessment, EvidenceArtifact
+    eng = create_engine("sqlite://")
+    Base.metadata.create_all(eng)
+    with sessionmaker(eng)() as db:
+        ap = Application(name="MP", product="p")
+        db.add(ap)
+        db.flush()
+        r = Assessment(application_id=ap.id, target="g/mp", environment="repository", profile="standard", kind="sandbox-dast", status="completed",
+                       log="Sandbox checks: 2 of 2 probes passed.", config={"sibling_dockerfiles": {"de": "FROM x"}})
+        db.add(r)
+        db.flush()
+        db.add(EvidenceArtifact(assessment_id=r.id, name="plan.json", content=json.dumps({"app": {}, "siblings": []}), sha256="x"))
+        db.flush()
+        hit = worker.retained_plan(db, "g/mp")
+        assert hit and hit[1] == r.id and hit[4] == {"de": "FROM x"}
