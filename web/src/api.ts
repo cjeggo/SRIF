@@ -77,7 +77,7 @@ export type Finding = {
   kev_detail: { added?: string; due?: string; ransomware?: string; action?: string; name?: string }; first_seen: string; last_seen: string; observed_at: string; rem_state: string; rem_channel: string; rem_evidence: string[]; rem_by: string; severity: string;
 };
 export type FindingDetail = Finding & {
-  detail: { description?: string; message?: string; fix?: string; references?: string[]; cwe?: string[]; owasp?: string[]; impact?: string; likelihood?: string; confidence?: string };
+  detail: { description?: string; message?: string; fix?: string; references?: string[]; cwe?: string[]; owasp?: string[]; impact?: string; likelihood?: string; confidence?: string } & StrixBits;
   cvss_vector: string; cvss_breakdown: { metric: string; value: string; tone: number }[];
   advisory: { summary?: string; details?: string; published?: string; modified?: string; aliases?: string[]; cwe?: string[]; references?: string[] };
   consequence: { text: string; basis: string[]; grounded: boolean };
@@ -108,3 +108,8 @@ export type RiskDetail = Omit<RiskRow, "findings"> & {
   assessments: { at: string; methodology: string; inherent: string; residual: string; confidence: string; actor: string }[];
 };
 export type AuditRow = { at: string; actor: string; action: string; entity: string; detail: unknown };
+
+
+/** What Strix wrote about an issue it proved (Sandbox DAST and External DAST): kept whole, shown whole. */
+export type StrixBits = { target?: string; endpoint?: string; method?: string; found_at?: string; fix_effort?: string; proof_of_concept?: string; counterevidence?: string; strix_id?: string;
+  sections?: Record<string, string>; service?: string; repository?: string; run_id?: number; run_n?: number | null; found_by?: string };

@@ -213,11 +213,11 @@ def _find(db: Session, offset: int = 0, limit: int = 2000, hide_duplicates: bool
     runs = _test_summary(db)  # finding id -> latest DSARI test and latest AI code review
     if tested == "dsari":
         rows = [r for r in rows if runs.get(r[0].id, {}).get("dsari", {}).get("outcome")]
-    elif tested in ("isast", "targeted", "dast"):  # the same ladder the Tested column shows, so the filter and the column cannot disagree
+    elif tested in ("isast", "targeted", "dast", "sandbox"):  # the same ladder the Tested column shows, so the filter and the column cannot disagree
         def has(f: Finding) -> bool:
             t = runs.get(f.id, {})
             lad = {r["rung"] for r in ladder.build(f.source, t.get("runs", []))["rungs"]}
-            return {"isast": f.source == "strix-sast", "targeted": "review" in t, "dast": 3 in lad}[tested]
+            return {"isast": f.source == "strix-sast", "targeted": "review" in t, "dast": 3 in lad, "sandbox": 2 in lad}[tested]
         rows = [r for r in rows if has(r[0])]
     elif tested == "refused":
         rows = [r for r in rows if runs.get(r[0].id, {}).get("dsari", {}).get("status") == "requires_intervention"]

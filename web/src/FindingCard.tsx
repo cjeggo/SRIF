@@ -5,6 +5,7 @@ import RiskStatus from "./RiskStatus";
 import Remediation from "./Remediation";
 import { ClockPill, clockWhy } from "./Clock";
 import { api, FindingDetail, RiskRow } from "./api";
+import { StrixDetail } from "./FindingViews";
 
 const TONE = ["muted", "amber", "red"];
 const lvl = (s: number | null, label: string) =>
@@ -137,6 +138,8 @@ export default function FindingCard({ id, onClose, onOpenRisk, typeLabel, source
               {f.commit_sha && <tr><td>Commit</td><td>{f.commit_sha.slice(0, 12)}</td></tr>}
               {f.source_url && <tr><td>Source</td><td><a href={f.source_url} target="_blank" rel="noreferrer">Open in GitLab</a></td></tr>}
             </tbody></table>
+
+            {(f.source === "strix-app" || f.source === "strix-dast") && <><h4>What Strix proved</h4><StrixDetail d={f.detail} cvss={f.cvss_score} severity={f.severity_label} skipDescription /></>}
 
             <Ladder ladder={f.ladder} claimedBy={sourceLabel} />
 

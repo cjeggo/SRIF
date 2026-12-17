@@ -121,7 +121,7 @@ function FindingsList({ me, onOpenRisk }: { me: Me; onOpenRisk: (id: number) => 
           <option value="">Any risk status</option><option value="none">Not yet in a risk</option><option value="any">In a risk</option><option value="accepted">Risk accepted</option>
         </select>
         <select value={tested} onChange={(e) => setTested(e.target.value)} title="What kind of evidence stands behind the finding beyond the scanner that reported it">
-          <option value="">Any evidence</option><option value="any">Has evidence</option><option value="isast">Intelligent SAST</option><option value="targeted">Targeted Intelligent SAST</option><option value="dast">External DAST</option><option value="none">No evidence yet</option>
+          <option value="">Any evidence</option><option value="any">Has evidence</option><option value="isast">Intelligent SAST</option><option value="targeted">Targeted Intelligent SAST</option><option value="dast">External DAST</option><option value="sandbox">Sandbox DAST</option><option value="none">No evidence yet</option>
         </select>
         <select value={due} onChange={(e) => setDue(e.target.value)} title="Remediation deadline: counted from the earliest date the fix could be installed">
           <option value="">Any deadline</option><option value="running">Clock running</option><option value="soon">Due within 14 days or overdue</option><option value="overdue">Overdue</option><option value="pending">Pending vendor</option><option value="undated">Fix available, date unknown</option><option value="nofix">No fix known</option><option value="changed">Fix newly available (14 days)</option>
@@ -242,27 +242,28 @@ function Freshness({ rows }: { rows: Fresh[] }) {
 }
 
 
-type View = "list" | "exploitability" | "remediation" | "pentest";
+type View = "list" | "exploitability" | "remediation" | "pentest" | "sandbox";
 
 /** Findings and what is known about them: the list, what the testing evidence says, when each fix could be installed, and what pentests found that matched no finding. */
 export default function Findings({ me, onOpenRisk }: { me: Me; onOpenRisk: (id: number) => void }) {
   const [view, setView] = useState<View>("list");
   const [apps, setApps] = useState<Application[]>([]);
-  const [unlinked, setUnlinked] = useState(0);
+  const [unlinked, setUnlinked] = useState<Record<string, number>>({});
   useEffect(() => {
     api<Application[]>("/applications").then(setApps).catch(() => undefined);
-    api<{ id: number; application_id: number | null; state: string }[]>("/product-findings").then((r) => setUnlinked(r.filter((x) => !x.application_id && x.state === "open").length)).catch(() => undefined);
+    api<{ id: number; application_id: number | null; state: string; origin: string }[]>("/product-findings").then((r) => setUnlinked({ pentest: r.filter((x) => !x.application_id && x.state === "open" && x.origin !== "sandbox-dast").length, sandbox: r.filter((x) => !x.application_id && x.state === "open" && x.origin === "sandbox-dast").length })).catch(() => undefined);
   }, [view]);
-  const tabs: [View, string][] = [["list", "Findings"], ["exploitability", "Exploitability"], ["remediation", "Remediation"], ["pentest", "Pentest issues"]];
+  const tabs: [View, string][] = [["list", "Findings"], ["exploitability", "Exploitability"], ["remediation", "Remediation"], ["pentest", "External DAST issues"], ["sandbox", "Sandbox DAST issues"]];
   return (
     <>
       <nav className="sub">
-        {tabs.map(([v, label]) => <button key={v} className={view === v ? "active" : ""} onClick={() => setView(v)}>{label}{v === "pentest" && unlinked > 0 && <span className="pill lvl-High" title="Not linked to an application"> {unlinked}</span>}</button>)}
+        {tabs.map(([v, label]) => <button key={v} className={view === v ? "active" : ""} onClick={() => setView(v)}>{label}{(unlinked[v] ?? 0) > 0 && <span className="pill lvl-High" title="Not linked to an application"> {unlinked[v]}</span>}</button>)}
       </nav>
       {view === "list" && <FindingsList me={me} onOpenRisk={onOpenRisk} />}
       {view === "exploitability" && <Exploitability />}
       {view === "remediation" && <Remediation />}
-      {view === "pentest" && <ProductFindings apps={apps} me={me} />}
+      {view === "pentest" && <ProductFindings apps={apps} me={me} origin="external-dast" />}
+      {view === "sandbox" && <ProductFindings apps={apps} me={me} origin="sandbox-dast" />}
     </>
   );
 }

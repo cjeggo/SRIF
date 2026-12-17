@@ -389,7 +389,7 @@ def launch_pentest(b: PentestIn, db: Session = Depends(get_db), user: User = Dep
 def pf_out(p: ProductFinding, apps: dict) -> dict:
     return {"id": p.id, "product": p.product, "title": p.title, "endpoint": p.endpoint, "severity": p.severity_label, "state": p.state, "assessment_id": p.assessment_id,
             "first_seen": p.first_seen, "last_seen": p.last_seen, "application_id": p.application_id, "application": apps.get(p.application_id, ""), "finding_id": p.finding_id,
-            "linked_by": p.linked_by, "link_reason": p.link_reason, "detail": p.detail, "origin": p.origin}
+            "linked_by": p.linked_by, "link_reason": p.link_reason, "detail": p.detail, "origin": p.origin, "cvss": p.cvss_score}
 
 
 @router.get("/product-findings")

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api, Application, Finding, Me } from "./api";
+import { api, StrixBits, Application, Finding, Me } from "./api";
 import { measureWords, verdictPill, verdictWords } from "./Ladder";
 
 /** Exploitability Intelligence: what the evidence says, across findings. One row per open finding that has been tested, showing the result with the most evidence
@@ -58,34 +58,59 @@ export function Remediation() {
   );
 }
 
-type ProductFinding = { id: number; product: string; title: string; endpoint: string; severity: string; state: string; application_id: number | null; application: string; linked_by: string; link_reason: string; assessment_id: number | null; origin: string; detail?: { service?: string }; first_seen: string };
+type ProductFinding = { id: number; product: string; title: string; endpoint: string; severity: string; state: string; application_id: number | null; application: string; linked_by: string; link_reason: string; assessment_id: number | null; origin: string; cvss: number | null; finding_id: number | null; first_seen: string; detail?: StrixBits & { description?: string; fix?: string; cwe?: string[]; confidence?: string } };
 
-/** What a test proved that matched no existing finding. SRIF links it to the application it belongs to when the evidence says so; anyone can move or remove the link. */
-export function ProductFindings({ apps, me, assessmentId }: { apps: Application[]; me: Me; assessmentId?: number }) {
+const ORDER: [string, string][] = [["Evidence", "Evidence: what came back"], ["proof_of_concept", "Proof of concept: how to repeat it"], ["impact", "Impact"], ["counterevidence", "What did not work, and the limits of the proof"],
+  ["Confidence Rationale", "Why Strix is this confident"], ["What Would Change This Severity", "What would change the severity"], ["Technical Analysis", "Technical analysis"], ["Assumptions", "Assumptions"], ["fix", "How to fix"], ["Fix Verification", "How to check the fix"]];
+
+/** Everything Strix wrote about one issue it proved, in the order a reader needs it. Used on the issue lists and on the finding card (which already shows the description). */
+export function StrixDetail({ d, cvss, severity, skipDescription }: { d: NonNullable<ProductFinding["detail"]>; cvss?: number | null; severity?: string; skipDescription?: boolean }) {
+  const text = (k: string) => (d as Record<string, unknown>)[k] as string || d.sections?.[k] || "";
+  const facts: [string, string][] = ([["Severity", severity ? `${severity}${cvss ? ` (CVSS ${cvss})` : ""}` : ""], ["Attacked", d.target ?? ""], ["Request", [d.method, d.endpoint].filter(Boolean).join(" ")], ["Weakness", (d.cwe ?? []).join(", ")],
+    ["Strix confidence", d.confidence ?? ""], ["Effort to fix", d.fix_effort ?? ""], ["Sandbox service", d.service ? `${d.service}${d.repository ? ` (${d.repository})` : ""}` : ""], ["Found", d.found_at ?? ""],
+    ["Run", d.run_id ? `#${d.run_n ?? d.run_id}: Testing > ${d.found_by?.startsWith("Sandbox") || d.found_by?.startsWith("Strix (Full") ? "Sandbox DAST" : "External DAST"}` : ""]] as [string, string][]).filter(([, v]) => v);
+  return (
+    <>
+      <table className="kv"><tbody>{facts.map(([k, v]) => <tr key={k}><td>{k}</td><td className="brk">{v}</td></tr>)}</tbody></table>
+      {!skipDescription && d.description && <><h4>What it is</h4><p className="pre">{d.description}</p></>}
+      {ORDER.map(([k, label], n) => text(k) && <details key={k} open={n < 2}><summary><b>{label}</b></summary><pre className="log" style={{ whiteSpace: "pre-wrap" }}>{text(k)}</pre></details>)}
+      {d.found_by && <p className="small muted">{d.found_by}</p>}
+    </>
+  );
+}
+
+/** What a test proved that matched no existing finding, one tab per kind of test. SRIF links an issue to the application it belongs to when the evidence says so; anyone can move or remove the link. */
+export function ProductFindings({ apps, me, assessmentId, origin }: { apps: Application[]; me: Me; assessmentId?: number; origin?: "external-dast" | "sandbox-dast" }) {
   const [rows, setRows] = useState<ProductFinding[]>([]);
   const [err, setErr] = useState("");
-  const load = () => api<ProductFinding[]>(assessmentId ? `/product-findings?assessment_id=${assessmentId}` : "/product-findings").then(setRows).catch(() => setRows([]));
-  useEffect(() => { load(); }, [assessmentId]);
+  const [open, setOpen] = useState<number | null>(null);
+  const q = new URLSearchParams({ ...(assessmentId ? { assessment_id: String(assessmentId) } : {}), ...(origin ? { origin } : {}) });
+  const load = () => api<ProductFinding[]>(`/product-findings?${q}`).then(setRows).catch(() => setRows([]));
+  useEffect(() => { load(); }, [assessmentId, origin]);
   const act = async (url: string, body?: object) => { setErr(""); try { await api(url, "POST", body); load(); } catch (x) { setErr((x as Error).message); } };
   const unlinked = rows.filter((r) => !r.application_id && r.state === "open").length;
+  const sandbox = origin === "sandbox-dast" || !!assessmentId;
   return (
     <div className="card">
-      <h3>{assessmentId ? "Issues Strix found in this sandbox run" : "Pentest issues: found by External DAST and Sandbox DAST"} <span className="muted small">{unlinked} not linked to an application</span></h3>
+      <h3>{assessmentId ? "Issues Strix found in this sandbox run" : sandbox ? "Sandbox DAST issues: proven in a disposable sandbox" : "External DAST issues: proven on the deployed system"} <span className="muted small">{unlinked} not linked to an application</span></h3>
+      {sandbox && <p className="small muted">Strix attacked a copy of the application built in a sandbox, black box. An issue is real code behaviour, but check what differs from the real deployment (stand-ins, dev configuration). Click an issue for everything Strix wrote.</p>}
       {err && <p className="error">{err}</p>}
-      <table><thead><tr><th>Issue</th><th>Severity</th><th>Found by</th><th>Application</th><th>First seen</th></tr></thead><tbody>
-        {rows.map((r) => (
-          <tr key={r.id}><td>{r.title}<br /><span className="muted small brk">{r.product}: {r.endpoint}</span></td><td>{r.severity || "-"}</td>
-            <td className="small">{r.origin === "sandbox-dast" ? <>Sandbox DAST<br /><span className="muted">proven in a sandbox{r.detail?.service ? `, service ${r.detail.service}` : ""}</span></> : <>External DAST<br /><span className="muted">proven on the real system</span></>}</td>
-            <td>{me.can_cve ? (
+      <table><thead><tr><th>Issue</th><th>Severity</th><th>Application</th><th>First seen</th></tr></thead><tbody>
+        {rows.flatMap((r) => [
+          <tr key={r.id} className="click" onClick={() => setOpen(open === r.id ? null : r.id)}><td>{r.title}<br /><span className="muted small brk">{r.product}: {r.detail?.target ?? ""} {r.endpoint}</span></td><td>{r.severity || "-"}</td>
+            <td onClick={(e) => e.stopPropagation()}>{me.can_cve ? (
               <>
                 <select value={r.application_id ?? ""} onChange={(e) => e.target.value ? act(`/product-findings/${r.id}/link`, { application_id: Number(e.target.value) }) : act(`/product-findings/${r.id}/unlink`)}>
                   <option value="">Not linked</option>{apps.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
                 </select>
                 {r.application_id && <><br /><span className="muted small" title={r.link_reason}>{r.linked_by === "srif" ? "linked by SRIF" : `linked by ${r.linked_by}`}</span></>}
               </>) : (r.application || "Not linked")}</td>
-            <td className="small">{new Date(r.first_seen).toLocaleDateString()}</td></tr>
-        ))}
+            <td className="small">{new Date(r.first_seen).toLocaleDateString()}</td></tr>,
+          open === r.id && <tr key={`${r.id}d`}><td colSpan={4}><StrixDetail d={r.detail ?? {}} cvss={r.cvss} severity={r.severity} />
+            {r.finding_id && <p className="small muted">This is also a finding of {r.application}; open it from the Findings list (filter Evidence: Sandbox DAST).</p>}</td></tr>,
+        ])}
       </tbody></table>
+      {rows.length === 0 && <p className="muted small">Nothing yet.</p>}
     </div>
   );
 }

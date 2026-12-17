@@ -140,3 +140,32 @@ def test_sandbox_issues_become_product_findings_linked_by_service(monkeypatch):
         assert f.source == "strix-app" and f.repository == "my-org/de" and rows["Odd header"].application_id is None
         ps.link(db, rows["Odd header"], mp.id, "alice", "by hand")
         assert ps.store_sandbox(db, asm, "product-b", items, svc)["new"] == 0 and db.query(ProductFinding).filter_by(title="Odd header").one().application_id == mp.id
+
+
+def test_sandbox_issue_keeps_the_whole_strix_report_and_a_rerun_refreshes_the_finding(monkeypatch):
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from app import exploit, pentest_store as ps
+    from app.db import Base
+    from app.models import Application, Assessment, Finding
+    md = ("# Open admin\n\n**ID:** vuln-1\n**Severity:** HIGH\n**Target:** http://app:8080\n**Endpoint:** /admin\n**Method:** GET\n**CWE:** CWE-306\n**CVSS:** 7.5\n**Confidence:** High\n\n"
+          "## Description\n\nNo login.\n\n## Evidence\n\nGET /admin 200\n\n## Impact\n\nAnyone.\n\n## Counterevidence\n\nOnly tried one tenant.\n\n## Proof of Concept\n\ncurl /admin\n\n## Remediation\n\nAdd auth.\n")
+    it = exploit.app_items({"vulnerabilities/vuln-0001.md": md})[0]
+    d = it["detail"]
+    assert d["method"] == "GET" and d["sections"]["Evidence"] == "GET /admin 200" and d["counterevidence"] == "Only tried one tenant." and d["fix"] == "Add auth." and d["target"] == "http://app:8080"
+    eng = create_engine("sqlite://")
+    Base.metadata.create_all(eng)
+    with sessionmaker(eng)() as db:
+        ap = Application(name="A", product="p")
+        db.add(ap)
+        db.flush()
+        asm = Assessment(target="r", profile="quick", kind="sandbox-dast", product="p", application_id=ap.id)
+        db.add(asm)
+        db.flush()
+        svc = {"app": {"repository": "r", "application_id": ap.id}}
+        ps.store_sandbox(db, asm, "p", [it], svc)
+        f = db.query(Finding).one()
+        assert f.detail["sections"]["Evidence"] and f.detail["run_id"] == asm.id
+        it["severity_label"], it["detail"] = "CRITICAL", {**d, "impact": "Everything."}
+        ps.store_sandbox(db, asm, "p", [it], svc)
+        assert db.query(Finding).count() == 1 and db.query(Finding).one().severity_label == "CRITICAL" and db.query(Finding).one().detail["impact"] == "Everything."
