@@ -100,3 +100,42 @@ def test_budget_is_usd_with_one_grant_and_a_wrap_up_notice(monkeypatch):
         pass
     a.config = {"budget_extra_usd": 1.0}; db.commit()
     g.check_budget(db, a.id)  # the one grant
+
+
+def test_a_timeout_or_5xx_is_retried_once_but_a_4xx_is_not(monkeypatch):
+    import httpx
+    from app import gateway as g
+    from app.db import Base, SessionLocal, engine
+    from app.models import ModelCall
+    Base.metadata.create_all(engine, tables=[ModelCall.__table__])
+    monkeypatch.setattr(g.time, "sleep", lambda s: None)
+    monkeypatch.setattr(g, "require_usable", lambda e: None)
+    monkeypatch.setattr(g, "check_budget", lambda db, a: None)
+    monkeypatch.setattr(g, "parse", lambda e, d: {"text": "hi", "tokens_in": 1, "tokens_out": 1, "host": "h", "refused": False})
+    monkeypatch.setattr(g, "host_matches", lambda e, h: True)
+    seen = []
+
+    def post(*a, **k):
+        seen.append(1)
+        if seen_plan[len(seen) - 1] == "timeout":
+            raise httpx.ReadTimeout("The read operation timed out")
+        req = httpx.Request("POST", "https://x")
+        return httpx.Response(seen_plan[len(seen) - 1], json={}, request=req)
+    monkeypatch.setattr(g.httpx, "post", post)
+    db = SessionLocal()
+    seen_plan = ["timeout", 200]
+    assert g.complete(db, entry(), "s", "u", "plan")["outcome"] == "ok" and len(seen) == 2  # timeout, then the retry answers
+    seen.clear(); seen_plan = [503, 200]
+    assert g.complete(db, entry(), "s", "u", "plan")["outcome"] == "ok" and len(seen) == 2
+    seen.clear(); seen_plan = [400, 200]
+    try:
+        g.complete(db, entry(), "s", "u", "plan"); assert False
+    except g.GatewayError:
+        pass
+    assert len(seen) == 1  # a refusal by the provider is not repeated
+    seen.clear(); seen_plan = ["timeout", "timeout"]
+    try:
+        g.complete(db, entry(), "s", "u", "plan"); assert False
+    except g.GatewayError:
+        pass
+    assert len(seen) == 2  # two tries, then it fails as before

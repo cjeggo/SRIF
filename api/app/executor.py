@@ -699,8 +699,6 @@ def wait_siblings(env: Env, t: int):
 
 def step_deploy(env: Env, t: int):
     end = time.time() + t
-    if env.plan.get("siblings"):
-        wait_siblings(env, t)
     support = [sv["name"] for sv in env.plan.get("services", [])]
     pre = [st for st in env.plan["setup"] if st["service"] in support]
     if pre:  # a schema, a realm or topics must exist before the application and siblings start: start the supporting services alone, seed them, then everything
@@ -718,6 +716,8 @@ def step_deploy(env: Env, t: int):
             if rc:
                 raise RuntimeError(f"setup step failed in {st['service']} (exit {rc})")
         env.pre_setup_done = True
+    if env.plan.get("siblings"):  # after the seeding: a sibling that runs migrations needs its schema first (#110, #111, #113 all died here)
+        wait_siblings(env, t)
     rc, _ = _run(env, _dc(env, "up", "-d", "--no-build", "--wait", "--wait-timeout", str(t)), t + 30)
     if rc:
         bad = failed_service(env)

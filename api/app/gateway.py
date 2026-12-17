@@ -10,6 +10,8 @@ import json
 import re
 from datetime import date
 
+import time
+
 import httpx
 from sqlalchemy import func
 from sqlalchemy.orm import Session
@@ -216,8 +218,16 @@ def complete(db: Session, e: ModelEntry, system: str, user: str, purpose: str, a
     call = ModelCall(entry_id=e.id, model=e.model_id, purpose=purpose[:40], assessment_id=assessment_id)
     db.add(call)
     try:
-        r = httpx.post(url, headers=headers, json=body, timeout=120)
-        r.raise_for_status()
+        for k in range(2):  # a provider that times out or answers 5xx/429 gets one more try; anything else (4xx, bad JSON) is not retried
+            try:
+                r = httpx.post(url, headers=headers, json=body, timeout=120)
+                r.raise_for_status()
+                break
+            except (httpx.TransportError, httpx.HTTPStatusError) as x:
+                code = getattr(getattr(x, "response", None), "status_code", 0)
+                if k or (code and code < 500 and code != 429):
+                    raise
+                time.sleep(5)
         out = parse(e, r.json())
     except Exception as x:  # network, an HTTP error, bad JSON: recorded, and nothing is guessed
         call.outcome, call.note = "error", (getattr(getattr(x, "response", None), "text", "") or str(x) or type(x).__name__)[:200].replace(key_of(e) or "-", "***")

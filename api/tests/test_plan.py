@@ -177,3 +177,10 @@ RUN --mount=type=cache,target=/x,from=docker.io/library/alpine:3.20 true
 if __name__ == "__main__":
     test_good_plan(); test_refuses_escape_hatches(); test_image_allow_list(); test_compose_isolation(); test_registry_allow_list(); test_maven_injection(); test_preparer()
     test_base_images(); test_services_take_a_start_command_and_pulsar_is_allowed(); test_batch_job_without_http_is_judged_by_staying_up(); print("ok")
+
+
+def test_depends_on_on_a_supporting_service_is_dropped_not_refused():
+    plan = {**GOOD, "services": [{"name": "db", "image": "postgres:16", "depends_on": ["db"]}]}
+    p, errs = validate(plan)
+    assert errs == [] and "depends_on" not in p["services"][0]
+    assert "depends_on" in plan["services"][0]  # the caller's plan is not changed

@@ -146,6 +146,8 @@ def validate(plan, allowed_images=DEFAULT_ALLOWED_IMAGES, repositories=None, par
     names = set()
     for i, s in enumerate(services):
         w = f"services[{i}]"
+        if isinstance(s, dict) and "depends_on" in s:  # the controller starts supporting services together and waits for health: ordering is not the model's to set, so drop it instead of refusing the plan
+            s = {k: v for k, v in s.items() if k != "depends_on"}
         if not _keys(s, {"name", "image", "env", "healthcheck", "command"}, w, errs):
             continue
         n, img = s.get("name", ""), s.get("image", "")
