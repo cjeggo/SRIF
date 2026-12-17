@@ -18,7 +18,10 @@ VAR = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::?-([^}]*))?\}")
 
 
 def _interp(v) -> str:
-    """${VAR:-default} -> default, ${VAR} -> empty: the sandbox has no shell environment to read, the compose file's own defaults are what the team runs."""
+    """${VAR:-default} -> default, ${VAR} -> empty: the sandbox has no shell environment to read, the compose file's own defaults are what the team runs.
+    A YAML true/false is written as the lower-case word compose itself would pass (Python's 'True' is rejected by tools such as Keycloak)."""
+    if isinstance(v, bool):
+        return "true" if v else "false"
     return VAR.sub(lambda m: m.group(2) or "", str(v)).replace("$$", "$")
 
 

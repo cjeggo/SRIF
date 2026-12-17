@@ -29,7 +29,7 @@ services:
     entrypoint: ["/bin/bash", "/init-scripts/create-namespaces.sh"]
   postgres:
     image: postgres:16
-    environment: {POSTGRES_DB: shop_portal, POSTGRES_USER: dev, POSTGRES_PASSWORD: devpass}
+    environment: {KC_HEALTH_ENABLED: true, POSTGRES_DB: shop_portal, POSTGRES_USER: dev, POSTGRES_PASSWORD: devpass}
     volumes: ["pg-data:/var/lib/postgresql/data", "./init-scripts/postgres:/docker-entrypoint-initdb.d:ro", "../other-repo/x:/x", "/etc/passwd:/p"]
     healthcheck: {test: ["CMD-SHELL", "pg_isready -U dev -d shop_portal"]}
   keycloak:
@@ -60,6 +60,7 @@ def test_the_team_compose_becomes_plan_services_and_setup(tmp_path):
     assert pu["command"][:2] == ["/bin/bash", "-c"] and pu["env"]["advertisedAddress"] == "pulsar" and pu["healthcheck"][:2] == ["/bin/sh", "-c"]
     assert pu["files"] == [{"from": "local/init-scripts/pulsar", "to": "/init-scripts"}]  # the initialiser's files go to the service its script runs in
     assert s["setup"] == [{"service": "pulsar", "command": ["env", "PULSAR_ADMIN_URL=http://pulsar:8080", "/bin/bash", "/init-scripts/create-namespaces.sh"]}]
+    assert s["services"]["postgres"]["env"]["KC_HEALTH_ENABLED"] == "true"  # a YAML boolean is the word compose passes, not Python's True
     assert s["services"]["postgres"]["files"] == [{"from": "local/init-scripts/postgres", "to": "/docker-entrypoint-initdb.d"}]  # named volume, other repo and host path dropped
     kc = s["services"]["keycloak"]
     assert kc["user"] == "root" and kc["entrypoint"] == ["/keycloak-init/keycloak-entrypoint.sh"] and kc["command"] == ["start", "--import-realm", "--http-enabled=true"]
