@@ -12,6 +12,8 @@ import re
 MAX_CLAIMS = 20
 MAX_DEP_CLAIMS = 5  # a black-box attack rarely reaches a library flaw: the rest of the 20 go to code findings
 STATES = {"EXPLOITED": "exploited", "ATTEMPTED-NOT-EXPLOITED": "attempted", "NOT-ATTEMPTED": "not_attempted"}
+# Strix's own report answers each claim in prose ("**Claim 1 — title.** Not exploitable here. ..."), usually instead of the CLAIM line asked for: read that too (run 130).
+CLAIM_PROSE = re.compile(r"^\W*\*\*Claim\s+(\d+)\b[^*\n]*\*\*\s*(.+)$", re.M | re.I)
 CLAIM_LINE = re.compile(r"^\W*CLAIM\s+(\d+)\s*:\s*(EXPLOITED|ATTEMPTED-NOT-EXPLOITED|NOT-ATTEMPTED)\s*[-:–—]*\s*(.*)$", re.M | re.I)
 
 
@@ -48,6 +50,11 @@ def parse_claim_lines(texts: list[str]) -> dict[int, dict]:
     """claim number -> {state, said}. Last statement wins; read from the run's own report files, never from the model."""
     out = {}
     for t in texts:
+        for m in CLAIM_PROSE.finditer(t or ""):
+            said = m.group(2).strip()
+            state = "not_attempted" if re.match(r"(not (examined|attempted|tested|reached)|did not|untested)", said, re.I) else \
+                    "exploited" if re.match(r"(confirmed|exploited|exploitable|vulnerable)\b", said, re.I) else "attempted"  # an answer that says it traced the claim and found nothing is an attempt
+            out[int(m.group(1))] = {"state": state, "said": said}
         for m in CLAIM_LINE.finditer(t or ""):
             out[int(m.group(1))] = {"state": STATES[m.group(2).upper()], "said": m.group(3).strip()}
     return out

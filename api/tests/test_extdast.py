@@ -232,3 +232,13 @@ def test_claims_put_code_and_known_exploited_first_and_cap_plain_library_flaws()
            dict(id=101, kind="dependency", title="exploited", component="lib", location="", source_id="CVE-X", cvss_score=5.0, kev=True)]
     ids = [c["finding_id"] for c in x.pick_claims(fs)]
     assert ids[:2] == [101, 100] and len(ids) == 2 + x.MAX_DEP_CLAIMS  # the code finding and the known exploited one lead; only 5 of the 10 serious libraries follow
+
+
+def test_a_report_that_answers_claims_in_prose_counts_as_the_run_saying_what_it_tried():
+    rep = ("**Claim 1 — Brotli decoder out-of-bounds write.** Not exploitable here. Brotli is not a dependency of anything this repository installs; no Python file imports it.\n"
+           "**Claim 2 — Starlette Host header poisoning.** Not examined: the service is not in this repository.\n"
+           "**Claim 3 — SQL injection.** Exploitable: the id parameter reaches the query unescaped (api/db.py:42).\n"
+           "CLAIM 3: EXPLOITED - the id parameter is concatenated into the query\n")
+    said = x.parse_claim_lines([rep])
+    assert said[1]["state"] == "attempted" and "no Python file imports it" in said[1]["said"]  # a negative the run itself stated, so it can stand
+    assert said[2]["state"] == "not_attempted" and said[3]["state"] == "exploited"  # an exact CLAIM line still wins over the prose
