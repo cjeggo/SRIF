@@ -965,11 +965,17 @@ def strix_app(db, a: Assessment, entry, ex: compute.Executor, env_id: str, p: di
             keep(db, a, "exploit/strix-failure.txt", (st.get("log") or "")[-20_000:])
             raise StrixStop(exploit.strix_failure({**st, "log": st.get("log", "")}, timeout_min, max_budget) + " No findings were changed.", "failed")
         items = exploit.app_items(rep.get("files") or {})
-        if a.kind == "sandbox-dast":  # evidence only: nothing is written to Findings (the result of this run is the run itself)
-            r = {"total": len(items), "created": 0, "updated": 0, "no_longer_detected": 0}
+        if a.kind == "sandbox-dast":  # product-level issues of this run, linked by code to the application that owns the attacked service (Decision 41 rules), promoted to Findings
             keep(db, a, "exploit/reported-issues.json", json.dumps([{"title": i["title"], "severity": i.get("severity_label"), "location": i["location"]} for i in items], indent=1))
+            own = db.get(Application, a.application_id)
+            ids = [i for (i,) in db.query(Application.id).filter_by(product=own.product)] if own and own.product else [a.application_id]
+            services = {"app": {"repository": a.target, "application_id": a.application_id}}
+            for sb in p.get("siblings", []):
+                services[sb["name"]] = {"repository": sb["repository"], "application_id": pentest_store.app_for_repo(db, sb["repository"], ids)}
+            sr = pentest_store.store_sandbox(db, a, own.product if own and own.product else a.target, items, services)
+            r = {"total": sr["total"], "created": sr["new"], "updated": sr["total"] - sr["new"], "no_longer_detected": 0}
             db.refresh(a)
-            a.summary = f"{r['total']} reported by Strix against the sandbox (not added to Findings)" if r["total"] else "nothing reported by Strix against the sandbox"
+            a.summary = (f"{sr['total']} found by Strix in the sandbox ({sr['linked']} linked to applications, {sr['total'] - sr['linked']} left for a person to link)" if sr["total"] else "nothing reported by Strix against the sandbox")
         else:
             r = scans.ingest(db, a.application_id, scans.KINDS["app-test"]["source"], a.target, sha, items)
             db.refresh(a)

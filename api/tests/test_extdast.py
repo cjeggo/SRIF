@@ -106,3 +106,37 @@ def test_store_link_unlink_roundtrip(monkeypatch):
         assert db.query(ProductFinding).one().application_id == a2.id
         ps.unlink(db, pf)
         assert db.query(Finding).filter_by(source="strix-dast").count() == 0 and pf.application_id is None and db.query(ProductFinding).count() == 1
+
+
+def test_sandbox_issues_become_product_findings_linked_by_service(monkeypatch):
+    """Sandbox DAST: an issue on a service owned by exactly one application becomes that application's finding (source strix-app); an unowned service stays product level; a person's link survives a re-run."""
+    from types import SimpleNamespace as NS
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from app import pentest_store as ps
+    from app.db import Base
+    from app.models import Application, Assessment, Finding, Observation, ProductFinding
+    eng = create_engine("sqlite://")
+    Base.metadata.create_all(eng)
+    assert ps.service_of("http://decision-engine:8080/rules/1", {"app": {}, "decision-engine": {}}) == "decision-engine"
+    assert ps.service_of("/rules/1", {"app": {}}) == "app" and ps.service_of("/rules/1", {"app": {}, "x": {}}) == ""
+    with sessionmaker(eng)() as db:
+        mp, de = Application(name="MP", product="product-b"), Application(name="DE", product="product-b")
+        db.add_all([mp, de])
+        db.flush()
+        db.add(Observation(application_id=de.id, repository="my-org/de", component="c", version="1", source="osv", kind="dependency", source_id="CVE-1", manifest_paths=[], ecosystem="Maven")) if hasattr(Observation, "manifest_paths") else None
+        db.commit()
+        asm = Assessment(target="my-org/mp", profile="quick", kind="sandbox-dast", product="product-b", application_id=mp.id)
+        db.add(asm)
+        db.flush()
+        items = [{"title": "Missing authentication", "severity_label": "HIGH", "detail": {"endpoint": "http://decision-engine:8080/rules/1"}},
+                 {"title": "Odd header", "severity_label": "LOW", "detail": {"endpoint": "http://mystery:9000/"}}]
+        svc = {"app": {"repository": "my-org/mp", "application_id": mp.id}, "decision-engine": {"repository": "my-org/de", "application_id": de.id}, "mystery": {"repository": "my-org/x", "application_id": None}}
+        r = ps.store_sandbox(db, asm, "product-b", items, svc)
+        assert r == {"total": 2, "new": 2, "linked": 1}
+        rows = {p.title: p for p in db.query(ProductFinding)}
+        assert rows["Missing authentication"].application_id == de.id and rows["Missing authentication"].origin == "sandbox-dast"
+        f = db.get(Finding, rows["Missing authentication"].finding_id)
+        assert f.source == "strix-app" and f.repository == "my-org/de" and rows["Odd header"].application_id is None
+        ps.link(db, rows["Odd header"], mp.id, "alice", "by hand")
+        assert ps.store_sandbox(db, asm, "product-b", items, svc)["new"] == 0 and db.query(ProductFinding).filter_by(title="Odd header").one().application_id == mp.id

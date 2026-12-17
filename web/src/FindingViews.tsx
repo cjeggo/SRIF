@@ -58,23 +58,24 @@ export function Remediation() {
   );
 }
 
-type ProductFinding = { id: number; product: string; title: string; endpoint: string; severity: string; state: string; application_id: number | null; application: string; linked_by: string; link_reason: string; assessment_id: number | null; first_seen: string };
+type ProductFinding = { id: number; product: string; title: string; endpoint: string; severity: string; state: string; application_id: number | null; application: string; linked_by: string; link_reason: string; assessment_id: number | null; origin: string; detail?: { service?: string }; first_seen: string };
 
 /** What a test proved that matched no existing finding. SRIF links it to the application it belongs to when the evidence says so; anyone can move or remove the link. */
-export function ProductFindings({ apps, me }: { apps: Application[]; me: Me }) {
+export function ProductFindings({ apps, me, assessmentId }: { apps: Application[]; me: Me; assessmentId?: number }) {
   const [rows, setRows] = useState<ProductFinding[]>([]);
   const [err, setErr] = useState("");
-  const load = () => api<ProductFinding[]>("/product-findings").then(setRows).catch(() => setRows([]));
-  useEffect(() => { load(); }, []);
+  const load = () => api<ProductFinding[]>(assessmentId ? `/product-findings?assessment_id=${assessmentId}` : "/product-findings").then(setRows).catch(() => setRows([]));
+  useEffect(() => { load(); }, [assessmentId]);
   const act = async (url: string, body?: object) => { setErr(""); try { await api(url, "POST", body); load(); } catch (x) { setErr((x as Error).message); } };
   const unlinked = rows.filter((r) => !r.application_id && r.state === "open").length;
   return (
     <div className="card">
-      <h3>Pentest issues: found by External DAST <span className="muted small">{unlinked} not linked to an application</span></h3>
+      <h3>{assessmentId ? "Issues Strix found in this sandbox run" : "Pentest issues: found by External DAST and Sandbox DAST"} <span className="muted small">{unlinked} not linked to an application</span></h3>
       {err && <p className="error">{err}</p>}
-      <table><thead><tr><th>Issue</th><th>Severity</th><th>Application</th><th>First seen</th></tr></thead><tbody>
+      <table><thead><tr><th>Issue</th><th>Severity</th><th>Found by</th><th>Application</th><th>First seen</th></tr></thead><tbody>
         {rows.map((r) => (
           <tr key={r.id}><td>{r.title}<br /><span className="muted small brk">{r.product}: {r.endpoint}</span></td><td>{r.severity || "-"}</td>
+            <td className="small">{r.origin === "sandbox-dast" ? <>Sandbox DAST<br /><span className="muted">proven in a sandbox{r.detail?.service ? `, service ${r.detail.service}` : ""}</span></> : <>External DAST<br /><span className="muted">proven on the real system</span></>}</td>
             <td>{me.can_cve ? (
               <>
                 <select value={r.application_id ?? ""} onChange={(e) => e.target.value ? act(`/product-findings/${r.id}/link`, { application_id: Number(e.target.value) }) : act(`/product-findings/${r.id}/unlink`)}>

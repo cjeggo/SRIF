@@ -389,16 +389,20 @@ def launch_pentest(b: PentestIn, db: Session = Depends(get_db), user: User = Dep
 def pf_out(p: ProductFinding, apps: dict) -> dict:
     return {"id": p.id, "product": p.product, "title": p.title, "endpoint": p.endpoint, "severity": p.severity_label, "state": p.state, "assessment_id": p.assessment_id,
             "first_seen": p.first_seen, "last_seen": p.last_seen, "application_id": p.application_id, "application": apps.get(p.application_id, ""), "finding_id": p.finding_id,
-            "linked_by": p.linked_by, "link_reason": p.link_reason, "detail": p.detail}
+            "linked_by": p.linked_by, "link_reason": p.link_reason, "detail": p.detail, "origin": p.origin}
 
 
 @router.get("/product-findings")
-def product_findings(product: str = "", db: Session = Depends(get_db), user: User = Depends(current_user)):
-    """What External DAST proved that matched no finding, with the application it is linked to (or none: unlinked ones are counted on the dashboard)."""
+def product_findings(product: str = "", assessment_id: int = 0, origin: str = "", db: Session = Depends(get_db), user: User = Depends(current_user)):
+    """What External DAST and Sandbox DAST proved that matched no finding, with the application it is linked to (or none: unlinked ones are counted on the dashboard)."""
     apps = {a.id: a.name for a in db.scalars(select(Application))}
     q = db.query(ProductFinding).order_by(ProductFinding.id.desc())
     if product:
         q = q.filter(ProductFinding.product == product)
+    if assessment_id:
+        q = q.filter(ProductFinding.assessment_id == assessment_id)
+    if origin:
+        q = q.filter(ProductFinding.origin == origin)
     return [pf_out(p, apps) for p in q.limit(500)]
 
 

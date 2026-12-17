@@ -414,6 +414,7 @@ class ProductFinding(Base):
     linked_by: Mapped[str] = mapped_column(String(64), default="")  # "srif" or a username
     link_reason: Mapped[str] = mapped_column(Text, default="")
     linked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    origin: Mapped[str] = mapped_column(String(16), default="external-dast")  # external-dast (the deployed system) | sandbox-dast (a disposable sandbox of the application)
 
 
 class SiblingLesson(Base):

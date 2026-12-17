@@ -35,7 +35,7 @@ const Lvl = ({ v }: { v: string }) => <span className={`pill lvl-${cap(v)}`}>{ca
 const STATUS: Record<string, string> = { open: "Awaiting decision", treating: "Being treated", accepted: "Accepted" };
 const KIND: Record<string, string> = { strix: "External DAST", sast: "Static analysis (Semgrep)", "repo-scan": "Secrets and config (Trivy)", "ai-sast": "Intelligent SAST", "code-review": "Targeted Intelligent SAST" };
 const day = (d: string) => new Date(d).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
-const SOURCE: Record<string, string> = { gitlab: "GitLab", "srif-osv": "SRIF (OSV + KEV)", semgrep: "Semgrep", trivy: "Trivy", "strix-dast": "External DAST", "strix-sast": "Intelligent SAST", "strix-app": "Application test" };
+const SOURCE: Record<string, string> = { gitlab: "GitLab", "srif-osv": "SRIF (OSV + KEV)", semgrep: "Semgrep", trivy: "Trivy", "strix-dast": "External DAST", "strix-sast": "Intelligent SAST", "strix-app": "Sandbox DAST" };
 
 // The panels shared by the portfolio and the single-application view. They read the same summary, so the two can never disagree.
 function Panels({ s, onOpenRisk, onOpenApp, scoped }: { s: Summary; onOpenRisk: (id: number) => void; onOpenApp: (id: number) => void; scoped: boolean }) {
