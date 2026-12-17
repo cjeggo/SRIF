@@ -146,7 +146,7 @@ export default function FindingCard({ id, onClose, onOpenRisk, typeLabel, source
             <h4>Evidence gathering</h4>
             <p className="small">
               {!f.evidence_request && <span className="muted">Not requested. New findings are queued by SRIF when automatic evidence is on (Admin); you can ask for it now.</span>}
-              {f.evidence_request?.state === "queued" && <><span className="pill lvl-Medium">Pending evidence</span> {f.evidence_request.origin === "manual" ? "You asked for this: it goes before automatic requests." : "Queued automatically; it runs when nothing else is running. Ask now to put it first."}</>}
+              {f.evidence_request?.state === "queued" && <><span className="pill lvl-Medium">Pending evidence</span> {f.evidence_request.origin === "manual" ? "You asked for this: it goes before automatic requests." : "Queued automatically; it runs when nothing else is running. Ask now to put it first."}{f.evidence_request.stop_reason && <> <span className="muted">({f.evidence_request.stop_reason})</span></>}</>}
               {f.evidence_request?.state === "running" && <><span className="pill lvl-Medium">Gathering evidence</span> {f.evidence_request.assessment_id ? `Run #${f.evidence_request.assessment_id} is working on it.` : ""}</>}
               {f.evidence_request?.state === "stopped" && <>Stopped: {f.evidence_request.stop_reason}. It is not run again by itself; ask to run it again.</>}
             </p>

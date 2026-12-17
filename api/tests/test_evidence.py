@@ -152,3 +152,38 @@ def test_backfill_queues_only_known_exploited_open_findings_once(db, monkeypatch
     monkeypatch.setattr("app.routes_risk._overlaps", lambda db: {})
     assert ev.discover(db) == 1 and ev.discover(db) == 0  # every open finding, not just new ones; and a second press queues nothing more
     assert [r.finding_id for r in db.query(EvidenceRequest)] == [f.id]
+
+
+def test_capacity_problem_is_the_provider_saying_no_not_a_broken_run():
+    assert ev.capacity_problem("... The model provider rate-limited Strix. Retry later ...", [])
+    assert ev.capacity_problem("", ['{"error":{"code":402,"message":"Insufficient credits"}}']) and ev.capacity_problem("", ["429 Too Many Requests"])
+    assert not ev.capacity_problem("Strix hit its 40 minute time limit", ["connection reset"]) and not ev.capacity_problem("", [])
+
+
+def test_a_provider_refusal_pauses_with_exponential_back_off_and_is_retried_not_stopped(db, monkeypatch):
+    from app.models import Assessment
+    store = {}
+    monkeypatch.setattr(ev.config, "get", lambda k: store.get(k, ""))
+    monkeypatch.setattr(ev.config, "put", lambda db, k, v, who: store.__setitem__(k, v))
+    ap, f = mk(db)
+    r = ev.request(db, f, "auto")
+
+    def run_and_settle(status, log=""):
+        a = Assessment(application_id=ap.id, target="g/r", environment="repository", profile="scan", kind="code-review", status=status, log=log)
+        db.add(a)
+        db.flush()
+        r.state, r.assessment_id, r.tried = "running", a.id, [1]
+        ev.settle(db)
+
+    assert not ev.paused()
+    run_and_settle("failed", "The model provider refused Strix's request (key, credit or access).")
+    assert r.state == "queued" and r.tried == [] and "retries after" in r.stop_reason  # the read was not really tried: it goes again later
+    assert store["dsari.auto_evidence_backoff_hours"] == "1" and ev.paused()  # first wait: 1 hour
+    run_and_settle("failed", "The model provider rate-limited Strix. Retry later")
+    assert store["dsari.auto_evidence_backoff_hours"] == "2"  # then doubling
+    run_and_settle("failed", "Strix hit its 40 minute time limit")
+    assert r.state == "stopped" and store["dsari.auto_evidence_backoff_hours"] == "2"  # an ordinary failure is a stop, not a pause
+    run_and_settle("completed")
+    assert store["dsari.auto_evidence_backoff_hours"] == "0"  # a run got through: back to normal
+    store["dsari.auto_evidence_paused_until"] = "2020-01-01T00:00:00+00:00"
+    assert not ev.paused()  # the pause is over

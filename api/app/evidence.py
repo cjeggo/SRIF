@@ -4,19 +4,46 @@ A NEW finding (first seen after the switch was turned on, not a duplicate, reach
 settle what finished, find new findings, start the next request. Rungs in order: Targeted Intelligent SAST (reads the source), then a Sandbox DAST run of the application. Stops at strong evidence, or when
 the only rung left is External DAST (a person must authorise that: it is never started here). A rung is tried once; only a person's request tries it again. The decisions are pure functions below.
 """
+import re
 import time
 import traceback
 from datetime import date, datetime, timedelta, timezone
 
 from . import config, ladder
 from .db import SessionLocal
-from .models import Application, Assessment, EvidenceRequest, Finding, now
+from .models import Application, Assessment, EvidenceRequest, Finding, ModelCall, now
 
 ACTIVE = ("queued", "running")
 SYSTEM = "srif-auto"
 NO_SANDBOX = "the read was not conclusive and this application has no working sandbox recipe: External DAST is suggested (a person must authorise a target), or run Sandbox DAST once by hand to enable sandbox attempts"
 SUGGEST = "evidence is still weak after reading and the sandbox: External DAST is suggested (it needs a person to authorise a target; SRIF never starts it)"
+# The model provider says no (credit, quota, too many requests, key): SRIF does not work around it and does not keep trying. It waits, 1 hour first, doubling each time (up to 24).
+LOG_MARKS = ("The model provider refused Strix's request", "The model provider rate-limited Strix")  # the wording of exploit.strix_failure
+NOTE = re.compile(r"\b(401|402|403|429)\b|insufficient|payment required|credit|quota|rate.?limit|too many requests|key limit", re.I)  # an error from a model call
+BACKOFF_FIRST_H, BACKOFF_MAX_H = 1, 24
 CODE_PROVED = "confirmed from the code: the exploit path is quoted from the source"
+
+
+def capacity_problem(log: str, notes: list[str]) -> bool:
+    """True when a failed run failed because the model provider refused or limited it (not because of the application or the sandbox)."""
+    return any(m in (log or "") for m in LOG_MARKS) or any(NOTE.search(n or "") for n in notes)
+
+
+def paused() -> bool:
+    until = config.get("dsari.auto_evidence_paused_until")
+    try:
+        return bool(until) and now() < datetime.fromisoformat(until)
+    except ValueError:
+        return False
+
+
+def pause(db) -> float:
+    """Start or lengthen the wait. Returns the hours."""
+    prev = float(config.get("dsari.auto_evidence_backoff_hours") or 0)
+    h = BACKOFF_FIRST_H if prev <= 0 else min(prev * 2, BACKOFF_MAX_H)
+    config.put(db, "dsari.auto_evidence_backoff_hours", f"{h:g}", SYSTEM)
+    config.put(db, "dsari.auto_evidence_paused_until", (now() + timedelta(hours=h)).isoformat(), SYSTEM)
+    return h
 
 
 def wanted(f: dict) -> bool:
@@ -89,14 +116,23 @@ def request(db, f: Finding, origin: str) -> EvidenceRequest:
 
 def settle(db):
     """Requests whose run has finished: stop them, or queue the next rung."""
+    handled: set[int] = set()
     for r in db.query(EvidenceRequest).filter_by(state="running"):
         a = db.get(Assessment, r.assessment_id) if r.assessment_id else None
         if a and a.status in ACTIVE:
             continue
         f = db.get(Finding, r.finding_id)
-        if not a or a.status != "completed":
+        if a and a.status != "completed" and capacity_problem(a.log, [n for (n,) in db.query(ModelCall.note).filter_by(assessment_id=a.id, outcome="error")]):
+            if a.id not in handled:  # the provider said no: wait, and try this rung again afterwards (it was not really tried)
+                handled.add(a.id)
+                pause(db)
+            r.state, r.assessment_id, r.tried = "queued", None, (r.tried or [])[:-1]
+            r.stop_reason = "waiting: the model provider refused or limited the last run (credit, quota or rate limit); automatic evidence retries after its pause"
+        elif not a or a.status != "completed":
             r.state, r.stop_reason = "stopped", f"the run did not finish ({a.status if a else 'gone'}); a person can ask again"
         else:
+            if config.get("dsari.auto_evidence_backoff_hours") not in ("", "0"):  # a run got through: the provider is fine again
+                config.put(db, "dsari.auto_evidence_backoff_hours", "0", SYSTEM)
             rung, why = next_step(f.source, _runs(db, [f.id]).get(f.id, {}).get("runs", []), r.tried or [], _has_sandbox(db, r.application_id))
             r.state, r.stop_reason = ("queued", "") if rung else ("stopped", why)
         r.updated_at = now()
@@ -121,18 +157,13 @@ def discover(db, since: datetime | None = None) -> int:
     return n
 
 
-def _today_auto(db) -> int:
-    start = datetime.combine(date.today(), datetime.min.time(), tzinfo=timezone.utc)
-    return db.query(Assessment).filter(Assessment.initiator == SYSTEM, Assessment.created_at >= start).count()
-
-
 def dispatch(db, auto_ok: bool):
     """Start the next request when nothing else is queued or running."""
     if db.query(Assessment.id).filter(Assessment.status.in_(ACTIVE)).first():
         return
     rows = [(r, db.get(Finding, r.finding_id)) for r in db.query(EvidenceRequest).filter_by(state="queued")]
     for r, f in sorted(rows, key=lambda x: order_key(*x)):
-        if r.origin == "auto" and (not auto_ok or not settled(r) or _today_auto(db) >= int(float(config.get("dsari.auto_evidence_daily_runs") or 10))):
+        if r.origin == "auto" and (not auto_ok or not settled(r)):
             continue
         rung, why = next_step(f.source, _runs(db, [f.id]).get(f.id, {}).get("runs", []), r.tried or [], _has_sandbox(db, r.application_id))
         if rung is None:
@@ -155,7 +186,7 @@ def dispatch(db, auto_ok: bool):
         db.add(a)
         db.flush()
         for x in group:
-            x.state, x.assessment_id, x.tried, x.updated_at = "running", a.id, [*(x.tried or []), rung], now()
+            x.state, x.assessment_id, x.tried, x.stop_reason, x.updated_at = "running", a.id, [*(x.tried or []), rung], "", now()
         db.commit()
         return
 
@@ -172,7 +203,7 @@ def tick():
                 config.put(db, "dsari.auto_evidence_since", since, SYSTEM)
             discover(db, datetime.fromisoformat(since))
         db.commit()
-        dispatch(db, auto)
+        dispatch(db, auto and not paused())  # a person's requests still go; automatic ones wait out the pause
         db.commit()
 
 
