@@ -184,3 +184,9 @@ def test_depends_on_on_a_supporting_service_is_dropped_not_refused():
     p, errs = validate(plan)
     assert errs == [] and "depends_on" not in p["services"][0]
     assert "depends_on" in plan["services"][0]  # the caller's plan is not changed
+
+
+def test_reviewer_without_an_earlier_plan_still_checks_the_dockerfile_hosts():
+    from app import reviewer
+    assert reviewer.review(GOOD, None, None, {"app": "FROM alpine\nRUN apk add curl"}, {}, ["registry.npmjs.org"])  # apk host not allowed: refused before the first build
+    assert reviewer.review(GOOD, None, None, {"app": "FROM alpine\nRUN apk add curl"}, {}, ["*.alpinelinux.org"]) == []

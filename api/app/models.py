@@ -414,3 +414,15 @@ class ProductFinding(Base):
     linked_by: Mapped[str] = mapped_column(String(64), default="")  # "srif" or a username
     link_reason: Mapped[str] = mapped_column(Text, default="")
     linked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class SiblingLesson(Base):
+    """What a failed attempt taught about one repository (a sibling or the application): the next run starts from it instead of re-learning it."""
+
+    __tablename__ = "sibling_lessons"
+    __table_args__ = (UniqueConstraint("repository", "text"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    repository: Mapped[str] = mapped_column(String(256), index=True)
+    text: Mapped[str] = mapped_column(String(600))
+    run_id: Mapped[int | None] = mapped_column(nullable=True)
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)

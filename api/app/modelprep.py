@@ -133,6 +133,8 @@ def _files_part(ctx: dict) -> list[str]:
         parts.append("## Facts found in the repository\n" + "\n".join(ctx["facts"]))
     if ctx.get("scout"):  # a reader's summary of the real configuration and start-up order, made before the first plan
         parts.append("## Configuration and start-up order found by reading the repositories (a summary: verify it against the files, and use what it found)\n" + ctx["scout"])
+    if ctx.get("lessons"):  # what earlier runs already found out about these repositories
+        parts.append(ctx["lessons"])
     if ctx.get("support"):  # supporting repositories (database scripts etc.) set on the application: names and notes only, never their contents
         parts.append(ctx["support"])
     return parts

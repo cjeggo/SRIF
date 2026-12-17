@@ -17,7 +17,7 @@ from urllib.parse import quote, urlparse
 
 import httpx
 
-from . import autosync, config, exploit, extdast, gateway, modelprep, pentest, pentest_store, scope
+from . import autosync, config, exploit, extdast, gateway, lessons, modelprep, pentest, pentest_store, scope
 from .db import SessionLocal
 from . import agent_link, compute, plan as planlib, prepare, reviewer, scans
 from .models import Application, Assessment, EvidenceArtifact, Finding, ImageSubstitution, Observation, RegistryConnection, now
@@ -313,7 +313,7 @@ def analyse_repo(db, a: Assessment, entry, src: str, siblings: list, starting: d
     """Before any build: ask a model what the repository needs to run and whether it can start on its own. Advisory: if the model fails, the run goes on without it.
     Stops the run early (requires intervention) when the analysis is confident it cannot start alone, unless 'try anyway' was ticked at launch."""
     stage(db, a, "analysing")
-    ctx = {**modelprep.gather(src), "support": a.config.get("support_text", ""), "scout": a.config.get("scout_text", "")}
+    ctx = {**modelprep.gather(src), "support": a.config.get("support_text", ""), "scout": a.config.get("scout_text", ""), "lessons": a.config.get("lessons_text", "")}
     log(db, a, f"Analysing with {entry.name}: {len(ctx['files'])} key files ({ctx['bytes']} characters; {ctx['redactions']} secret-looking values replaced; {len(ctx['skipped'])} withheld) and the names of {len(siblings)} other repositories.")
     record = {"model": entry.name, "files_sent": [f["path"] for f in ctx["files"]], "withheld": ctx["skipped"], "redactions": ctx["redactions"], "sibling_names_sent": siblings}
     try:
@@ -367,6 +367,12 @@ def _revise(db, a: Assessment, entry, src: str, prev: dict | None, failure: str,
         diag = agent_link.diagnose(db, entry, a, failure, logs, prev, lambda nm, tx: keep(db, a, f"attempt{n}/{nm}", tx), n - 1)
         if diag:
             log(db, a, "Diagnosis: " + " ".join(diag.split())[:600])
+            try:  # keep it against the repository it is about, for this run's later attempts and every later run
+                dj0 = modelprep.parse_json(diag)
+                if isinstance(dj0, dict) and lessons.record(db, prev or {}, dj0, a.target, a.id):
+                    a.config = {**a.config, "lessons_text": lessons.text_for(db, [a.target] + [s.get("repository") for s in (prev or {}).get("siblings", [])])}
+            except ValueError:
+                pass
             failure = failure + "\n\nDiagnosis from a reader of the failure and the repositories. Apply its fix (and each of next_likely) in this revision, unless a file in the repository contradicts it; if you choose a different fix, say why in unknowns. Do not keep an earlier workaround that the diagnosis shows is failing:\n" + diag
     try:
         for k in range(2):  # one more ask if the reply is not valid JSON (a model sometimes breaks a long reply)
@@ -421,13 +427,13 @@ def _revise(db, a: Assessment, entry, src: str, prev: dict | None, failure: str,
         dropped = [s["name"] for s in prev.get("siblings", []) if s.get("name") not in {x.get("name") for x in p.get("siblings", [])}]
         if dropped:
             errs.append(f"the revision removed sibling {', '.join(dropped)}; in a full application test a failing sibling must be fixed, not dropped")
-    if a.kind == "sandbox-dast" and not first and prev and not errs:  # the Reviewer: refuse a plan that repeats a known waste before it costs a build
+    if a.kind == "sandbox-dast" and not errs:  # the Reviewer: refuse a plan that repeats a known waste before it costs a build (also the first plan: the static checks need no earlier attempt)
         try:
             dj = modelprep.parse_json(diag) if diag else None
         except ValueError:
             dj = None
         hosts_ = planlib.hosts(config.get("dsari.registries"))[0]
-        errs += reviewer.review(p, prev, dj, {**sib_texts, **({"app": dtext} if dtext else {})}, a.config.get("sibling_dockerfiles", {}), hosts_)
+        errs += reviewer.review(p, None if first else prev, dj, {**sib_texts, **({"app": dtext} if dtext else {})}, a.config.get("sibling_dockerfiles", {}), hosts_)
     a.config = {**a.config, "sibling_dockerfiles": sib_texts or a.config.get("sibling_dockerfiles", {})}
     df0 = (p.get("app", {}).get("build") or {}).get("dockerfile")
     if not (dtext or dsubs or ddiff):  # nothing new this attempt: the earlier model-written recipe (and its stand-ins) still applies only if the plan still points at it
@@ -748,6 +754,7 @@ def run_dynamic(db, a: Assessment):
         siblings = sorted(r for (r,) in db.query(Observation.repository).filter(Observation.application_id.in_(ids)).distinct() if r != a.target)
         analysis = analyse_repo(db, a, analyser, src, siblings, proposed, can_build_siblings=bool(entry)) if analyser else None  # may stop the run early
         sib_cache: dict = {}  # sibling repository -> its checked-out source, fetched once per run
+        a.config = {**a.config, "lessons_text": lessons.text_for(db, [a.target] + list(sib_cache) + [r for r in ((analysis or {}).get("needs", {}).get("sibling_services") or [])])}
         agent_link.ROOTS[a.id] = {"app": src, "support": os.path.join(work, "support"), "siblings": sib_cache}  # what the planner agent may read; ponytail: entries are tiny and live until the worker restarts
         sib_ctx: dict = {}
         for repo in ((analysis or {}).get("needs", {}).get("sibling_services") or [])[:MAX_SIBLINGS]:  # what the model needs to see to write their entries

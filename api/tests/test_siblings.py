@@ -147,3 +147,22 @@ def test_reviewer_refuses_known_wastes():
     assert not review(fixed, base, {"service": "eng"}, {}, {}, [])
     other = {**base, "app": {"depends_on": ["db"], "env": {"X": "1"}}}  # only the app changed; the diagnosis is about eng
     assert any("nothing about eng" in e for e in review(other, base, {"service": "eng"}, {}, {}, []))
+
+
+def test_lessons_are_kept_per_repository_and_reach_the_planner_text():
+    from app import lessons
+    from app.db import Base, SessionLocal, engine
+    from app.models import SiblingLesson
+    Base.metadata.create_all(engine, tables=[SiblingLesson.__table__])
+    db = SessionLocal(); db.query(SiblingLesson).delete(); db.commit()
+    plan = {"siblings": [{"name": "decision-engine", "repository": "g/dme", "depends_on": ["dme-db"]}]}
+    assert lessons.repos_for(plan, "decision-engine", "g/mp") == ["g/dme"]
+    assert lessons.repos_for(plan, "dme-db", "g/mp") == ["g/dme"]  # a supporting service belongs to the sibling that depends on it
+    assert lessons.repos_for(plan, "other", "g/mp") == ["g/mp"]
+    d = {"service": "dme-db", "cause": "schema dme does not exist", "fix": "create it first", "next_likely": ["password is 'password'"]}
+    assert lessons.record(db, plan, d, "g/mp", 7) == 2
+    assert lessons.record(db, plan, d, "g/mp", 8) == 0  # the same lesson is not stored twice
+    t = lessons.text_for(db, ["g/mp", "g/dme"])
+    assert "schema dme does not exist" in t and "g/dme" in t and "password is 'password'" in t and "g/mp" not in t.split("###")[0]
+    assert lessons.text_for(db, ["g/none"]) == ""
+    db.query(SiblingLesson).delete(); db.commit()
