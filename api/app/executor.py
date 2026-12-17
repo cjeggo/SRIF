@@ -88,6 +88,7 @@ class Env:
     sibling_sources: set = field(default_factory=set)  # names of sibling services whose source has been uploaded
     has_support: bool = False  # supporting files (database scripts etc.) uploaded: copied read-only into each service that has a setup step
     pre_setup_done: bool = False  # setup steps aimed at supporting services already ran during deploy (before the siblings and app started)
+    setup_ids: dict = field(default_factory=dict)  # step key -> id of the container the step ran in: a recreated container (compose does that when something it waits for changed) lost what the step did
     setup_ran: set = field(default_factory=set)  # setup steps (service + command) of a supporting service that succeeded; a kept sandbox does not repeat them while that service is unchanged
     product: str = ""  # whose build cache this sandbox may share: the same product only
     registries: list = field(default_factory=list)  # hosts the build may reach through the proxy
@@ -767,6 +768,11 @@ def keep_setup(old_cf: dict, new_cf: dict, ran: set) -> set:
     return {k for k in ran if (n := json.loads(k)[0]) in new and old.get(n) == new[n] and "build" not in new[n]}
 
 
+def container_id(env: Env, svc: str) -> str:
+    rc, out = _run(env, _dc(env, "ps", "-q", svc), 30)
+    return (out.split() or [""])[-1] if rc == 0 else ""
+
+
 def step_deploy(env: Env, t: int):
     """Start everything and report EVERYTHING that is wrong, not the first thing. Supporting services first (files copied in before they start; each one's setup runs as
     soon as it is healthy), then the siblings, then the application, each stage even if an earlier one had failures, so one attempt shows every independent fault."""
@@ -799,7 +805,7 @@ def step_deploy(env: Env, t: int):
         for st in pre:
             if st["service"] not in healthy or st["service"] in failures:
                 continue  # its own failure is reported; a setup step cannot run in a service that is not up
-            if step_key(st) in env.setup_ran:
+            if step_key(st) in env.setup_ran and env.setup_ids.get(step_key(st)) == container_id(env, st["service"]):
                 env.say(f"Setup in {st['service']} already done in this sandbox (service unchanged): {' '.join(st['command'])[:120]}")
                 continue
             env.say(f"Setup in {st['service']} (before the application starts): {' '.join(st['command'])}")
@@ -808,6 +814,7 @@ def step_deploy(env: Env, t: int):
                 failures[st["service"]] = f"setup step failed (exit {rc}): {' '.join(st['command'])[:200]}"
             else:
                 env.setup_ran.add(step_key(st))
+                env.setup_ids[step_key(st)] = container_id(env, st["service"])
         env.pre_setup_done = bool(pre)
     if sibs:
         names = [x["name"] for x in sibs]

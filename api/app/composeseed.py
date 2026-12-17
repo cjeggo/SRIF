@@ -147,6 +147,14 @@ def pin(plan: dict, seed: dict) -> tuple[dict, list]:
             svcs.append(s)
     if not pinned:
         return plan, []
+    todo = list(pinned)  # what the team's services wait for must exist too: add it from the team's compose, with its setup
+    while todo:
+        for dep in (seed["services"].get(todo.pop()) or {}).get("depends_on") or []:
+            if dep in seed["services"] and dep not in pinned and dep not in {s.get("name") for s in svcs if isinstance(s, dict)}:
+                svcs.append({"name": dep, **{k: v for k, v in seed["services"][dep].items() if v not in ("", [], {})}})
+                pinned.add(dep)
+                todo.append(dep)
+                notes.append(f"service {dep} added from the team's compose file: a service of theirs waits for it")
     out["services"] = svcs
     out["setup"] = [st for st in plan.get("setup") or [] if not (isinstance(st, dict) and st.get("service") in pinned)] + [st for st in seed["setup"] if st["service"] in pinned]
     return out, notes

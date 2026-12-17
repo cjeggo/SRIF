@@ -338,3 +338,16 @@ def test_plain_http_is_only_for_package_mirrors_on_the_sandbox_allow_list(monkey
     assert "operating-system package mirrors" in x.egress_check(env, "evil.com", 80, plain=True)[0]
     assert "HTTPS" in x.egress_check(env, "archive.ubuntu.com", 80)[0]  # the CONNECT path is unchanged: 443 only
     assert x.http_allowed("security.debian.org") and not x.http_allowed("notdebian.org") and not x.http_allowed("debian.org.evil.com")
+
+
+def test_setup_is_repeated_when_the_services_container_was_recreated(monkeypatch, tmp_path):
+    plan = {**GOOD, "services": [{"name": "db", "image": "postgres:16"}], "setup": [{"service": "db", "command": ["psql", "-c", "create schema x"]}]}
+    x, env, calls = _fake_env(monkeypatch, tmp_path, plan, {"db": "running|healthy|0", "app": "running||0"}, probes={"app": ("200", "")})
+    ids = iter(["c1", "c1", "c2", "c2"])  # ran in c1; the next deploy sees c1 again (kept), then c2 (recreated)
+    monkeypatch.setattr(x, "container_id", lambda e, svc: next(ids))
+    x.step_deploy(env, 600)
+    n = len([c for c in calls if "exec" in c])
+    x.step_deploy(env, 600)
+    assert len([c for c in calls if "exec" in c]) == n  # same container: not repeated
+    x.step_deploy(env, 600)
+    assert len([c for c in calls if "exec" in c]) == n + 1  # recreated container: the step runs again

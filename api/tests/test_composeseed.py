@@ -88,3 +88,10 @@ def test_not_a_compose_file_is_ignored(tmp_path):
     os.makedirs(tmp_path / "docs")
     (tmp_path / "docs" / "docker-compose.yml").write_text("just: text")
     assert composeseed.load(str(tmp_path)) == {} and composeseed.load(str(tmp_path / "nothing")) == {}
+
+
+def test_pin_adds_what_a_team_service_waits_for(tmp_path):
+    s = seed(tmp_path)
+    out, notes = composeseed.pin({"services": [{"name": "keycloak", "image": "quay.io/keycloak/keycloak:26"}], "setup": []}, s)
+    assert [x["name"] for x in out["services"]] == ["keycloak", "postgres"] and out["services"][1]["image"] == s["services"]["postgres"]["image"]
+    assert any("postgres added" in n for n in notes)
