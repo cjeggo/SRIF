@@ -929,9 +929,20 @@ def reaper():
             ENVS.pop(env.id, None)
 
 
-def egress_check(env: Env, host: str, port: int) -> tuple[str, str]:
-    """(why not, address to connect to). Names only; every address must be public, and the checked address is the one used."""
-    if port != 443:
+HTTP_HOSTS = ("alpinelinux.org", "debian.org", "ubuntu.com")  # the only hosts reachable over plain HTTP (apk, apt): operating-system package mirrors, which sign their indexes themselves
+
+
+def http_allowed(host: str) -> bool:
+    return any(host == d or host.endswith("." + d) for d in HTTP_HOSTS)
+
+
+def egress_check(env: Env, host: str, port: int, plain: bool = False) -> tuple[str, str]:
+    """(why not, address to connect to). Names only; every address must be public, and the checked address is the one used.
+    plain=True is the narrow exception for package managers: port 80, and only an operating-system package mirror that is also on this sandbox's allow-list."""
+    if plain:
+        if port != 80 or not http_allowed(host):
+            return "plain HTTP is allowed only for operating-system package mirrors", ""
+    elif port != 443:
         return "HTTPS (port 443) only", ""
     if not planlib.host_allowed(host, env.registries):
         return "not on the registry allow-list", ""
@@ -961,6 +972,47 @@ class Proxy(socketserver.BaseRequestHandler):
     def reply(self, code: str, extra: str = ""):
         self.request.sendall(f"HTTP/1.1 {code}\r\n{extra}Content-Length: 0\r\nConnection: close\r\n\r\n".encode())
 
+    FORWARD = ("accept", "accept-encoding", "range", "if-modified-since", "if-none-match", "user-agent", "cache-control")
+
+    def plain_http(self, env: Env, method: str, target: str, headers: list):
+        """GET or HEAD of http://<package mirror>/<path>: forwarded once to the checked public address with a fixed small set of headers, no body, no keep-alive, answer relayed."""
+        m = re.match(r"^http://([A-Za-z0-9.-]{1,253})(?::(\d{1,5}))?(/[\x21-\x7e]*)?$", target)
+        if not m:
+            _record(env, target[:100], "not a plain http URL")
+            return self.reply("403 Forbidden")
+        host, port, path = m.group(1).lower(), int(m.group(2) or 80), m.group(3) or "/"
+        why, addr = egress_check(env, host, port, plain=True)
+        if not why and not planlib.host_allowed(host, env.registries):
+            why = "not on the registry allow-list"
+        if not why:
+            try:
+                addrs = [ai[4][0] for ai in socket.getaddrinfo(host, 80, type=socket.SOCK_STREAM)]
+                addr = addrs[0]
+                if not all(ipaddress.ip_address(a.split("%")[0]).is_global for a in addrs):
+                    why = "resolves to a private address"
+            except (OSError, ValueError):
+                why = "does not resolve"
+        _record(env, f"{host} (plain HTTP)", why)
+        if why:
+            return self.reply("403 Forbidden")
+        fwd = "".join(l + "\r\n" for l in headers if l.split(":", 1)[0].strip().lower() in self.FORWARD)
+        try:
+            up = socket.create_connection((addr, 80), timeout=30)
+        except OSError:
+            return self.reply("502 Bad Gateway")
+        try:
+            up.sendall(f"{method} {path} HTTP/1.1\r\nHost: {host}\r\n{fwd}Connection: close\r\n\r\n".encode("latin-1", "replace"))
+            up.settimeout(60)
+            while not env.destroyed:
+                data = up.recv(65536)
+                if not data:
+                    break
+                self.request.sendall(data)
+        except OSError:
+            pass
+        finally:
+            up.close()
+
     def handle(self):
         self.request.settimeout(30)
         head = b""
@@ -979,6 +1031,8 @@ class Proxy(socketserver.BaseRequestHandler):
         env = ENVS.get(user) or STRIX_RUNS.get(user)  # a build sandbox or a Strix run: same proxy, each sees only its own allow-list
         if not env or env.destroyed or not hmac.compare_digest(pw.encode(), env.proxy_secret.encode()):
             return self.reply("407 Proxy Authentication Required", 'Proxy-Authenticate: Basic realm="srif"\r\n')
+        if method in ("GET", "HEAD") and target.startswith("http://") and user in ENVS:  # apk and apt speak plain HTTP: a build sandbox (never a Strix run) may fetch from package mirrors, nothing else
+            return self.plain_http(env, method, target, lines[1:])
         host, _, port = target.rpartition(":")
         if method != "CONNECT" or not host or not port.isdigit():
             _record(env, target.split("/")[2] if "://" in target else target[:100], "HTTPS (CONNECT) only")

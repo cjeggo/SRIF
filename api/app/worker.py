@@ -232,6 +232,15 @@ def ensure_siblings(db, a: Assessment, p: dict, work: str, base: str, token: str
             os.makedirs(os.path.join(cache[repo], ".srif"), exist_ok=True)
             with open(os.path.join(cache[repo], prepare.MODEL_DOCKERFILE), "w") as fh:
                 fh.write(mt)
+        own = (sb.get("build") or {}).get("dockerfile")
+        if own and own not in (prepare.MODEL_DOCKERFILE, prepare.GENERATED):  # the repository's own Dockerfile: if it copies in an artifact built elsewhere (a CI jar) it cannot work here, and SRIF's from-source one is the rule, not a model's guess
+            prop, _ = prepare.prepare(cache[repo], bases, subs)
+            found = (prop.get("app") or {}).get("build") or {}
+            if found.get("dockerfile") == prepare.GENERATED:
+                sb["build"] = found
+                note = f"Sibling {sb['name']}: the repository's Dockerfile needs an artifact built elsewhere, so SRIF's own from-source Dockerfile is used (base image and OS differ from the real one)."
+                p["unknowns"] = list(p.get("unknowns") or []) + [note]
+                log(db, a, note)
         if not sb.get("build") or (sb.get("http", True) and not sb.get("port")):
             prop, _ = prepare.prepare(cache[repo], bases, subs)
             found = prop.get("app")

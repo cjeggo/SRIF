@@ -325,3 +325,16 @@ def test_dependencies_between_supporting_services_are_kept_checked_and_ordered_b
     assert compose_file(p, "e1")["services"]["kc"]["depends_on"] == {"db": {"condition": "service_healthy"}}  # db has a default health check
     cyc = {**plan, "services": [{"name": "db", "image": "postgres:16", "depends_on": ["kc"]}, plan["services"][1]]}
     assert any("cycle" in e for e in validate(cyc)[1])
+
+
+def test_plain_http_is_only_for_package_mirrors_on_the_sandbox_allow_list(monkeypatch):
+    import socket
+    from app import executor as x
+    env = x.Env(id="p1", label="t", plan={}, registries=["registry.npmjs.org", "*.ubuntu.com", "dl-cdn.alpinelinux.org"])
+    monkeypatch.setattr(socket, "getaddrinfo", lambda h, p, type=0: [(2, 1, 6, "", ("93.184.216.34", p))])
+    assert x.egress_check(env, "archive.ubuntu.com", 80, plain=True) == ("", "93.184.216.34")
+    assert "operating-system package mirrors" in x.egress_check(env, "registry.npmjs.org", 80, plain=True)[0]  # allowed over HTTPS, but not over HTTP
+    assert "operating-system package mirrors" in x.egress_check(env, "archive.ubuntu.com", 8080, plain=True)[0]
+    assert "operating-system package mirrors" in x.egress_check(env, "evil.com", 80, plain=True)[0]
+    assert "HTTPS" in x.egress_check(env, "archive.ubuntu.com", 80)[0]  # the CONNECT path is unchanged: 443 only
+    assert x.http_allowed("security.debian.org") and not x.http_allowed("notdebian.org") and not x.http_allowed("debian.org.evil.com")
