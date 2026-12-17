@@ -809,8 +809,9 @@ def step_deploy(env: Env, t: int):
         names = [x["name"] for x in sibs]
         rc, out = _run(env, _dc(env, "up", "-d", "-V", "--no-build", *names), left())
         if rc:
-            for n in names:
-                failures.setdefault(n, f"not started: {' '.join(out.split())[-300:]}")
+            root = [n for n in failures if n in support]
+            for n in names:  # a sibling that waited on a service which failed is a symptom: say so, so the fix goes to the service that is actually broken
+                failures.setdefault(n, f"not started because a service it needs failed ({', '.join(root)})" if root else f"not started: {' '.join(out.split())[-300:]}")
         else:
             res = wait_ready(env, [(x["name"], x.get("http", True), x["port"], x["health_path"], x.get("stay_seconds", 20)) for x in sibs], left())
             failures.update({n: r for n, r in res.items() if r != "ready"})
