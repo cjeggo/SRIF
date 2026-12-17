@@ -190,3 +190,36 @@ def test_reviewer_without_an_earlier_plan_still_checks_the_dockerfile_hosts():
     from app import reviewer
     assert reviewer.review(GOOD, None, None, {"app": "FROM alpine\nRUN apk add curl"}, {}, ["registry.npmjs.org"])  # apk host not allowed: refused before the first build
     assert reviewer.review(GOOD, None, None, {"app": "FROM alpine\nRUN apk add curl"}, {}, ["*.alpinelinux.org"]) == []
+
+
+def test_a_kept_sandbox_takes_a_revised_plan_and_repeats_only_setup_that_must_repeat(monkeypatch, tmp_path):
+    import copy, json
+    from app import executor as x
+    monkeypatch.setattr(x, "WORKDIR", str(tmp_path))
+    base = {**GOOD, "services": [{"name": "db", "image": "postgres:16", "env": {"POSTGRES_PASSWORD": "a"}}, {"name": "cache", "image": "redis:7"}],
+            "setup": [{"service": "db", "command": ["psql", "-c", "create schema dme"]}]}
+    p1, e1 = validate(base)
+    assert e1 == []
+    env = x.Env(id="abc123", label="t", plan=p1)
+    x.ENVS["abc123"] = env
+    os.makedirs(env.dir)
+    with open(os.path.join(env.dir, "compose.json"), "w") as fh:
+        json.dump(compose_file(p1, "abc123"), fh)
+    env.has_source, env.pre_setup_done, env.state = True, True, "failed"
+    env.setup_ran = {x.step_key(p1["setup"][0])}
+    calls = []
+    monkeypatch.setattr(x, "_run", lambda e, cmd, t, **k: calls.append(cmd) or (0, ""))
+    drop_cache = copy.deepcopy(base); drop_cache["services"] = drop_cache["services"][:1]
+    x.revise("abc123", {"plan": drop_cache})
+    assert env.has_source is False and env.pre_setup_done is False and env.state == "provisioned" and env.artifacts.keys() >= {"plan.json", "compose.json"}
+    assert any("rm" in c and "cache" in c for c in calls)  # the dropped service is removed
+    assert env.setup_ran == {x.step_key(p1["setup"][0])}  # db unchanged: its finished setup is not repeated
+    change_db = copy.deepcopy(drop_cache); change_db["services"][0]["env"]["POSTGRES_PASSWORD"] = "b"
+    x.revise("abc123", {"plan": change_db})
+    assert env.setup_ran == set()  # db is recreated: its setup must run again
+    env.state = "running"
+    try:
+        x.revise("abc123", {"plan": change_db}); assert False
+    except Exception as ex:
+        assert "still running" in str(ex.detail)
+    x.ENVS.pop("abc123")

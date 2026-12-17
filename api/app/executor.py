@@ -88,6 +88,7 @@ class Env:
     sibling_sources: set = field(default_factory=set)  # names of sibling services whose source has been uploaded
     has_support: bool = False  # supporting files (database scripts etc.) uploaded: copied read-only into each service that has a setup step
     pre_setup_done: bool = False  # setup steps aimed at supporting services already ran during deploy (before the siblings and app started)
+    setup_ran: set = field(default_factory=set)  # setup steps (service + command) of a supporting service that succeeded; a kept sandbox does not repeat them while that service is unchanged
     product: str = ""  # whose build cache this sandbox may share: the same product only
     registries: list = field(default_factory=list)  # hosts the build may reach through the proxy
     proxy_secret: str = field(default_factory=lambda: secrets.token_urlsafe(24))
@@ -667,7 +668,7 @@ def wait_siblings(env: Env, t: int):
     """Start the supporting services and the sibling services first and wait until each sibling answers (or has stayed up), so the application finds them running."""
     sibs = env.plan.get("siblings", [])
     names = [s["name"] for s in env.plan["services"]] + [s["name"] for s in sibs]
-    rc, _ = _run(env, _dc(env, "up", "-d", "--no-build", "--wait", "--wait-timeout", str(t), *names), t + 30)
+    rc, _ = _run(env, _dc(env, "up", "-d", "-V", "--no-build", "--wait", "--wait-timeout", str(t), *names), t + 30)
     if rc:
         bad = failed_service(env)
         if bad:
@@ -697,12 +698,23 @@ def wait_siblings(env: Env, t: int):
             time.sleep(3)
 
 
+def step_key(st: dict) -> str:
+    return json.dumps([st["service"], st["command"]])
+
+
+def keep_setup(old_cf: dict, new_cf: dict, ran: set) -> set:
+    """Which finished setup steps still hold after a revised plan: those of a supporting service (an image, not built here) whose whole definition is unchanged.
+    Its container is then not recreated, so what the step did is still there, and repeating a step that is not idempotent (a realm import, topics) would fail the attempt."""
+    old, new = old_cf.get("services", {}), new_cf.get("services", {})
+    return {k for k in ran if (n := json.loads(k)[0]) in new and old.get(n) == new[n] and "build" not in new[n]}
+
+
 def step_deploy(env: Env, t: int):
     end = time.time() + t
     support = [sv["name"] for sv in env.plan.get("services", [])]
     pre = [st for st in env.plan["setup"] if st["service"] in support]
     if pre:  # a schema, a realm or topics must exist before the application and siblings start: start the supporting services alone, seed them, then everything
-        rc, _ = _run(env, _dc(env, "up", "-d", "--no-build", "--wait", "--wait-timeout", str(t), *support), t + 30)
+        rc, _ = _run(env, _dc(env, "up", "-d", "-V", "--no-build", "--wait", "--wait-timeout", str(t), *support), t + 30)
         if rc:
             raise RuntimeError("a supporting service did not become healthy before its setup steps could run")
         if env.has_support:  # the files the setup steps read: copied in, read-only for the service's user, never mounted from the host
@@ -711,14 +723,18 @@ def step_deploy(env: Env, t: int):
                 if rc:
                     raise RuntimeError(f"could not copy the supporting files into {svc}")
         for st in pre:
+            if step_key(st) in env.setup_ran:
+                env.say(f"Setup in {st['service']} already done in this sandbox (service unchanged): {' '.join(st['command'])[:120]}")
+                continue
             env.say(f"Setup in {st['service']} (before the application starts): {' '.join(st['command'])}")
             rc, _ = _run(env, _dc(env, "exec", "-T", st["service"], *st["command"]), t)
             if rc:
                 raise RuntimeError(f"setup step failed in {st['service']} (exit {rc})")
+            env.setup_ran.add(step_key(st))
         env.pre_setup_done = True
     if env.plan.get("siblings"):  # after the seeding: a sibling that runs migrations needs its schema first (#110, #111, #113 all died here)
         wait_siblings(env, t)
-    rc, _ = _run(env, _dc(env, "up", "-d", "--no-build", "--wait", "--wait-timeout", str(t)), t + 30)
+    rc, _ = _run(env, _dc(env, "up", "-d", "-V", "--no-build", "--wait", "--wait-timeout", str(t)), t + 30)
     if rc:
         bad = failed_service(env)
         if bad:
@@ -994,6 +1010,45 @@ def create(body: dict):
     env.say(f"Provisioned {env.project} ({POLICY['cpus']} CPU, {POLICY['memory']} memory per container, internal network).")
     env.say("Build may reach through the proxy: " + (", ".join(regs) or "nothing (no registries allowed)") + ". HTTPS only.")
     env.say("Base images allowed: " + (", ".join(bases) or "none") + ".")
+    return status(env)
+
+
+def _compose_names(plan: dict) -> set:
+    return {"app", "probe"} | {x["name"] for x in plan.get("services", []) + plan.get("siblings", [])}
+
+
+@app.post("/environments/{env_id}/revise", dependencies=[Depends(auth)])
+def revise(env_id: str, body: dict):
+    """A revised plan for the SAME sandbox (the attempts of one run share it): the new plan is validated by the same rules as a new sandbox, per-attempt state is reset
+    and the sources must be uploaded again, but images, pulled base images and containers stay, so the next build and start redo only what changed. Containers whose
+    configuration is unchanged are not recreated; changed ones are (with fresh anonymous volumes); services the plan dropped are removed."""
+    env = get(env_id)
+    p, errs = planlib.validate(body.get("plan"), POLICY["allowed_images"])
+    if errs:
+        raise HTTPException(422, {"errors": errs})
+    with LOCK:
+        if env.state == "running":
+            raise HTTPException(409, f"step {env.step} is still running")
+        dropped = sorted(_compose_names(env.plan) - _compose_names(p))
+        try:
+            with open(os.path.join(env.dir, "compose.json")) as fh:
+                old_cf = json.load(fh)
+        except (OSError, ValueError):
+            old_cf = {}
+        env.plan, env.step, env.state, env.error = p, "", "provisioned", ""
+        env.has_source, env.sibling_sources, env.has_support, env.pre_setup_done = False, set(), False, False
+        env.results, env.artifacts, env.created = [], {}, time.time()  # the reaper's clock restarts: a run is limited by its own time limit, not by the first attempt's age
+    for d in ("src", "siblings", "support"):
+        shutil.rmtree(os.path.join(env.dir, d), ignore_errors=True)
+    if dropped:
+        _run(env, _dc(env, "rm", "-sf", *dropped), 120, stoppable=False)  # with the compose file that still names them
+    proxy = f"http://{env.id}:{env.proxy_secret}@{POLICY['proxy_host']}:{POLICY['proxy_port']}"
+    cf = compose_file(p, env.id, proxy_url=proxy)
+    env.setup_ran = keep_setup(old_cf, cf, env.setup_ran)
+    with open(os.path.join(env.dir, "compose.json"), "w") as fh:
+        json.dump(cf, fh, indent=1)
+    env.artifacts.update({"plan.json": json.dumps(p, indent=1), "compose.json": json.dumps(cf, indent=1).replace(env.proxy_secret, "***")})
+    env.say(f"Revised plan received; the sandbox is kept (images and unchanged services stay)." + (f" Removed: {', '.join(dropped)}." if dropped else ""))
     return status(env)
 
 

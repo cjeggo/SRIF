@@ -32,6 +32,10 @@ class Executor:
         """product: whose build cache the sandbox may share. credentials: registry logins in scope for this product (name, kind, host, purpose, username, token). Held by the executor in memory for this sandbox only."""
         return self._call("POST", "/environments", json={"plan": plan, "label": label, "registries": registries, "base_images": base_images, "credentials": credentials or [], "product": product})
 
+    def revise(self, env_id: str, plan: dict) -> dict:
+        """The next attempt of a run in the same sandbox: a new plan, sources to be uploaded again; what did not change is not rebuilt or restarted."""
+        return self._call("POST", f"/environments/{env_id}/revise", json={"plan": plan}, timeout=300)
+
     def upload(self, env_id: str, archive_path: str) -> dict:
         with open(archive_path, "rb") as fh:
             return self._call("PUT", f"/environments/{env_id}/source", content=fh, headers={"Content-Type": "application/gzip"}, timeout=600)

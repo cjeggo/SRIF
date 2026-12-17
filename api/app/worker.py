@@ -260,12 +260,21 @@ def retryable(s: "Stop") -> bool:
 
 
 def run_sandbox(db, a: Assessment, ex: compute.Executor, p: dict, archive: str, regs: list, bases: list, creds: list, end: float, n: int, carry: dict, sib_archives: dict | None = None) -> dict:
-    """One sandbox for one plan: build, start, set up, test. Evidence is collected and the sandbox destroyed whatever happens; later attempts keep their evidence under attempt<n>/."""
-    env_id = ""
+    """One attempt of a run: build, start, set up, test. All attempts of a run share one sandbox (the first provisions it, later ones send the revised plan, so images and
+    unchanged services stay and only what changed is rebuilt and restarted). Evidence is collected after every attempt, under attempt<n>/; release() destroys the sandbox."""
+    env_id = carry.get("env_id", "")
     pre = "" if n == 1 else f"attempt{n}/"
     try:
-        env_id = ex.provision(p, f"assessment-{a.id}" + ("" if n == 1 else f"-attempt{n}"), regs, bases, creds, (db.get(Application, a.application_id).product if a.application_id else a.product) or "")["id"]
-        log(db, a, f"Sandbox {env_id} provisioned on the executor.")
+        if env_id:
+            try:
+                ex.revise(env_id, p)
+                log(db, a, f"Sandbox {env_id} kept for attempt {n}: only what changed is rebuilt and restarted.")
+            except compute.ProviderError as e:  # gone (executor restarted, time limit) or the plan was refused: start a fresh one
+                log(db, a, f"Sandbox {env_id} could not be reused ({str(e)[:200]}); provisioning a new one.")
+                env_id = carry["env_id"] = ""
+        if not env_id:
+            env_id = carry["env_id"] = ex.provision(p, f"assessment-{a.id}", regs, bases, creds, (db.get(Application, a.application_id).product if a.application_id else a.product) or "")["id"]
+            log(db, a, f"Sandbox {env_id} provisioned on the executor.")
         ex.upload(env_id, archive)
         for sname, spath in (sib_archives or {}).items():
             ex.upload_sibling(env_id, sname, spath)
@@ -302,11 +311,21 @@ def run_sandbox(db, a: Assessment, ex: compute.Executor, p: dict, archive: str, 
                 log(db, a, "Evidence stored in SRIF.")
             except compute.ProviderError as e:
                 log(db, a, f"Evidence not retrieved: {e}")
-            try:
-                ex.destroy(env_id)
-                log(db, a, f"Sandbox {env_id} destroyed.")
-            except compute.ProviderError as e:
-                log(db, a, f"WARNING: sandbox {env_id} not confirmed destroyed ({e}). The executor removes it at its time limit or restart.")
+
+
+def release(db, a: Assessment, ex: compute.Executor, carry: dict):
+    """End of a run: destroy its sandbox, unless the run asked to hold it (config hold_sandbox: for a person to inspect a failed stack; the executor's time limit still ends it)."""
+    env_id = carry.pop("env_id", "")
+    if not env_id:
+        return
+    if a.config.get("hold_sandbox"):
+        log(db, a, f"Sandbox {env_id} is HELD for inspection and is removed by the executor at its time limit (EXEC_TTL_MINUTES).")
+        return
+    try:
+        ex.destroy(env_id)
+        log(db, a, f"Sandbox {env_id} destroyed.")
+    except compute.ProviderError as e:
+        log(db, a, f"WARNING: sandbox {env_id} not confirmed destroyed ({e}). The executor removes it at its time limit or restart.")
 
 
 def analyse_repo(db, a: Assessment, entry, src: str, siblings: list, starting: dict | None, can_build_siblings: bool = False) -> dict | None:
@@ -821,22 +840,25 @@ def run_dynamic(db, a: Assessment):
                     raise StrixStop(f"The executor refused or lost the Strix run: {e}", "failed")
             carry["hook"] = hook
         used = 1
-        for n in range(1, attempts + 1):
-            used = n
-            try:
-                p, sib_archives = ensure_siblings(db, a, p, work, base, token, bases, subs, set(siblings), sib_cache)
-                with tarfile.open(archive, "w:gz") as t:  # again every attempt: a revision may have written a Dockerfile into src since the last pack
-                    t.add(src, arcname=".")
-                st = run_sandbox(db, a, ex, p, archive, regs, bases, creds, end, n, carry, sib_archives)
-                break
-            except Stop as s:
-                db.refresh(a)
-                if n == attempts or a.cancel_requested or not retryable(s):
-                    if not entry and retryable(s):
-                        log(db, a, f"The plan was not revised. {why_plan}")
-                    raise
-                log(db, a, f"Attempt {n} failed. Asking {entry.name} to revise the plan (attempt {n + 1} of {attempts}).")
-                p = revise(db, a, entry, src, p, str(s), carry["logs"], n + 1, analysis, siblings, sibling_ctx=sib_ctx)
+        try:
+            for n in range(1, attempts + 1):
+                used = n
+                try:
+                    p, sib_archives = ensure_siblings(db, a, p, work, base, token, bases, subs, set(siblings), sib_cache)
+                    with tarfile.open(archive, "w:gz") as t:  # again every attempt: a revision may have written a Dockerfile into src since the last pack
+                        t.add(src, arcname=".")
+                    st = run_sandbox(db, a, ex, p, archive, regs, bases, creds, end, n, carry, sib_archives)
+                    break
+                except Stop as s:
+                    db.refresh(a)
+                    if n == attempts or a.cancel_requested or not retryable(s):
+                        if not entry and retryable(s):
+                            log(db, a, f"The plan was not revised. {why_plan}")
+                        raise
+                    log(db, a, f"Attempt {n} failed. Asking {entry.name} to revise the plan (attempt {n + 1} of {attempts}).")
+                    p = revise(db, a, entry, src, p, str(s), carry["logs"], n + 1, analysis, siblings, sibling_ctx=sib_ctx)
+        finally:  # every way out of the attempts: the sandbox they shared is destroyed (or held)
+            release(db, a, ex, carry)
         results = st["results"]
         passed = sum(r["passed"] for r in results)
         for r in results:
