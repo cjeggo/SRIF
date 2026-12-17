@@ -975,7 +975,8 @@ def strix_app(db, a: Assessment, entry, ex: compute.Executor, env_id: str, p: di
         claims = []
         if a.kind == "sandbox-dast":  # rung 2 of the evidence ladder: the open findings of the applications built here are tried too, and only what the run says it tried can become evidence
             fs = [dict(id=f.id, kind=f.kind, title=f.title, component=f.component, location=f.location, source_id=f.source_id, cvss_score=f.cvss_score, kev=f.kev)
-                  for f in db.query(Finding).filter(Finding.application_id.in_(sorted({v["application_id"] for v in services.values() if v["application_id"]}) or [0]), Finding.state == "open")]
+                  for f in db.query(Finding).filter(Finding.application_id.in_(sorted({v["application_id"] for v in services.values() if v["application_id"]}) or [0]), Finding.state == "open")
+                  if not a.config.get("claim_ids") or f.id in a.config["claim_ids"]]  # an automatic run is given its batch; a person's run tries the worst open findings
             claims = extdast.pick_claims(fs)
             a.config = {**a.config, "claims": claims}
             db.commit()

@@ -43,6 +43,24 @@ def order_key(r: EvidenceRequest, f: Finding):
     return (r.origin != "manual", not f.kev, -(f.cvss_score or 0), r.id)
 
 
+TIERS = ["critical", "high", "medium", "low", "unrated"]
+BATCH = 20  # what one sandbox run can try (the claim limit of a run)
+
+
+def tier(f: Finding) -> int:
+    from .routes_risk import bucket
+    b = bucket(f)
+    return TIERS.index(b) if b in TIERS else len(TIERS)
+
+
+def settled(r: EvidenceRequest) -> bool:
+    """An automatic request waits a little after it appears, so the findings of one sync (or one scan) go into the same run instead of one run each."""
+    if r.origin == "manual":
+        return True
+    t = r.created_at if r.created_at.tzinfo else r.created_at.replace(tzinfo=timezone.utc)
+    return now() - t >= timedelta(minutes=float(config.get("dsari.auto_evidence_settle_minutes") or 30))
+
+
 def _runs(db, ids: list[int]) -> dict:
     from .routes_risk import _test_summary
     return _test_summary(db, ids)
@@ -105,7 +123,7 @@ def dispatch(db, auto_ok: bool):
         return
     rows = [(r, db.get(Finding, r.finding_id)) for r in db.query(EvidenceRequest).filter_by(state="queued")]
     for r, f in sorted(rows, key=lambda x: order_key(*x)):
-        if r.origin == "auto" and (not auto_ok or _today_auto(db) >= int(float(config.get("dsari.auto_evidence_daily_runs") or 4))):
+        if r.origin == "auto" and (not auto_ok or not settled(r) or _today_auto(db) >= int(float(config.get("dsari.auto_evidence_daily_runs") or 10))):
             continue
         rung, why = next_step(f.source, _runs(db, [f.id]).get(f.id, {}).get("runs", []), r.tried or [], _has_sandbox(db, r.application_id))
         if rung is None:
@@ -117,10 +135,14 @@ def dispatch(db, auto_ok: bool):
             group = [r]
         else:
             last = db.query(Assessment).filter_by(application_id=r.application_id, kind="sandbox-dast", status="completed").order_by(Assessment.id.desc()).first()
-            group = [x for x, _ in rows if x.application_id == r.application_id and x.state == "queued" and (r.origin == "manual" or x.origin == "auto")]
+            ready = [(x, fx) for x, fx in rows if x.application_id == r.application_id and x.state == "queued" and settled(x)
+                     and next_step(fx.source, _runs(db, [fx.id]).get(fx.id, {}).get("runs", []), x.tried or [], True)[0] == 2]  # only findings that have been read and now need the sandbox
+            top = min(tier(fx) for _, fx in ready)  # one tier per run: every critical of the application together, then the highs, and so on
+            batch = sorted([(x, fx) for x, fx in ready if tier(fx) == top or x is r], key=lambda y: order_key(*y))[:BATCH]
+            group = [x for x, _ in batch]
             a = Assessment(application_id=r.application_id, target=last.target, environment="repository", profile=last.profile, kind="sandbox-dast", initiator=SYSTEM,
-                           justification=f"Automatic evidence for {len(group)} finding(s) of this application", config={**{k: v for k, v in last.config.items() if k in ("kind", "target", "application", "testing_policy", "max_minutes")},
-                                                                                "authorised_by": SYSTEM, "authorised_on": str(date.today())})
+                           justification=f"Automatic evidence for {len(group)} {TIERS[top]} finding(s) of this application", config={**{k: v for k, v in last.config.items() if k in ("kind", "target", "application", "testing_policy", "max_minutes")},
+                                                                                "authorised_by": SYSTEM, "authorised_on": str(date.today()), "claim_ids": [fx.id for _, fx in batch]})
         db.add(a)
         db.flush()
         for x in group:

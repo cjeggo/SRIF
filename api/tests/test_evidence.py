@@ -65,7 +65,7 @@ def test_a_new_finding_is_queued_once_and_an_old_one_is_not(db, monkeypatch):
 
 def test_dispatch_starts_one_run_at_a_time_a_person_goes_first_and_no_auto_rerun(db, monkeypatch):
     from app.models import Assessment, EvidenceRequest
-    monkeypatch.setattr(ev.config, "get", lambda k: {"dsari.auto_evidence_daily_runs": "4"}.get(k, ""))
+    monkeypatch.setattr(ev.config, "get", lambda k: {"dsari.auto_evidence_daily_runs": "4", "dsari.auto_evidence_settle_minutes": "0"}.get(k, ""))
     ap, f = mk(db)
     r = ev.request(db, f, "auto")
     ev.dispatch(db, auto_ok=False)
@@ -90,9 +90,9 @@ def test_dispatch_starts_one_run_at_a_time_a_person_goes_first_and_no_auto_rerun
 
 def test_the_sandbox_rung_is_one_run_for_every_waiting_finding_of_the_application(db, monkeypatch):
     from app.models import Assessment, Finding
-    monkeypatch.setattr(ev.config, "get", lambda k: {"dsari.auto_evidence_daily_runs": "4"}.get(k, ""))
+    monkeypatch.setattr(ev.config, "get", lambda k: {"dsari.auto_evidence_daily_runs": "4", "dsari.auto_evidence_settle_minutes": "0"}.get(k, ""))
     ap, f1 = mk(db)
-    f2 = Finding(application_id=ap.id, source="semgrep", kind="code", source_id="R2", ecosystem="code", component="c", version="", repository="g/r", title="t2", cvss_score=6.0)
+    f2 = Finding(application_id=ap.id, source="semgrep", kind="code", source_id="R2", ecosystem="code", component="c", version="", repository="g/r", title="t2", cvss_score=8.5)
     db.add_all([f2, Assessment(application_id=ap.id, target="g/r", environment="repository", profile="scan", kind="sandbox-dast", status="completed", config={"kind": "sandbox-dast", "target": "g/r", "max_minutes": 150, "extra": "x"})])
     db.flush()
     r1, r2 = ev.request(db, f1, "auto"), ev.request(db, f2, "auto")
@@ -108,3 +108,35 @@ def test_the_sandbox_rung_is_one_run_for_every_waiting_finding_of_the_applicatio
     ev.settle(db)
     assert r1.state == "stopped" and r1.stop_reason == "strong evidence"  # proven: done
     assert r2.state == "stopped" and r2.stop_reason == ev.NOT_COVERED or r2.stop_reason.startswith("ready")  # not covered by the run: stopped with the reason, not re-run
+
+
+def test_a_sandbox_run_takes_one_severity_tier_of_the_findings_that_are_ready(db, monkeypatch):
+    from app.models import Assessment, Finding
+    monkeypatch.setattr(ev.config, "get", lambda k: {"dsari.auto_evidence_daily_runs": "10", "dsari.auto_evidence_settle_minutes": "0"}.get(k, ""))
+    ap, crit = mk(db)
+    crit.cvss_score = 9.8
+    mid = Finding(application_id=ap.id, source="semgrep", kind="code", source_id="R2", ecosystem="code", component="c", version="", repository="g/r", title="m", cvss_score=5.0)
+    unread = Finding(application_id=ap.id, source="semgrep", kind="code", source_id="R3", ecosystem="code", component="c", version="", repository="g/r", title="u", cvss_score=9.0)
+    db.add_all([mid, unread, Assessment(application_id=ap.id, target="g/r", environment="repository", profile="scan", kind="sandbox-dast", status="completed", config={"kind": "sandbox-dast", "target": "g/r"})])
+    db.flush()
+    rc, rm, ru = ev.request(db, crit, "auto"), ev.request(db, mid, "auto"), ev.request(db, unread, "auto")
+    rc.tried = rm.tried = [1]  # read; the third has not been read yet
+    runs = {crit.id: {"runs": [run("code-review")]}, mid.id: {"runs": [run("code-review")]}}
+    monkeypatch.setattr(ev, "_runs", lambda db, ids: {i: runs.get(i, {}) for i in ids})
+    ev.dispatch(db, auto_ok=True)
+    a = db.query(Assessment).filter_by(initiator=ev.SYSTEM).one()
+    assert a.config["claim_ids"] == [crit.id] and "critical" in a.justification  # the critical first, alone: the medium waits for its own run, the unread one is not in it
+    assert rc.state == "running" and rm.state == "queued" and ru.state == "queued" and ru.tried == []
+    assert ev.next_step("semgrep", runs[mid.id]["runs"], [1], True) == (2, "")
+
+
+def test_an_automatic_request_waits_for_the_findings_of_the_same_sync(db, monkeypatch):
+    from app.models import Assessment
+    monkeypatch.setattr(ev.config, "get", lambda k: {"dsari.auto_evidence_settle_minutes": "30", "dsari.auto_evidence_daily_runs": "10"}.get(k, ""))
+    ap, f = mk(db)
+    r = ev.request(db, f, "auto")
+    ev.dispatch(db, auto_ok=True)
+    assert db.query(Assessment).count() == 0 and not ev.settled(r)  # just arrived: wait for the rest of the batch
+    r.created_at = r.created_at - timedelta(minutes=31)
+    ev.dispatch(db, auto_ok=True)
+    assert db.query(Assessment).count() == 1
