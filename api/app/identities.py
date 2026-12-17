@@ -60,7 +60,7 @@ def text(realms: list[dict], host: str = "keycloak", port: int = 8080) -> str:
     """The accounts paragraph of the attacker's brief; empty when the team's files define none."""
     parts = []
     for r in realms:
-        lines = [f"Identity provider (from the team's own local setup, {r['source']}): realm '{r['realm']}', token endpoint http://{host}:{port}/realms/{r['realm']}/protocol/openid-connect/token"]
+        lines = [f"Identity provider (from the team's own local setup, {r['source']}): realm '{r['realm']}', token endpoint http://{host}:{port}/realms/{r['realm']}/protocol/openid-connect/token (the start-up script decides which realms are loaded: a 404 means this one is not)"]
         for c in r["clients"]:
             lines.append(f"- client '{c['client_id']}'" + (", public" if c["public"] else "") + (f", secret '{c['secret']}'" if c["secret"] else "") + (", password grant allowed" if c["password_grant"] else "") + (", service account" if c["service_account"] else ""))
         for u in r["users"]:
