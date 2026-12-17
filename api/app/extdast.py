@@ -45,9 +45,9 @@ def parse_claim_lines(texts: list[str]) -> dict[int, dict]:
     return out
 
 
-def item_key(title: str, endpoint: str) -> str:
+def item_key(title: str, endpoint: str, prefix: str = "EXTDAST") -> str:  # the id a person reads: EXTDAST for the deployed system, SBDAST for a sandbox
     slug = re.sub(r"[^a-z0-9]+", "", (title + " " + endpoint).lower()).strip()
-    return "STRIXDAST-" + hashlib.sha1(slug.encode()).hexdigest()[:10]
+    return prefix + "-" + hashlib.sha1(slug.encode()).hexdigest()[:10]
 
 
 def item_text(it: dict) -> str:

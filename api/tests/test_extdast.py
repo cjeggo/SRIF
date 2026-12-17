@@ -67,7 +67,7 @@ def test_unmatched_items_and_links():
 
 def test_reconcile_reply_parsing_and_key():
     assert x.parse_reconcile("sure: " + json.dumps(rec()))["claims"][0]["n"] == 1 and x.parse_reconcile("not json") is None
-    assert x.item_key("Reflected XSS", "/search") == x.item_key("reflected  xss", "/Search")
+    assert x.item_key("Reflected XSS", "/search") == x.item_key("reflected  xss", "/Search") and x.item_key("a", "b").startswith("EXTDAST-") and x.item_key("a", "b", "SBDAST").startswith("SBDAST-")
 
 
 def test_store_link_unlink_roundtrip(monkeypatch):
@@ -135,7 +135,7 @@ def test_sandbox_issues_become_product_findings_linked_by_service(monkeypatch):
         r = ps.store_sandbox(db, asm, "product-b", items, svc)
         assert r == {"total": 2, "new": 2, "linked": 1}
         rows = {p.title: p for p in db.query(ProductFinding)}
-        assert rows["Missing authentication"].application_id == de.id and rows["Missing authentication"].origin == "sandbox-dast"
+        assert rows["Missing authentication"].source_id.startswith("SBDAST-") and rows["Missing authentication"].application_id == de.id and rows["Missing authentication"].origin == "sandbox-dast"
         f = db.get(Finding, rows["Missing authentication"].finding_id)
         assert f.source == "strix-app" and f.repository == "my-org/de" and rows["Odd header"].application_id is None
         ps.link(db, rows["Odd header"], mp.id, "alice", "by hand")
