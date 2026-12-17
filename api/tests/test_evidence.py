@@ -9,14 +9,13 @@ def run(rung_kind, outcome="likely_exploitable", conf="medium", standins=0):
     return {"id": 1, "kind": rung_kind, "outcome": outcome, "confidence": conf, "standins": standins}
 
 
-def test_next_step_walks_the_ladder_and_stops_where_it_should():
-    assert ev.next_step("semgrep", [], [], True) == (1, "")  # nothing yet: read the source first
-    assert ev.next_step("semgrep", [run("code-review")], [1], True) == (2, "")  # read, not strong: try it in a sandbox
-    assert ev.next_step("semgrep", [run("code-review")], [1], False) == (None, ev.NO_SANDBOX)  # no sandbox recipe has ever worked: a person is needed
-    assert ev.next_step("semgrep", [run("code-review"), run("sandbox-dast", "confirmed_exploitable", "high")], [1, 2], True) == (None, "strong evidence")
-    assert ev.next_step("semgrep", [run("code-review"), run("sandbox-dast", "not_currently_exploitable", "high", standins=2)], [1, 2], True)[1].startswith("ready for External DAST")  # a weak negative is not enough: only the live rung is left
-    assert ev.next_step("semgrep", [], [1, 2], True) == (None, ev.NOT_COVERED)  # both tried, nothing came of it: no loop
-    assert ev.next_step("semgrep", [], [1], True) == (2, "")  # a read that concluded nothing is not tried again
+def test_next_step_uses_the_sandbox_when_it_can_and_reads_only_as_the_fallback():
+    assert ev.next_step("semgrep", [], [], True) == (2, "")  # a sandbox recipe works: one build covers it, no separate read
+    assert ev.next_step("semgrep", [], [], False) == (1, "")  # no sandbox: read the source
+    assert ev.next_step("semgrep", [run("code-review")], [1], False) == (None, ev.NO_SANDBOX)  # read, and a person is needed for the rest
+    assert ev.next_step("semgrep", [run("sandbox-dast", "confirmed_exploitable", "high")], [2], True) == (None, "strong evidence")
+    assert ev.next_step("semgrep", [run("sandbox-dast", "not_currently_exploitable", "high", standins=2)], [2], True)[1].startswith("ready for External DAST")  # a weak negative is not enough: only the live rung is left
+    assert ev.next_step("semgrep", [], [2], True) == (None, ev.NOT_COVERED)  # tried, nothing came of it: no loop
     assert ev.next_step("strix-app", [], [], True)[0] is None  # a finding Strix already proved in a sandbox is strong evidence already
 
 
@@ -88,46 +87,27 @@ def test_dispatch_starts_one_run_at_a_time_a_person_goes_first_and_no_auto_rerun
     assert r.state == "queued" and r.tried == []  # only a person's request runs it again
 
 
-def test_the_sandbox_rung_is_one_run_for_every_waiting_finding_of_the_application(db, monkeypatch):
-    from app.models import Assessment, Finding
-    monkeypatch.setattr(ev.config, "get", lambda k: {"dsari.auto_evidence_daily_runs": "4", "dsari.auto_evidence_settle_minutes": "0"}.get(k, ""))
-    ap, f1 = mk(db)
-    f2 = Finding(application_id=ap.id, source="semgrep", kind="code", source_id="R2", ecosystem="code", component="c", version="", repository="g/r", title="t2", cvss_score=8.5)
-    db.add_all([f2, Assessment(application_id=ap.id, target="g/r", environment="repository", profile="scan", kind="sandbox-dast", status="completed", config={"kind": "sandbox-dast", "target": "g/r", "max_minutes": 150, "extra": "x"})])
-    db.flush()
-    r1, r2 = ev.request(db, f1, "auto"), ev.request(db, f2, "auto")
-    r1.tried = r2.tried = [1]  # both already read
-    runs = {f1.id: {"runs": [run("code-review")]}, f2.id: {"runs": [run("code-review")]}}
-    monkeypatch.setattr(ev, "_runs", lambda db, ids: runs)
-    ev.dispatch(db, auto_ok=True)
-    a = db.query(Assessment).filter_by(initiator=ev.SYSTEM).one()
-    assert a.kind == "sandbox-dast" and a.target == "g/r" and a.config["max_minutes"] == 150 and "extra" not in a.config and a.config["authorised_by"] == ev.SYSTEM
-    assert r1.assessment_id == r2.assessment_id == a.id and r1.tried == [1, 2]  # one run, two findings
-    a.status = "completed"
-    runs[f1.id]["runs"].append(run("sandbox-dast", "confirmed_exploitable", "high"))
-    ev.settle(db)
-    assert r1.state == "stopped" and r1.stop_reason == "strong evidence"  # proven: done
-    assert r2.state == "stopped" and r2.stop_reason == ev.NOT_COVERED or r2.stop_reason.startswith("ready")  # not covered by the run: stopped with the reason, not re-run
-
-
-def test_a_sandbox_run_takes_one_severity_tier_of_the_findings_that_are_ready(db, monkeypatch):
+def test_one_sandbox_run_for_every_waiting_finding_of_an_application_most_severe_first(db, monkeypatch):
     from app.models import Assessment, Finding
     monkeypatch.setattr(ev.config, "get", lambda k: {"dsari.auto_evidence_daily_runs": "10", "dsari.auto_evidence_settle_minutes": "0"}.get(k, ""))
     ap, crit = mk(db)
     crit.cvss_score = 9.8
     mid = Finding(application_id=ap.id, source="semgrep", kind="code", source_id="R2", ecosystem="code", component="c", version="", repository="g/r", title="m", cvss_score=5.0)
-    unread = Finding(application_id=ap.id, source="semgrep", kind="code", source_id="R3", ecosystem="code", component="c", version="", repository="g/r", title="u", cvss_score=9.0)
-    db.add_all([mid, unread, Assessment(application_id=ap.id, target="g/r", environment="repository", profile="scan", kind="sandbox-dast", status="completed", config={"kind": "sandbox-dast", "target": "g/r"})])
+    db.add_all([mid, Assessment(application_id=ap.id, target="g/r", environment="repository", profile="scan", kind="sandbox-dast", status="completed", config={"kind": "sandbox-dast", "target": "g/r", "max_minutes": 150, "extra": "x"})])
     db.flush()
-    rc, rm, ru = ev.request(db, crit, "auto"), ev.request(db, mid, "auto"), ev.request(db, unread, "auto")
-    rc.tried = rm.tried = [1]  # read; the third has not been read yet
-    runs = {crit.id: {"runs": [run("code-review")]}, mid.id: {"runs": [run("code-review")]}}
+    rc, rm = ev.request(db, crit, "auto"), ev.request(db, mid, "auto")
+    runs = {}
     monkeypatch.setattr(ev, "_runs", lambda db, ids: {i: runs.get(i, {}) for i in ids})
     ev.dispatch(db, auto_ok=True)
     a = db.query(Assessment).filter_by(initiator=ev.SYSTEM).one()
-    assert a.config["claim_ids"] == [crit.id] and "critical" in a.justification  # the critical first, alone: the medium waits for its own run, the unread one is not in it
-    assert rc.state == "running" and rm.state == "queued" and ru.state == "queued" and ru.tried == []
-    assert ev.next_step("semgrep", runs[mid.id]["runs"], [1], True) == (2, "")
+    assert a.kind == "sandbox-dast" and a.target == "g/r" and a.config["max_minutes"] == 150 and "extra" not in a.config and a.config["authorised_by"] == ev.SYSTEM
+    assert a.config["claim_ids"] == [crit.id, mid.id] and "critical" in a.justification and "medium" in a.justification  # one build, both findings, worst first
+    assert rc.assessment_id == rm.assessment_id == a.id and rc.tried == rm.tried == [2]  # no separate read first
+    a.status = "completed"
+    runs[crit.id] = {"runs": [run("sandbox-dast", "confirmed_exploitable", "high")]}
+    ev.settle(db)
+    assert rc.state == "stopped" and rc.stop_reason == "strong evidence"  # proven: done
+    assert rm.state == "stopped" and rm.stop_reason == ev.NOT_COVERED  # the run produced nothing for it: stopped with the reason, not run again
 
 
 def test_an_automatic_request_waits_for_the_findings_of_the_same_sync(db, monkeypatch):

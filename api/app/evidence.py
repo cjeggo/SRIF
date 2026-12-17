@@ -24,17 +24,20 @@ def wanted(f: dict) -> bool:
 
 
 def next_step(source: str, runs: list[dict], tried: list[int], has_sandbox: bool) -> tuple[int | None, str]:
-    """(rung to start, "") or (None, why it stops)."""
+    """(rung to start, "") or (None, why it stops). Fewest pulls and builds: where a sandbox run can be made, it IS the evidence step (one build covers every waiting finding of the
+    application) and the source is not read separately; reading is only the fallback for an application whose sandbox recipe has never worked."""
     lad = ladder.build(source, runs)
     got, head = {r["rung"] for r in lad["rungs"]}, lad["headline"]
     if head and (head["strength"] == "strong" or lad["sufficient"]):
         return None, "strong evidence"
-    if 1 not in got and 1 not in tried:
-        return 1, ""
-    if 2 not in got:
-        if 2 in tried:
-            return None, NOT_COVERED
-        return (2, "") if has_sandbox else (None, NO_SANDBOX)
+    if 2 not in got and 2 not in tried and has_sandbox:
+        return 2, ""
+    if 2 in tried and 2 not in got:
+        return None, NOT_COVERED
+    if not has_sandbox:
+        if 1 not in got and 1 not in tried:
+            return 1, ""
+        return None, NO_SANDBOX
     return None, "ready for External DAST: it needs a person to authorise a target" if 3 not in got else "every rung has been tried"
 
 
@@ -136,12 +139,12 @@ def dispatch(db, auto_ok: bool):
         else:
             last = db.query(Assessment).filter_by(application_id=r.application_id, kind="sandbox-dast", status="completed").order_by(Assessment.id.desc()).first()
             ready = [(x, fx) for x, fx in rows if x.application_id == r.application_id and x.state == "queued" and settled(x)
-                     and next_step(fx.source, _runs(db, [fx.id]).get(fx.id, {}).get("runs", []), x.tried or [], True)[0] == 2]  # only findings that have been read and now need the sandbox
-            top = min(tier(fx) for _, fx in ready)  # one tier per run: every critical of the application together, then the highs, and so on
-            batch = sorted([(x, fx) for x, fx in ready if tier(fx) == top or x is r], key=lambda y: order_key(*y))[:BATCH]
+                     and next_step(fx.source, _runs(db, [fx.id]).get(fx.id, {}).get("runs", []), x.tried or [], True)[0] == 2]
+            batch = sorted([(x, fx) for x, fx in ready if x is r or x.origin == "auto" or r.origin == "manual"], key=lambda y: (tier(y[1]), *order_key(*y)))[:BATCH]  # ONE build for the application: everything ready, most severe first, up to what a run can try
             group = [x for x, _ in batch]
+            tiers = ", ".join(sorted({TIERS[tier(fx)] for _, fx in batch}, key=TIERS.index))
             a = Assessment(application_id=r.application_id, target=last.target, environment="repository", profile=last.profile, kind="sandbox-dast", initiator=SYSTEM,
-                           justification=f"Automatic evidence for {len(group)} {TIERS[top]} finding(s) of this application", config={**{k: v for k, v in last.config.items() if k in ("kind", "target", "application", "testing_policy", "max_minutes")},
+                           justification=f"Automatic evidence for {len(group)} finding(s) of this application ({tiers})", config={**{k: v for k, v in last.config.items() if k in ("kind", "target", "application", "testing_policy", "max_minutes")},
                                                                                 "authorised_by": SYSTEM, "authorised_on": str(date.today()), "claim_ids": [fx.id for _, fx in batch]})
         db.add(a)
         db.flush()

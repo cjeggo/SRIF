@@ -89,6 +89,41 @@ def fetch_repo(db, a: Assessment, work: str, base: str, token: str, target: str 
             time.sleep(10 * (n + 1))
 
 
+FETCH_CACHE = "/tmp/srif-fetch-cache"
+
+
+def cache_path(c, pid: str, branch: str) -> str:
+    """Where this commit's archive is kept for a while, or "" when the cache is off or the commit is unknown. Keyed by the commit, so a repository that changed is fetched again.
+    Source code stays on the worker's disk for dsari.fetch_cache_minutes (0 = never kept) and no longer; nothing else reads it."""
+    if int(float(config.get("dsari.fetch_cache_minutes") or 0)) <= 0:
+        return ""
+    try:
+        r = c.get(f"/projects/{pid}/repository/commits", params={"ref_name": branch, "per_page": 1})
+        sha = r.json()[0]["id"] if r.status_code == 200 and r.json() else ""
+    except (httpx.HTTPError, ValueError, KeyError, IndexError):
+        return ""
+    return os.path.join(FETCH_CACHE, hashlib.sha1(f"{pid}:{sha}".encode()).hexdigest() + ".tar.gz") if sha else ""
+
+
+def keep_cached(archive: str, path: str):
+    os.makedirs(FETCH_CACHE, mode=0o700, exist_ok=True)
+    tmp = path + f".{os.getpid()}.tmp"
+    shutil.copy(archive, tmp)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, path)
+    prune_cache()
+
+
+def prune_cache(now_: float | None = None):
+    """Remove archives older than the keep time, and the oldest beyond 30."""
+    keep = int(float(config.get("dsari.fetch_cache_minutes") or 0)) * 60
+    t = now_ or time.time()
+    files = sorted((os.path.join(FETCH_CACHE, f) for f in os.listdir(FETCH_CACHE) if f.endswith((".tar.gz", ".tmp"))), key=os.path.getmtime) if os.path.isdir(FETCH_CACHE) else []
+    for i, f in enumerate(files):
+        if t - os.path.getmtime(f) > keep or len(files) - i > 30:
+            os.remove(f)
+
+
 def fetch_once(db, a: Assessment, work: str, base: str, token: str, target: str | None = None) -> tuple[str, str]:
     """Download the default branch as an archive over the same API the connector uses (read-only, no git, no token in any command line)."""
     pid = quote(target or a.target, safe="")
@@ -98,15 +133,22 @@ def fetch_once(db, a: Assessment, work: str, base: str, token: str, target: str 
             raise Stop(f"GitLab returned {proj.status_code} for the project. Check the token has read access to repository contents.")
         archive = os.path.join(work, "src.tar.gz")
         size = 0
-        with c.stream("GET", f"/projects/{pid}/repository/archive.tar.gz", params={"sha": proj.json()["default_branch"]}) as r, open(archive, "wb") as fh:
-            if r.status_code != 200:
-                r.read()
-                raise Stop(f"GitLab returned {r.status_code} for the repository archive: {r.text[:200]}")
-            for chunk in r.iter_bytes(1 << 20):
-                size += len(chunk)
-                if size > MAX_ARCHIVE_MB << 20:
-                    raise Stop(f"Repository archive is larger than {MAX_ARCHIVE_MB} MB; not scanned.")
-                fh.write(chunk)
+        branch = proj.json()["default_branch"]
+        cached = cache_path(c, pid, branch)  # the archive of this exact commit, if it was fetched a short while ago
+        if cached and os.path.isfile(cached):
+            shutil.copy(cached, archive)
+        else:
+            with c.stream("GET", f"/projects/{pid}/repository/archive.tar.gz", params={"sha": branch}) as r, open(archive, "wb") as fh:
+                if r.status_code != 200:
+                    r.read()
+                    raise Stop(f"GitLab returned {r.status_code} for the repository archive: {r.text[:200]}")
+                for chunk in r.iter_bytes(1 << 20):
+                    size += len(chunk)
+                    if size > MAX_ARCHIVE_MB << 20:
+                        raise Stop(f"Repository archive is larger than {MAX_ARCHIVE_MB} MB; not scanned.")
+                    fh.write(chunk)
+            if cached:
+                keep_cached(archive, cached)
     src = os.path.join(work, "src")
     os.mkdir(src)
     with tarfile.open(archive) as t:

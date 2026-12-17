@@ -212,3 +212,24 @@ def test_a_sibling_download_that_keeps_timing_out_is_an_unusable_sibling_too(mon
         w.ensure_siblings(None, None, {"siblings": [{"name": "web", "repository": "g/web"}]}, str(tmp_path), "b", "t", [], {}, set(), {}); assert False
     except w.SiblingProblem as e:
         assert "GitLab did not answer (ReadTimeout)" in str(e) and w.retryable(e)
+
+
+def test_a_repository_fetched_a_moment_ago_is_not_downloaded_again(monkeypatch, tmp_path):
+    import os, time
+    from app import worker as w
+    monkeypatch.setattr(w, "FETCH_CACHE", str(tmp_path / "cache"))
+    monkeypatch.setattr(w.config, "get", lambda k: "120" if k == "dsari.fetch_cache_minutes" else "")
+    class R:
+        status_code = 200
+        def json(self): return [{"id": "abc123"}]
+    class C:
+        def get(self, url, params=None): return R()
+    p1, p2 = w.cache_path(C(), "g%2Fr", "main"), w.cache_path(C(), "g%2Fr", "main")
+    assert p1 and p1 == p2 and p1.startswith(str(tmp_path / "cache"))  # the same commit has the same place
+    src = tmp_path / "a.tar.gz"; src.write_bytes(b"x")
+    w.keep_cached(str(src), p1)
+    assert os.path.isfile(p1) and oct(os.stat(p1).st_mode)[-3:] == "600"
+    w.prune_cache(time.time() + 3 * 3600)
+    assert not os.path.isfile(p1)  # past the keep time: gone
+    monkeypatch.setattr(w.config, "get", lambda k: "0")
+    assert w.cache_path(C(), "g%2Fr", "main") == ""  # off: nothing is kept
