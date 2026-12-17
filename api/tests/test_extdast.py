@@ -129,7 +129,7 @@ def test_sandbox_issues_become_product_findings_linked_by_service(monkeypatch):
         asm = Assessment(target="my-org/mp", profile="quick", kind="sandbox-dast", product="product-b", application_id=mp.id)
         db.add(asm)
         db.flush()
-        items = [{"title": "Missing authentication", "severity_label": "HIGH", "detail": {"endpoint": "http://decision-engine:8080/rules/1"}},
+        items = [{"title": "Missing authentication", "severity_label": "HIGH", "detail": {"endpoint": "/rules/1", "target": "http://decision-engine:8080"}},
                  {"title": "Odd header", "severity_label": "LOW", "detail": {"endpoint": "http://mystery:9000/"}}]
         svc = {"app": {"repository": "my-org/mp", "application_id": mp.id}, "decision-engine": {"repository": "my-org/de", "application_id": de.id}, "mystery": {"repository": "my-org/x", "application_id": None}}
         r = ps.store_sandbox(db, asm, "product-b", items, svc)
