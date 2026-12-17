@@ -1110,7 +1110,7 @@ def strix_app(db, a: Assessment, entry, ex: compute.Executor, env_id: str, p: di
         log(db, a, f"Black-box brief written from the sandbox layout (no model call, no source). Targets: {', '.join(u for _, u, _ in targets)}.")
         stage(db, a, "assessing")
         bases = planlib.image_patterns(config.get("dsari.base_images"))[0]
-        scan_mode, max_budget, timeout_min = config.get("dsari.strix_scan_mode"), float(config.get("dsari.app_max_budget_usd")), int(float(config.get("dsari.app_timeout_minutes")))
+        scan_mode, max_budget, timeout_min = config.get("dsari.sandbox_scan_mode"), float(config.get("dsari.app_max_budget_usd")), int(float(config.get("dsari.app_timeout_minutes")))
         llm_host = gateway.llm_host(entry)
         run_id = ex.strix_create(f"app-{a.id}", gateway.strix_env(entry), scan_mode, max_budget, timeout_min, bases, registries=[llm_host] if llm_host else [],
                                  environment_id=env_id, target_url=targets[0][1], target_urls=[u for _, u, _ in targets])["id"]

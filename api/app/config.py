@@ -55,6 +55,7 @@ REGISTRY = {
     "dsari.sast_max_budget_usd": dict(group="Strix tests (Intelligent SAST, Targeted)", label="Intelligent SAST: max spend per run (USD)", secret=False, default="8", number=True,
                                       hint="What Strix may spend reading a whole repository under Testing > Intelligent SAST. A whole repository costs far more than one finding, so it has its own cap."),
     "dsari.sast_timeout_minutes": dict(group="Strix tests (Intelligent SAST, Targeted)", label="Intelligent SAST: time limit per run (minutes)", secret=False, default="40", number=True),
+    "dsari.sandbox_scan_mode": dict(group="Strix tests (Intelligent SAST, Targeted)", label="Sandbox DAST: scan depth", secret=False, default="standard", hint="quick, standard or deep. Quick is meant for merge requests and small changes; a whole application in a sandbox needs standard or more."),
     "dsari.app_max_budget_usd": dict(group="Strix tests (Intelligent SAST, Targeted)", label="Full application test: Strix's max spend per run (USD)", secret=False, default="15", number=True,
                                      hint="What Strix may spend attacking a whole running application, black box, in the sandbox (Full application test, parked)."),
     "dsari.app_timeout_minutes": dict(group="Strix tests (Intelligent SAST, Targeted)", label="Full application test: time limit per run (minutes)", secret=False, default="60", number=True),
@@ -114,7 +115,7 @@ def validate(key: str, value: str) -> str | None:
             return None if isinstance(json.loads(value or "{}"), dict) else "must be a JSON object"
         except ValueError:
             return "must be JSON"
-    if key == "dsari.strix_scan_mode":
+    if key in ("dsari.strix_scan_mode", "dsari.sandbox_scan_mode"):
         return None if value in ("quick", "standard", "deep") else "must be quick, standard or deep"
     if key in ("sync.enabled", "dsari.agent"):
         return None if value.lower() in ("on", "off") else "must be on or off"
