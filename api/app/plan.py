@@ -8,7 +8,7 @@ Resource limits and timeouts are policy, set by the executor, and never read fro
 Plan shape:
   {"app": {"build": {"dockerfile": "Dockerfile"} | "image": "...", "port": 8080, "env": {...}, "health_path": "/", "depends_on": ["db"],
            "http": true | false (false for a batch job or worker with no web server: port and health_path are ignored), "stay_seconds": 20},
-   "services": [{"name": "db", "image": "postgres:16", "env": {...}, "command": ["postgres", "-c", "fsync=off"], "healthcheck": ["pg_isready", "-U", "app"],
+   "services": [{"name": "db", "image": "postgres:16", "env": {...}, "command": ["postgres", "-c", "fsync=off"], "healthcheck": ["pg_isready", "-U", "app"], "depends_on": ["other-service"],
                  "entrypoint": ["/bin/sh", "/init/start.sh"], "user": "root" | "1000" | "app:app",
                  "files": [{"from": "support-repo/init-scripts/postgres", "to": "/docker-entrypoint-initdb.d"}]}],
               (files: copied into the service BEFORE it starts, from a supporting repository the application names; read from there only, never from the host)
@@ -175,7 +175,9 @@ def validate(plan, allowed_images=DEFAULT_ALLOWED_IMAGES, repositories=None, par
     names = set()
     for i, s in enumerate(services):
         w = f"services[{i}]"
-        if isinstance(s, dict) and "depends_on" in s:  # the controller starts supporting services together and waits for health: ordering is not the model's to set, so drop it instead of refusing the plan
+        raw = []
+        if isinstance(s, dict) and "depends_on" in s:  # which of the other supporting services this one waits for; checked against the plan after the loop (a name that is not there is dropped, not refused)
+            raw = s["depends_on"] if isinstance(s["depends_on"], list) else []
             s = {k: v for k, v in s.items() if k != "depends_on"}
         if not _keys(s, {"name", "image", "env", "healthcheck", "command", "entrypoint", "user", "files"}, w, errs):
             continue
@@ -195,8 +197,17 @@ def validate(plan, allowed_images=DEFAULT_ALLOWED_IMAGES, repositories=None, par
             errs.append(f"{w}.user must be a user name or number (optionally name:group)")
             user = ""
         files = _files(s.get("files"), f"{w}.files", errs)
-        out["services"].append({"name": n, "image": img, "env": _env(s.get("env"), f"{w}.env", errs), "healthcheck": hc, "command": cmd, "entrypoint": ep, "user": user, "files": files})
+        out["services"].append({"name": n, "image": img, "env": _env(s.get("env"), f"{w}.env", errs), "healthcheck": hc, "command": cmd, "entrypoint": ep, "user": user, "files": files,
+                                "depends_on": [d for d in raw if isinstance(d, str)]})
 
+    for sv in out["services"]:
+        sv["depends_on"] = [d for d in dict.fromkeys(sv["depends_on"]) if d in names and d != sv["name"]]
+    graph = {sv["name"]: sv["depends_on"] for sv in out["services"]}
+
+    def cyclic(n, seen=()):
+        return n in seen or any(cyclic(d, seen + (n,)) for d in graph.get(n, []))
+    if any(cyclic(n) for n in graph):
+        errs.append("services: depends_on has a cycle")
     sibs = plan.get("siblings") or []
     if not isinstance(sibs, list) or len(sibs) > LIMITS["siblings"]:
         errs.append(f"siblings must be a list of at most {LIMITS['siblings']}")

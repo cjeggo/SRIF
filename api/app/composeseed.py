@@ -78,7 +78,8 @@ def parse(text: str, repo: str) -> dict:
             builds[name] = _env(s.get("environment"))
             continue
         d = {"image": str(s["image"]), "env": _env(s.get("environment")), "command": _argv(s.get("command")), "entrypoint": _argv(s.get("entrypoint")),
-             "user": str(s.get("user") or ""), "healthcheck": _health(s.get("healthcheck")), "files": _files(s.get("volumes"), repo)}
+             "user": str(s.get("user") or ""), "healthcheck": _health(s.get("healthcheck")), "files": _files(s.get("volumes"), repo),
+             "depends_on": list(s["depends_on"]) if isinstance(s.get("depends_on"), (dict, list)) else []}
         if str(s.get("restart", "")).lower() in ("no", "false") and d["entrypoint"]:  # a one-shot initialiser: it becomes a setup step in the service it waits for
             inits[name] = (d, [k for k, v in (s.get("depends_on") or {}).items()] if isinstance(s.get("depends_on"), dict) else list(s.get("depends_on") or []))
         else:

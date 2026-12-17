@@ -34,6 +34,8 @@ services:
     healthcheck: {test: ["CMD-SHELL", "pg_isready -U dev -d shop_portal"]}
   keycloak:
     image: quay.io/keycloak/keycloak:26.8.2
+    depends_on:
+      postgres: {condition: service_healthy}
     user: root
     entrypoint: ["/keycloak-init/keycloak-entrypoint.sh"]
     command: start --import-realm --http-enabled=true
@@ -63,7 +65,7 @@ def test_the_team_compose_becomes_plan_services_and_setup(tmp_path):
     assert s["services"]["postgres"]["env"]["KC_HEALTH_ENABLED"] == "true"  # a YAML boolean is the word compose passes, not Python's True
     assert s["services"]["postgres"]["files"] == [{"from": "local/init-scripts/postgres", "to": "/docker-entrypoint-initdb.d"}]  # named volume, other repo and host path dropped
     kc = s["services"]["keycloak"]
-    assert kc["user"] == "root" and kc["entrypoint"] == ["/keycloak-init/keycloak-entrypoint.sh"] and kc["command"] == ["start", "--import-realm", "--http-enabled=true"]
+    assert kc["depends_on"] == ["postgres"] and kc["user"] == "root" and kc["entrypoint"] == ["/keycloak-init/keycloak-entrypoint.sh"] and kc["command"] == ["start", "--import-realm", "--http-enabled=true"]
     assert s["builds"]["backend"]["DECISION_ENGINE_BASE_URL"] == "https://host.docker.internal:3005/api"
     assert "pulsar" in composeseed.text_for(s) and "SPRING_DATASOURCE_URL" in composeseed.text_for(s)
 

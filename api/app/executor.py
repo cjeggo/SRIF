@@ -174,6 +174,8 @@ def compose_file(p: dict, env_id: str, policy: dict = POLICY, proxy_url: str = "
             svc["command"] = s["command"]  # an argument list, validated by the controller
         if s.get("entrypoint"):
             svc["entrypoint"] = s["entrypoint"]
+        if s.get("depends_on"):  # between supporting services: the order the team's own compose file states (a database before the service that connects to it)
+            svc["depends_on"] = {d: {"condition": "service_healthy" if next((x["healthcheck"] for x in p["services"] if x["name"] == d), []) else "service_started"} for d in s["depends_on"]}
         if s.get("user"):
             svc["user"] = s["user"]
         if s["healthcheck"]:
@@ -776,16 +778,18 @@ def step_deploy(env: Env, t: int):
     failures: dict = {}
     pre = [st for st in plan["setup"] if st["service"] in support]
     prestart_files(env, support)
+    start_notes: list = []
     with_files = [n for n in support if next(sv for sv in plan["services"] if sv["name"] == n).get("files")]
     # -V (fresh anonymous volumes) recreates a container, which would throw away the files just copied into it: the ones that take files were created fresh by prestart_files already
     for names, flags in ((["probe"] + [n for n in support if n not in with_files], ["-V"]), (with_files, [])):
         if names:
             rc, out = _run(env, _dc(env, "up", "-d", *flags, "--no-build", *names), left())
-            if rc:
-                raise RuntimeError(f"supporting services did not start: {' '.join(out.split())[-400:]}")
+            if rc:  # e.g. a service whose dependency failed is not started; the others are, and wait_all reports each one: this must not end the attempt early
+                env.say(f"compose could not start every supporting service: {' '.join(out.split())[-400:]}")
+                start_notes.append(' '.join(out.split())[-300:])
     if support:
         states = wait_all(env, support, left())
-        failures.update({n: r for n, r in states.items() if r != "healthy"})
+        failures.update({n: r + (f" (compose: {start_notes[0]})" if r == "was never created" and start_notes else "") for n, r in states.items() if r != "healthy"})
         healthy = [n for n, r in states.items() if r == "healthy"]
         if env.has_support:  # the files the setup steps read: copied in, read-only for the service's user, never mounted from the host
             for svc in sorted({st["service"] for st in pre} & set(healthy)):

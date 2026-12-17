@@ -182,7 +182,7 @@ if __name__ == "__main__":
 def test_depends_on_on_a_supporting_service_is_dropped_not_refused():
     plan = {**GOOD, "services": [{"name": "db", "image": "postgres:16", "depends_on": ["db"]}]}
     p, errs = validate(plan)
-    assert errs == [] and "depends_on" not in p["services"][0]
+    assert errs == [] and p["services"][0]["depends_on"] == []  # a service cannot wait for itself
     assert "depends_on" in plan["services"][0]  # the caller's plan is not changed
 
 
@@ -316,3 +316,12 @@ def test_services_that_took_files_are_started_without_recreating_them(monkeypatc
     ups = [c for c in calls if "up" in c and "-d" in c]
     assert any("db" in c and "-V" not in c for c in ups) and not any("db" in c and "-V" in c for c in ups)  # -V would recreate it and lose the copied files
     assert any(c for c in calls if "--no-start" in c and "db" in c)
+
+
+def test_dependencies_between_supporting_services_are_kept_checked_and_ordered_by_compose():
+    plan = {**GOOD, "services": [{"name": "db", "image": "postgres:16"}, {"name": "kc", "image": "quay.io/keycloak/keycloak:26", "depends_on": ["db", "db", "ghost", "kc"]}]}
+    p, errs = validate(plan)
+    assert errs == [] and p["services"][1]["depends_on"] == ["db"]  # duplicates, unknown names and itself are dropped
+    assert compose_file(p, "e1")["services"]["kc"]["depends_on"] == {"db": {"condition": "service_healthy"}}  # db has a default health check
+    cyc = {**plan, "services": [{"name": "db", "image": "postgres:16", "depends_on": ["kc"]}, plan["services"][1]]}
+    assert any("cycle" in e for e in validate(cyc)[1])
