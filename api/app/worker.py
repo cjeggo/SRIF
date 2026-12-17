@@ -1212,7 +1212,7 @@ def run_pentest(db, a: Assessment):
     if not chk["ok"]:
         raise Stop(f"Target not reachable over the internet, nothing was run and no model was called: {chk['reason']}", "requires_intervention")
     log(db, a, f"Target {chk['host']} ({chk['addr']}) answered a TLS handshake from the execution VM's internet side.")
-    scan_mode = {"quick": "quick", "standard": "standard", "targeted": "quick"}.get(a.profile, "quick")
+    scan_mode = a.profile if a.profile in ("quick", "standard", "deep") else "quick"  # the profile IS Strix's scan mode ("targeted", the old retest profile, runs as quick)
     max_budget, timeout_min = float(c.get("budget_usd") or 2), int(c.get("max_minutes") or 10)
     bases, run_id = planlib.image_patterns(config.get("dsari.base_images"))[0], ""
     try:

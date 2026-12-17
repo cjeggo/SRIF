@@ -6,7 +6,8 @@ config.get = lambda k: OVERRIDES.get(k) or config.REGISTRY[k].get("default", "")
 
 def test_defaults_and_cap_clamp():
     OVERRIDES.clear()
-    assert config.profiles()["standard"] == {"budget_usd": 10.0, "max_minutes": 45, "description": "Broad assessment"}
+    assert config.profiles()["standard"] == {"budget_usd": 10.0, "max_minutes": 45, "description": "Balanced testing for routine security reviews"}
+    assert list(config.profiles()) == ["quick", "standard", "deep"] and config.profiles()["deep"]["max_minutes"] == 120  # Strix's three scan modes, by its names
     OVERRIDES["strix.cap_budget_usd"] = "6"  # lowering the cap clamps profiles already above it
     assert config.profiles()["standard"]["budget_usd"] == 6.0 and config.profiles()["quick"]["budget_usd"] == 2.0
 

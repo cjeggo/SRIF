@@ -224,3 +224,11 @@ def test_an_issue_on_a_supporting_service_is_labelled_a_stand_in_and_not_linked_
         ps.store_sandbox(db, asm, "p", [{"title": "Default admin", "severity_label": "CRITICAL", "detail": {"endpoint": "/token", "target": "http://keycloak:8080"}}], svc)
         pf = db.query(ProductFinding).one()
         assert pf.detail["service"] == "keycloak" and pf.detail["standin"] is True and pf.application_id is None
+
+
+def test_claims_put_code_and_known_exploited_first_and_cap_plain_library_flaws():
+    fs = [dict(id=i, kind="dependency", title=f"d{i}", component="lib", location="", source_id=f"CVE-{i}", cvss_score=9.8, kev=False) for i in range(1, 11)]
+    fs += [dict(id=100, kind="code", title="sqli", component="c", location="a.js:1", source_id="R1", cvss_score=None, kev=False),
+           dict(id=101, kind="dependency", title="exploited", component="lib", location="", source_id="CVE-X", cvss_score=5.0, kev=True)]
+    ids = [c["finding_id"] for c in x.pick_claims(fs)]
+    assert ids[:2] == [101, 100] and len(ids) == 2 + x.MAX_DEP_CLAIMS  # the code finding and the known exploited one lead; only 5 of the 10 serious libraries follow

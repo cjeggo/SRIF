@@ -67,7 +67,7 @@ function Pentest({ me }: { me: Me }) {
             <input list="pentest-urls" value={f.target} onChange={(e) => setF({ ...f, target: e.target.value })} placeholder="https://…" required />
             <datalist id="pentest-urls">{urls.map((u) => <option key={u} value={u} />)}</datalist>
           </label>
-          <label>Profile
+          <label>Scan mode
             <select value={f.profile} onChange={(e) => setF({ ...f, profile: e.target.value })}>
               {Object.entries(profiles).map(([k, p]) => <option key={k} value={k}>{k} (budget ${p.budget_usd}, {p.max_minutes} min)</option>)}
             </select>
@@ -81,7 +81,7 @@ function Pentest({ me }: { me: Me }) {
       )}
       {err && <p className="error">{err}</p>}
       <table>
-        <thead><tr><th>#</th><th>Product / target</th><th>Profile</th><th>Status</th><th>Started by</th><th>When</th><th /></tr></thead>
+        <thead><tr><th>#</th><th>Product / target</th><th>Scan mode</th><th>Status</th><th>Started by</th><th>When</th><th /></tr></thead>
         <tbody>
           {rows.slice(pg * PAGE_SIZE, (pg + 1) * PAGE_SIZE).map((a) => (
             <tr key={a.id} className="click" onClick={() => api<Assessment>(`/assessments/${a.id}`).then(setOpen)}>

@@ -10,6 +10,7 @@ import json
 import re
 
 MAX_CLAIMS = 20
+MAX_DEP_CLAIMS = 5  # a black-box attack rarely reaches a library flaw: the rest of the 20 go to code findings
 STATES = {"EXPLOITED": "exploited", "ATTEMPTED-NOT-EXPLOITED": "attempted", "NOT-ATTEMPTED": "not_attempted"}
 CLAIM_LINE = re.compile(r"^\W*CLAIM\s+(\d+)\s*:\s*(EXPLOITED|ATTEMPTED-NOT-EXPLOITED|NOT-ATTEMPTED)\s*[-:–—]*\s*(.*)$", re.M | re.I)
 
@@ -19,9 +20,16 @@ def pick_claims(findings: list[dict]) -> list[dict]:
     exploited or serious), worst first, capped. findings: dicts with id, kind, title, component, location, source_id, cvss_score, kev."""
     def reachable(f):
         return f["kind"] == "code" or f.get("kev") or (f.get("cvss_score") or 0) >= 7
-    ranked = sorted((f for f in findings if reachable(f)), key=lambda f: (not f.get("kev"), -(f.get("cvss_score") or 0), f["id"]))
+    lib = lambda f: f["kind"] != "code" and not f.get("kev")  # a plain dependency flaw: last, and only a few
+    ranked, picked, deps = sorted((f for f in findings if reachable(f)), key=lambda f: (lib(f), not f.get("kev"), -(f.get("cvss_score") or 0), f["id"])), [], 0
+    for f in ranked:
+        if lib(f):
+            if deps >= MAX_DEP_CLAIMS:
+                continue
+            deps += 1
+        picked.append(f)
     return [{"n": i + 1, "finding_id": f["id"], "title": f["title"] or f["source_id"], "component": f["component"], "location": f.get("location", ""), "ref": f["source_id"]}
-            for i, f in enumerate(ranked[:MAX_CLAIMS])]
+            for i, f in enumerate(picked[:MAX_CLAIMS])]
 
 
 def claims_text(claims: list[dict]) -> str:
@@ -31,7 +39,7 @@ def claims_text(claims: list[dict]) -> str:
     lines = "\n".join(f"{c['n']}. {c['title']} ({c['ref']}; {c['component']}{' ' + c['location'] if c['location'] else ''})" for c in claims)
     return ("After you have mapped and attacked the system blind, ALSO try these specific suspected weaknesses that scanners reported for it. They may not apply to this system.\n"
             f"{lines}\n"
-            "Finish your final report with exactly one line per claim, in this form:\n"
+            "THIS IS REQUIRED: your work on these is judged ONLY by the lines below, and a report without them counts as nothing tried. Keep a running list as you go and put the COMPLETE list at the very end of your final report, even if you are short of time (write NOT-ATTEMPTED for any you did not reach). One line per claim, in this form:\n"
             "CLAIM <n>: EXPLOITED | ATTEMPTED-NOT-EXPLOITED | NOT-ATTEMPTED - <what you did, which requests, what came back>\n"
             "Use ATTEMPTED-NOT-EXPLOITED only if you really tried it against this system; say what you tried. If you did not try it, say NOT-ATTEMPTED.")
 

@@ -65,7 +65,7 @@ export default function Assessments({ me, fixedKind }: { me: Me; fixedKind: stri
             </select>
           </label>
           {!isRepo && (
-            <label>Profile
+            <label>Scan mode
               <select value={f.profile} onChange={(e) => setF({ ...f, profile: e.target.value })}>
                 {Object.entries(profiles).map(([k, p]) => <option key={k} value={k}>{k} (budget ${p.budget_usd}, {p.max_minutes} min)</option>)}
               </select>

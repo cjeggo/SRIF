@@ -48,17 +48,17 @@ REGISTRY = {
                                    "or one image such as docker.io/bitnami/kafka. Private registries need credentials, which are not supported yet."),
     "dsari.allow_notes": dict(group="Registry allow-lists", label="Descriptions of allow-list entries", secret=False, default="",
                               hint="What each allow-list entry is, shown next to it in Admin > Registries. Kept as JSON: {\"entry\": \"description\"}."),
-    "dsari.strix_scan_mode": dict(group="Strix tests (Intelligent SAST, Targeted)", label="Intelligent SAST and Targeted: scan depth", secret=False, default="quick", hint="quick, standard or deep. Quick is cheapest; raise it once accuracy work starts."),
+    "dsari.strix_scan_mode": dict(group="Strix tests (Intelligent SAST, Targeted)", label="Intelligent SAST and Targeted: scan mode", secret=False, default="standard", hint="Strix's scan modes. quick: fast checks for obvious vulnerabilities (minutes; meant for pull requests). standard: balanced testing for routine security reviews (30 minutes to 1 hour). deep: thorough penetration testing (1 to 4 hours)."),
     "dsari.strix_max_budget_usd": dict(group="Strix tests (Intelligent SAST, Targeted)", label="Targeted Intelligent SAST: max spend per run (USD)", secret=False, default="3", number=True,
                                        hint="What Strix itself may spend on its model during one Targeted Intelligent SAST run (or a parked exploitability run). Not the live pentest profiles, and not SRIF's own model calls (brief and conclusion), which have their own budget under Models."),
     "dsari.strix_timeout_minutes": dict(group="Strix tests (Intelligent SAST, Targeted)", label="Targeted Intelligent SAST: time limit per run (minutes)", secret=False, default="20", number=True),
     "dsari.sast_max_budget_usd": dict(group="Strix tests (Intelligent SAST, Targeted)", label="Intelligent SAST: max spend per run (USD)", secret=False, default="8", number=True,
                                       hint="What Strix may spend reading a whole repository under Testing > Intelligent SAST. A whole repository costs far more than one finding, so it has its own cap."),
     "dsari.sast_timeout_minutes": dict(group="Strix tests (Intelligent SAST, Targeted)", label="Intelligent SAST: time limit per run (minutes)", secret=False, default="40", number=True),
-    "dsari.sandbox_scan_mode": dict(group="Strix tests (Intelligent SAST, Targeted)", label="Sandbox DAST: scan depth", secret=False, default="standard", hint="quick, standard or deep. Quick is meant for merge requests and small changes; a whole application in a sandbox needs standard or more."),
+    "dsari.sandbox_scan_mode": dict(group="Strix tests (Intelligent SAST, Targeted)", label="Sandbox DAST: scan mode", secret=False, default="standard", hint="Strix's scan modes: quick (minutes, meant for pull requests), standard (30 minutes to 1 hour), deep (1 to 4 hours). A whole application in a sandbox needs standard or more."),
     "dsari.app_max_budget_usd": dict(group="Strix tests (Intelligent SAST, Targeted)", label="Full application test: Strix's max spend per run (USD)", secret=False, default="15", number=True,
                                      hint="What Strix may spend attacking a whole running application, black box, in the sandbox (Full application test, parked)."),
-    "dsari.app_timeout_minutes": dict(group="Strix tests (Intelligent SAST, Targeted)", label="Full application test: time limit per run (minutes)", secret=False, default="60", number=True),
+    "dsari.app_timeout_minutes": dict(group="Strix tests (Intelligent SAST, Targeted)", label="Sandbox DAST: time limit per run (minutes)", secret=False, default="90", number=True),
     "dsari.auto_evidence": dict(group="Strix tests (Intelligent SAST, Targeted)", label="Automatic evidence for new findings", secret=False, default="off",
                                 hint="on: a NEW finding (first seen after this was switched on, not a duplicate, reachable from outside) is read by Targeted Intelligent SAST and then tried by a Sandbox DAST run, one run at a time, until the evidence is strong or only External DAST is left. Never launches External DAST. A person's request always goes first. Off: only requests made by hand run."),
     "dsari.auto_evidence_since": dict(group="Strix tests (Intelligent SAST, Targeted)", label="Automatic evidence: only findings first seen after", secret=False, default="",
@@ -78,10 +78,10 @@ REGISTRY = {
     "strix.cap_minutes": dict(group="External DAST budgets (Strix)", label="External DAST: hard cap on run time (minutes)", secret=False, default="120", number=True),
 }
 # Assessment profiles: budget and time limit are editable here; the launch form and the worker read them from these settings.
-PROFILE_DEFAULTS = {"quick": (2, 10, "Fast, shallow pass"), "standard": (10, 45, "Broad assessment"), "targeted": (5, 20, "Retest of a specific issue")}
+PROFILE_DEFAULTS = {"quick": (2, 10, "Fast checks for obvious vulnerabilities"), "standard": (10, 45, "Balanced testing for routine security reviews"), "deep": (30, 120, "Thorough penetration testing")}  # Strix's three scan modes, by its names and wording
 for _p, (_b, _m, _d) in PROFILE_DEFAULTS.items():
-    REGISTRY[f"strix.profile.{_p}.budget_usd"] = dict(group="External DAST budgets (Strix)", label=f"External DAST, {_p} profile: budget (USD)", secret=False, default=str(_b), number=True, hint=f"External DAST only; the Strix test settings have their own budget. {_d}")
-    REGISTRY[f"strix.profile.{_p}.max_minutes"] = dict(group="External DAST budgets (Strix)", label=f"External DAST, {_p} profile: run time (minutes)", secret=False, default=str(_m), number=True)
+    REGISTRY[f"strix.profile.{_p}.budget_usd"] = dict(group="External DAST budgets (Strix)", label=f"External DAST, {_p} scan mode: budget (USD)", secret=False, default=str(_b), number=True, hint=f"External DAST only; the Strix test settings have their own budget. {_d}")
+    REGISTRY[f"strix.profile.{_p}.max_minutes"] = dict(group="External DAST budgets (Strix)", label=f"External DAST, {_p} scan mode: run time (minutes)", secret=False, default=str(_m), number=True)
 
 
 def profiles() -> dict:
