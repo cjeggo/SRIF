@@ -12,7 +12,7 @@ from . import risk as meth
 from .auth import ACCEPTERS, SECURITY, WRITERS, audit, current_user, require
 from .consequence import app_context, consequence
 from .db import get_db
-from .models import (Application, Assessment, AssessmentFinding, AuditEvent, Control, Decision, Finding, Remediation, RemediationEvent, Risk, RiskAssessment, RiskFinding, User,
+from .models import (Application, EvidenceRequest, Assessment, AssessmentFinding, AuditEvent, Control, Decision, Finding, Remediation, RemediationEvent, Risk, RiskAssessment, RiskFinding, User,
                      Verification, now)
 
 router = APIRouter()
@@ -155,6 +155,10 @@ def _test_summary(db: Session, ids: list[int] | None = None) -> dict[int, dict]:
     return out
 
 
+def _ev(r: EvidenceRequest | None) -> dict | None:
+    return {"state": r.state, "origin": r.origin, "stop_reason": r.stop_reason, "assessment_id": r.assessment_id, "tried": r.tried or [], "updated_at": r.updated_at} if r else None
+
+
 def _tested(f: Finding, t: dict) -> dict:
     """The run summary plus the ladder's headline (the verdict with the most evidence), for the Tested column."""
     best = ladder.build(f.source, t.get("runs", []))["headline"]
@@ -224,6 +228,9 @@ def _find(db: Session, offset: int = 0, limit: int = 2000, hide_duplicates: bool
             lad = {r["rung"] for r in ladder.build(f.source, t.get("runs", []))["rungs"]}
             return {"isast": f.source == "strix-sast", "targeted": "review" in t, "dast": 3 in lad, "sandbox": 2 in lad}[tested]
         rows = [r for r in rows if has(r[0])]
+    elif tested == "pending":  # waiting for, or going through, automatic or requested evidence gathering
+        wait = {fid for (fid,) in db.query(EvidenceRequest.finding_id).filter(EvidenceRequest.state.in_(("queued", "running")))}
+        rows = [r for r in rows if r[0].id in wait]
     elif tested == "refused":
         rows = [r for r in rows if runs.get(r[0].id, {}).get("dsari", {}).get("status") == "requires_intervention"]
     elif tested == "none":  # no evidence beyond the scanner's own claim, and no test attempted
@@ -235,9 +242,10 @@ def _find(db: Session, offset: int = 0, limit: int = 2000, hide_duplicates: bool
         rows = [r for r in rows if not _is_duplicate(r[0], _also(idx, r[0]))]
     total = len(rows)
     page = rows[offset:offset + limit]
+    evs = {r.finding_id: r for r in db.query(EvidenceRequest).filter(EvidenceRequest.finding_id.in_([r[0].id for r in page] or [0]))}
     full = {f.id: f for f in db.query(Finding).filter(Finding.id.in_([f.id for f, _ in page]))} if page else {}  # the heavy columns, for this page only
     ck = clocks(db, list(full.values()))
-    return total, [{**finding_out(full[f.id], n), "also_found_by": _also(idx, f), "duplicate": _is_duplicate(f, _also(idx, f)), "in_risks": mine.get(f.id, []), "clock": ck[f.id], "tested": _tested(f, runs.get(f.id, {}))} for f, n in page]
+    return total, [{**finding_out(full[f.id], n), "also_found_by": _also(idx, f), "duplicate": _is_duplicate(f, _also(idx, f)), "in_risks": mine.get(f.id, []), "clock": ck[f.id], "tested": _tested(f, runs.get(f.id, {})), "evidence": _ev(evs.get(f.id))} for f, n in page]
 
 
 @router.get("/findings")
@@ -320,6 +328,24 @@ def code_review(finding_id: int, db: Session = Depends(get_db), user: User = Dep
     return {"id": a.id, "status": a.status}
 
 
+@router.post("/findings/{finding_id}/evidence-request", status_code=201)
+def evidence_request(finding_id: int, db: Session = Depends(get_db), user: User = Depends(require(*SECURITY))):
+    """Ask SRIF to gather evidence for this finding now: reading, then a sandbox run, until the evidence is strong or only External DAST is left. It goes before any automatic request
+    (an automatic one for this finding becomes yours) and is the only way to run a finding again once it has been tried."""
+    from . import evidence
+    f = db.get(Finding, finding_id)
+    if not f:
+        raise HTTPException(404, "Finding not found")
+    if not f.repository:
+        raise HTTPException(422, "this finding has no repository to test")
+    if f.state != "open":
+        raise HTTPException(422, "only an open finding can be tested")
+    r = evidence.request(db, f, "manual")
+    audit(db, user, "findings.evidence_request", f"finding:{f.id}", {"state": r.state})
+    db.commit()
+    return _ev(r)
+
+
 @router.post("/findings/{finding_id}/test-exploitability", status_code=201)
 def test_exploitability(finding_id: int, db: Session = Depends(get_db), user: User = Depends(require(*SECURITY))):
     """DSARI: build and run the application in a sandbox and have Strix test this one vulnerability against the running app (Decision 37).
@@ -366,6 +392,7 @@ def finding_detail(finding_id: int, db: Session = Depends(get_db), _: User = Dep
     out["ladder"] = ladder.build(f.source, _test_summary(db).get(f.id, {}).get("runs", []))
     out["code_review"] = _latest_run(db, f.id, "code-review")
     out["exploit_test"] = _latest_run(db, f.id, "exploit")
+    out["evidence_request"] = _ev(db.query(EvidenceRequest).filter_by(finding_id=f.id).first())
     return out
 
 

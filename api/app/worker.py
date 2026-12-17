@@ -17,7 +17,7 @@ from urllib.parse import quote, urlparse
 
 import httpx
 
-from . import autosync, composeseed, config, exploit, extdast, gateway, identities, lessons, modelprep, pentest, pentest_store, scope
+from . import autosync, composeseed, config, evidence, exploit, extdast, gateway, identities, lessons, modelprep, pentest, pentest_store, scope
 from .db import SessionLocal
 from . import agent_link, compute, plan as planlib, prepare, reviewer, scans
 from .models import Application, Assessment, EvidenceArtifact, Finding, ImageSubstitution, Observation, RegistryConnection, now
@@ -1193,6 +1193,7 @@ def main():
             autosync.tick()  # idle: the daily sync of one application, if one is due
         except Exception:
             traceback.print_exc()
+        evidence.safe_tick()  # idle: automatic evidence, and requests people made by hand
         time.sleep(POLL_SECONDS)
 
 

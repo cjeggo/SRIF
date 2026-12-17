@@ -22,6 +22,8 @@ const SEVCLS: Record<string, string> = { critical: "lvl-Critical", high: "lvl-Hi
 const words = (o: string) => o.replace(/_/g, " ");
 /** The Tested column: the verdict with the most evidence from the ladder, else the targeted SAST run's own outcome in grey. */
 function testedCell(f: Finding) {
+  const ev = f.evidence;
+  if (ev && ev.state !== "stopped") return <span className="pill lvl-Medium" title={ev.state === "running" ? "SRIF is gathering evidence for this finding now (reading the source, then a sandbox run)." : `Waiting for evidence gathering (${ev.origin === "manual" ? "asked for by a person, goes first" : "automatic"}). Open the finding to see where it stands.`}>{ev.state === "running" ? "Gathering evidence" : "Pending evidence"}</span>;
   const b = f.tested?.best;
   if (b) return <><span className={`pill ${verdictPill(b)}`} title={`${b.name} rung, the result with the most evidence: ${verdictWords(b)}, ${measureWords(b)}. ${b.text} Open the finding for the whole ladder.`}>{b.name}: {verdictWords(b)}</span><br /><span className="muted small">{measureWords(b)}{b.standins ? " · stand-in" : ""}</span></>;
   const r = f.tested?.review;
@@ -121,7 +123,7 @@ function FindingsList({ me, onOpenRisk }: { me: Me; onOpenRisk: (id: number) => 
           <option value="">Any risk status</option><option value="none">Not yet in a risk</option><option value="any">In a risk</option><option value="accepted">Risk accepted</option>
         </select>
         <select value={tested} onChange={(e) => setTested(e.target.value)} title="What kind of evidence stands behind the finding beyond the scanner that reported it">
-          <option value="">Any evidence</option><option value="any">Has evidence</option><option value="isast">Intelligent SAST</option><option value="targeted">Targeted Intelligent SAST</option><option value="dast">External DAST</option><option value="sandbox">Sandbox DAST</option><option value="none">No evidence yet</option>
+          <option value="">Any evidence</option><option value="any">Has evidence</option><option value="isast">Intelligent SAST</option><option value="targeted">Targeted Intelligent SAST</option><option value="dast">External DAST</option><option value="sandbox">Sandbox DAST</option><option value="pending">Pending evidence</option><option value="none">No evidence yet</option>
         </select>
         <select value={due} onChange={(e) => setDue(e.target.value)} title="Remediation deadline: counted from the earliest date the fix could be installed">
           <option value="">Any deadline</option><option value="running">Clock running</option><option value="soon">Due within 14 days or overdue</option><option value="overdue">Overdue</option><option value="pending">Pending vendor</option><option value="undated">Fix available, date unknown</option><option value="nofix">No fix known</option><option value="changed">Fix newly available (14 days)</option>

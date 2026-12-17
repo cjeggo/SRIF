@@ -1,0 +1,152 @@
+"""Automatic evidence gathering (design: vault note "SRIF - Auto Evidence Queue and Compose Builder Design").
+
+A NEW finding (first seen after the switch was turned on, not a duplicate, reachable from outside) gets an evidence request. One scheduler step at a time, only when the worker is idle:
+settle what finished, find new findings, start the next request. Rungs in order: Targeted Intelligent SAST (reads the source), then a Sandbox DAST run of the application. Stops at strong evidence, or when
+the only rung left is External DAST (a person must authorise that: it is never started here). A rung is tried once; only a person's request tries it again. The decisions are pure functions below.
+"""
+import time
+import traceback
+from datetime import date, datetime, timedelta, timezone
+
+from . import config, ladder
+from .db import SessionLocal
+from .models import Application, Assessment, EvidenceRequest, Finding, now
+
+ACTIVE = ("queued", "running")
+SYSTEM = "srif-auto"
+NO_SANDBOX = "needs a working sandbox recipe: run Sandbox DAST on this application once by hand"
+NOT_COVERED = "the sandbox run produced no result for it (not reachable from outside, or beyond the 20 findings one run can try)"
+
+
+def wanted(f: dict) -> bool:
+    """Worth testing from outside: code findings, and dependencies that are known exploited or serious (the same rule as the claims of a pentest)."""
+    return f["kind"] == "code" or bool(f.get("kev")) or (f.get("cvss_score") or 0) >= 7
+
+
+def next_step(source: str, runs: list[dict], tried: list[int], has_sandbox: bool) -> tuple[int | None, str]:
+    """(rung to start, "") or (None, why it stops)."""
+    lad = ladder.build(source, runs)
+    got, head = {r["rung"] for r in lad["rungs"]}, lad["headline"]
+    if head and (head["strength"] == "strong" or lad["sufficient"]):
+        return None, "strong evidence"
+    if 1 not in got and 1 not in tried:
+        return 1, ""
+    if 2 not in got:
+        if 2 in tried:
+            return None, NOT_COVERED
+        return (2, "") if has_sandbox else (None, NO_SANDBOX)
+    return None, "ready for External DAST: it needs a person to authorise a target" if 3 not in got else "every rung has been tried"
+
+
+def order_key(r: EvidenceRequest, f: Finding):
+    """A person's request first; then known exploited, then the higher score, then the oldest."""
+    return (r.origin != "manual", not f.kev, -(f.cvss_score or 0), r.id)
+
+
+def _runs(db, ids: list[int]) -> dict:
+    from .routes_risk import _test_summary
+    return _test_summary(db, ids)
+
+
+def _has_sandbox(db, application_id: int) -> bool:
+    return db.query(Assessment.id).filter_by(application_id=application_id, kind="sandbox-dast", status="completed").first() is not None
+
+
+def request(db, f: Finding, origin: str) -> EvidenceRequest:
+    """Ask for evidence on one finding. A person's request moves an automatic one to the front and is the only way to run a finished one again."""
+    r = db.query(EvidenceRequest).filter_by(finding_id=f.id).first()
+    if not r:
+        r = EvidenceRequest(finding_id=f.id, application_id=f.application_id, origin=origin)
+    elif origin == "manual":
+        r.origin = "manual"
+        if r.state == "stopped":
+            r.state, r.tried, r.stop_reason, r.assessment_id = "queued", [], "", None
+    r.updated_at = now()
+    db.add(r)
+    db.flush()
+    return r
+
+
+def settle(db):
+    """Requests whose run has finished: stop them, or queue the next rung."""
+    for r in db.query(EvidenceRequest).filter_by(state="running"):
+        a = db.get(Assessment, r.assessment_id) if r.assessment_id else None
+        if a and a.status in ACTIVE:
+            continue
+        f = db.get(Finding, r.finding_id)
+        if not a or a.status != "completed":
+            r.state, r.stop_reason = "stopped", f"the run did not finish ({a.status if a else 'gone'}); a person can ask again"
+        else:
+            rung, why = next_step(f.source, _runs(db, [f.id]).get(f.id, {}).get("runs", []), r.tried or [], _has_sandbox(db, r.application_id))
+            r.state, r.stop_reason = ("queued", "") if rung else ("stopped", why)
+        r.updated_at = now()
+
+
+def discover(db, since: datetime):
+    """New findings of the deduplicated list that deserve evidence."""
+    from .routes_risk import _also, _is_duplicate, _overlaps
+    have = {fid for (fid,) in db.query(EvidenceRequest.finding_id)}
+    idx = _overlaps(db)
+    for f in db.query(Finding).filter(Finding.state == "open", Finding.first_seen >= since):
+        if f.id in have or _is_duplicate(f, _also(idx, f)) or not f.repository:
+            continue
+        if wanted(dict(kind=f.kind, kev=f.kev, cvss_score=f.cvss_score)):
+            request(db, f, "auto")
+
+
+def _today_auto(db) -> int:
+    start = datetime.combine(date.today(), datetime.min.time(), tzinfo=timezone.utc)
+    return db.query(Assessment).filter(Assessment.initiator == SYSTEM, Assessment.created_at >= start).count()
+
+
+def dispatch(db, auto_ok: bool):
+    """Start the next request when nothing else is queued or running."""
+    if db.query(Assessment.id).filter(Assessment.status.in_(ACTIVE)).first():
+        return
+    rows = [(r, db.get(Finding, r.finding_id)) for r in db.query(EvidenceRequest).filter_by(state="queued")]
+    for r, f in sorted(rows, key=lambda x: order_key(*x)):
+        if r.origin == "auto" and (not auto_ok or _today_auto(db) >= int(float(config.get("dsari.auto_evidence_daily_runs") or 4))):
+            continue
+        rung, why = next_step(f.source, _runs(db, [f.id]).get(f.id, {}).get("runs", []), r.tried or [], _has_sandbox(db, r.application_id))
+        if rung is None:
+            r.state, r.stop_reason, r.updated_at = "stopped", why, now()
+            continue
+        if rung == 1:
+            a = Assessment(application_id=f.application_id, target=f.repository, environment="repository", profile="code-review", kind="code-review", finding_id=f.id, initiator=SYSTEM,
+                           justification="Automatic evidence for a new finding", config={"finding": f.source_id, "application": f.application_id})
+            group = [r]
+        else:
+            last = db.query(Assessment).filter_by(application_id=r.application_id, kind="sandbox-dast", status="completed").order_by(Assessment.id.desc()).first()
+            group = [x for x, _ in rows if x.application_id == r.application_id and x.state == "queued" and (r.origin == "manual" or x.origin == "auto")]
+            a = Assessment(application_id=r.application_id, target=last.target, environment="repository", profile=last.profile, kind="sandbox-dast", initiator=SYSTEM,
+                           justification=f"Automatic evidence for {len(group)} finding(s) of this application", config={**{k: v for k, v in last.config.items() if k in ("kind", "target", "application", "testing_policy", "max_minutes")},
+                                                                                "authorised_by": SYSTEM, "authorised_on": str(date.today())})
+        db.add(a)
+        db.flush()
+        for x in group:
+            x.state, x.assessment_id, x.tried, x.updated_at = "running", a.id, [*(x.tried or []), rung], now()
+        db.commit()
+        return
+
+
+def tick():
+    """Called by the worker when idle. Cheap when nothing is waiting."""
+    with SessionLocal() as db:
+        settle(db)
+        auto = config.get("dsari.auto_evidence").lower() == "on"
+        if auto:
+            since = config.get("dsari.auto_evidence_since")
+            if not since:  # switched on now: only what appears from now on
+                since = datetime.now(timezone.utc).isoformat()
+                config.put(db, "dsari.auto_evidence_since", since, SYSTEM)
+            discover(db, datetime.fromisoformat(since))
+        db.commit()
+        dispatch(db, auto)
+        db.commit()
+
+
+def safe_tick():
+    try:
+        tick()
+    except Exception:
+        traceback.print_exc()

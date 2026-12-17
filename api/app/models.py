@@ -427,3 +427,20 @@ class SiblingLesson(Base):
     text: Mapped[str] = mapped_column(String(600))
     run_id: Mapped[int | None] = mapped_column(nullable=True)
     at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class EvidenceRequest(Base):
+    """A finding waiting for, or going through, automatic evidence gathering (design: SRIF - Auto Evidence Queue and Compose Builder Design). One per finding. A person's request
+    (origin manual) goes before an automatic one and is the only thing that runs a finding again once it is done."""
+
+    __tablename__ = "evidence_requests"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    finding_id: Mapped[int] = mapped_column(ForeignKey("findings.id", ondelete="CASCADE"), unique=True, index=True)
+    application_id: Mapped[int] = mapped_column(ForeignKey("applications.id", ondelete="CASCADE"), index=True)
+    origin: Mapped[str] = mapped_column(String(8), default="auto")  # auto | manual
+    state: Mapped[str] = mapped_column(String(12), default="queued")  # queued | running | stopped
+    tried: Mapped[list] = mapped_column(JSON, default=list)  # rungs a run was started for: a rung is never tried twice without a person asking
+    stop_reason: Mapped[str] = mapped_column(Text, default="")
+    assessment_id: Mapped[int | None] = mapped_column(ForeignKey("assessments.id", ondelete="SET NULL"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
