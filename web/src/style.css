@@ -104,3 +104,5 @@ nav.sub button.active { background: none; color: var(--fg); font-weight: 600; bo
 .owners { display: grid; grid-template-columns: 2fr 2fr 1fr 1fr; gap: 12px; }
 @media (max-width: 800px) { .two, .owners { grid-template-columns: 1fr 1fr; } }
 .sec { margin: 14px 0 4px; font-size: 14px; }
+
+.tiles.four .tile .k { display: block; font-size: 11px; text-transform: uppercase; letter-spacing: .04em; margin-bottom: 6px; }

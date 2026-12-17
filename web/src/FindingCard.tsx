@@ -92,10 +92,10 @@ export default function FindingCard({ id, onClose, onOpenRisk, typeLabel, source
           <>
             <p className="small muted" style={{ marginTop: 0 }}>{f.title}</p>
             <div className="tiles four">
-              <div className="tile"><b><span className={`pill ${lvl(f.cvss_score, f.severity_label)}`}>{f.cvss_score !== null ? f.cvss_score.toFixed(1) : f.severity_label || "n/a"}</span></b>{f.cvss_score !== null ? "CVSS v3" : "Scanner severity"}</div>
-              <div className="tile"><b className="t">{typeLabel}</b>Type</div>
-              <div className="tile"><b className="t">{sourceLabel}</b>Source</div>
-              <div className={`tile ${f.kev ? "confirmed_affected" : ""}`}><b className="t">{f.kev ? "Yes" : "No"}</b>Exploited in the wild</div>
+              <div className="tile"><span className="k">Severity</span><b className="t"><span className={`pill ${lvl(f.cvss_score, f.severity_label)}`}>{f.cvss_score !== null ? f.cvss_score.toFixed(1) : f.severity_label || "n/a"}</span> <span className="muted small">{f.cvss_score !== null ? "CVSS v3" : "scanner severity"}</span></b></div>
+              <div className="tile"><span className="k">Type</span><b className="t">{typeLabel}</b></div>
+              <div className="tile"><span className="k">Source</span><b className="t">{sourceLabel}</b></div>
+              <div className={`tile ${f.kev ? "confirmed_affected" : ""}`}><span className="k">Exploited in the wild</span><b className="t">{f.kev ? "Yes" : "No"}</b></div>
             </div>
             {f.kev && (
               <p className="small"><b>On the CISA KEV list.</b> Added {day(f.kev_detail.added)}, fix due {day(f.kev_detail.due)}
