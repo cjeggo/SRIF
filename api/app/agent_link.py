@@ -62,11 +62,9 @@ def evidence_dir(db, a_id: int) -> str:
 
 
 def _is_request(text: str) -> bool:
-    try:
-        v = json.loads(re.sub(r"^```(?:json)?\s*|\s*```$", "", text.strip()))
-    except ValueError:
-        return False
-    return isinstance(v, dict) and any(k in v for k in ("read", "list", "grep"))
+    from srif_agent.core import _json
+    v = _json(text)
+    return bool(v) and any(k in v for k in ("read", "list", "grep"))
 
 
 def diagnose(db, entry, a, failure: str, logs: str, plan: dict | None, keep, attempt: int = 1) -> str:

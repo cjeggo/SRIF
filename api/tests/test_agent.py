@@ -78,3 +78,12 @@ def test_line_ranges_dedupe_and_turn_allowance(tmp_path):
     m, seen = scripted(ask, json.dumps({"final": 1}))
     run("s", "u", m, ws, Limits(read_step=300, read_file=300))
     assert "(already shown above)" in seen[1] and "allowance is used" in seen[1] and "Reading budget left" in seen[1]
+
+
+def test_a_sentence_before_the_json_does_not_hide_a_lookup_request():
+    from srif_agent.core import _json
+    from app.agent_link import _is_request
+    t = 'I need to see the log first. {"read": [{"root": "evidence", "path": "a.txt"}], "grep": []} Thanks.'
+    assert _json(t)["read"][0]["path"] == "a.txt" and _is_request(t)
+    assert _json('```json\n{"final": "x"}\n```') == {"final": "x"} and not _is_request('Cause found. {"service": "db", "cause": "c"}')
+    assert _json("no json here") is None and _json('{"broken": ') is None

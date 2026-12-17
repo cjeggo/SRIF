@@ -119,9 +119,13 @@ def _json(text: str):
     t = re.sub(r"^```(?:json)?\s*|\s*```$", "", t)
     try:
         v = json.loads(t)
-        return v if isinstance(v, dict) else None
-    except ValueError:
-        return None
+    except ValueError:  # a model often writes a sentence before its JSON ("I need to see X. {...}"): take the first complete object, ignore the prose around it
+        a = t.find("{")
+        try:
+            v, _ = json.JSONDecoder().raw_decode(t[a:]) if a >= 0 else (None, 0)
+        except ValueError:
+            return None
+    return v if isinstance(v, dict) else None
 
 
 def run(system: str, user: str, model: Callable, ws: Workspace, limits: Limits = Limits(), max_tokens: int = 48000) -> Result:
