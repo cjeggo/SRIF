@@ -8,7 +8,7 @@ from urllib.parse import urlparse
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
-from sqlalchemy import func, select, text
+from sqlalchemy import func, or_, select, text
 from sqlalchemy.orm import Session
 
 from . import config, jira, scans
@@ -247,7 +247,7 @@ def profiles(_: User = Depends(current_user)):
 
 @router.get("/assessments")
 def list_assessments(application_id: int | None = None, kind: str = "", db: Session = Depends(get_db), _: User = Depends(current_user)):
-    st = db.query(Assessment, Application.name).outerjoin(Application)
+    st = db.query(Assessment, Application.name).outerjoin(Application).filter(or_(Assessment.application_id.is_(None), Application.status == "active"))
     if application_id:
         st = st.filter(Assessment.application_id == application_id)
     if kind:
@@ -294,6 +294,8 @@ def launch(app_id: int, b: AssessmentIn, db: Session = Depends(get_db), user: Us
     app = db.get(Application, app_id)
     if not app:
         raise HTTPException(404)
+    if app.status != "active":
+        raise HTTPException(409, "this application is decommissioned")
     if b.kind not in scans.KINDS or b.kind == "strix":  # the live pentest is launched per product, below
         raise HTTPException(422, f"kind must be one of {', '.join(k for k in scans.KINDS if k != 'strix')}")
     if b.kind in PARKED and config.get("dsari.build_tests") != "1":  # ponytail: parked, not removed; the setting brings it back
@@ -396,7 +398,7 @@ def pf_out(p: ProductFinding, apps: dict) -> dict:
 def product_findings(product: str = "", assessment_id: int = 0, origin: str = "", db: Session = Depends(get_db), user: User = Depends(current_user)):
     """What External DAST and Sandbox DAST proved that matched no finding, with the application it is linked to (or none: unlinked ones are counted on the dashboard)."""
     apps = {a.id: a.name for a in db.scalars(select(Application))}
-    q = db.query(ProductFinding).order_by(ProductFinding.id.desc())
+    q = db.query(ProductFinding).filter(or_(ProductFinding.application_id.is_(None), ProductFinding.application_id.in_(select(Application.id).where(Application.status == "active")))).order_by(ProductFinding.id.desc())
     if product:
         q = q.filter(ProductFinding.product == product)
     if assessment_id:

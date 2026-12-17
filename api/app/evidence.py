@@ -107,7 +107,10 @@ def discover(db, since: datetime):
     from .routes_risk import _also, _is_duplicate, _overlaps
     have = {fid for (fid,) in db.query(EvidenceRequest.finding_id)}
     idx = _overlaps(db)
+    live = {i for (i,) in db.query(Application.id).filter(Application.status == "active")}
     for f in db.query(Finding).filter(Finding.state == "open", Finding.first_seen >= since):
+        if f.application_id not in live:
+            continue
         if f.id in have or _is_duplicate(f, _also(idx, f)) or not f.repository:
             continue
         if wanted(dict(kind=f.kind, kev=f.kev, cvss_score=f.cvss_score)):

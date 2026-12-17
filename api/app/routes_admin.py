@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 from . import config, gitlab, jira
 from .auth import ROLES, audit, hash_pw, require
 from .db import get_db
-from .models import Application, ImageSubstitution, RegistryConnection, Repository, User, now
+from .models import Application, Finding, ImageSubstitution, RegistryConnection, Repository, User, now
 
 router = APIRouter(prefix="/admin")
 admin = require("admin")
@@ -200,7 +200,7 @@ def _registry_fields(b: RegistryIn, db: Session) -> dict:
         errs.append("url must be an https:// address (builds reach registries over HTTPS only)")
     if b.purpose not in PURPOSES:
         errs.append("purpose must be images, packages or both")
-    products = {p for (p,) in db.query(Application.product).distinct() if p}
+    products = {p for (p,) in db.query(Application.product).filter(Application.status == "active").distinct() if p}
     if b.product and b.product not in products:
         errs.append(f"product must be empty (shared) or one of: {', '.join(sorted(products))}")
     if len(b.username) > 200 or len(b.token) > 4000:
@@ -215,7 +215,7 @@ def list_registries(db: Session = Depends(get_db), _: User = Depends(admin)):
     return {"connections": [registry_out(r) for r in db.query(RegistryConnection).order_by(RegistryConnection.product, RegistryConnection.name)],
             "substitutions": [{"id": s.id, "source": s.source, "target": s.target, "note": s.note, "created_by": s.created_by, "created_at": s.created_at}
                               for s in db.query(ImageSubstitution).order_by(ImageSubstitution.source)],
-            "products": sorted({p for (p,) in db.query(Application.product).distinct() if p}), "kinds": KINDS}
+            "products": sorted({p for (p,) in db.query(Application.product).filter(Application.status == "active").distinct() if p}), "kinds": KINDS}
 
 
 @router.post("/registries", status_code=201)
@@ -293,3 +293,11 @@ def delete_substitution(sid: int, db: Session = Depends(get_db), me: User = Depe
     db.delete(s)
     db.commit()
     return {"ok": True}
+
+
+@router.get("/decommissioned-applications")
+def decommissioned_applications(db: Session = Depends(get_db), _: User = Depends(admin)):
+    """The applications that dropped out of every view, with who and why; reinstated from here. (Hard delete will sit here too, once evidence retention is decided.)"""
+    rows = db.query(Application).filter(Application.status == "decommissioned").order_by(Application.decommissioned_at.desc())
+    return [{"id": a.id, "name": a.name, "product": a.product, "decommissioned_at": a.decommissioned_at, "decommissioned_by": a.decommissioned_by, "reason": a.decommission_reason,
+             "findings": db.query(Finding).filter_by(application_id=a.id).count(), "open_findings": db.query(Finding).filter_by(application_id=a.id, state="open").count()} for a in rows]

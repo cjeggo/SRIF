@@ -6,7 +6,7 @@ from pydantic import BaseModel
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from . import cve, gitlab, routes_admin, routes_models, routes_dashboard, routes_flow, routes_graph, routes_risk
+from . import cve, lifecycle, gitlab, routes_admin, routes_models, routes_dashboard, routes_flow, routes_graph, routes_risk
 from .auth import ACCEPTERS, COOKIE, SECURITY, WRITERS, audit, check_pw, current_user, hash_pw, make_token, require
 from .db import Base, SessionLocal, engine, get_db, migrate
 from .models import Application, AuditEvent, Environment, Observation, Repository, User, now
@@ -110,7 +110,7 @@ def app_out(a: Application) -> dict:
         "exposure": a.exposure, "data_sensitivity": a.data_sensitivity, "pci_scope": a.pci_scope,
         "environments": [{"type": e.type, "target": e.target} for e in a.environments],
         "repositories": [r.gitlab_path for r in a.repositories],
-        "supporting_repos": a.supporting_repos or [],
+        "supporting_repos": a.supporting_repos or [], "status": a.status,
     }
 
 
@@ -124,13 +124,13 @@ def apply(a: Application, body: AppIn):
 
 @app.get("/applications")
 def list_apps(db: Session = Depends(get_db), _: User = Depends(current_user)):
-    return [app_out(a) for a in db.query(Application).order_by(func.lower(Application.product), func.lower(Application.name))]
+    return [app_out(a) for a in db.query(Application).filter(Application.status == "active").order_by(func.lower(Application.product), func.lower(Application.name))]
 
 
 @app.post("/applications", status_code=201)
 def create_app(body: AppIn, db: Session = Depends(get_db), user: User = Depends(require(*WRITERS))):
     if db.query(Application).filter_by(name=body.name).first():
-        raise HTTPException(409, "application name already exists")
+        raise HTTPException(409, "application name already exists (a decommissioned application keeps its name until it is deleted in Admin)")
     a = Application()
     apply(a, body)
     db.add(a)
@@ -152,11 +152,46 @@ def update_app(app_id: int, body: AppIn, db: Session = Depends(get_db), user: Us
     return app_out(a)
 
 
+class DecommissionIn(BaseModel):
+    reason: str
+
+
+@app.post("/applications/{app_id}/decommission")
+def decommission_app(app_id: int, b: DecommissionIn, db: Session = Depends(get_db), user: User = Depends(require(*ACCEPTERS))):
+    """Soft delete (admin, CTO or CISO). The reason is required and goes to the audit log with the counts of what was stopped."""
+    a = db.get(Application, app_id)
+    if not a:
+        raise HTTPException(404)
+    if a.status != "active":
+        raise HTTPException(409, "already decommissioned")
+    if len(b.reason.strip()) < 5:
+        raise HTTPException(422, "say why (a few words, or the ticket reference)")
+    counts = lifecycle.decommission(db, a, user.username, b.reason)
+    audit(db, user, "application.decommission", f"application:{a.id}", {"name": a.name, **counts})
+    db.commit()
+    return {"status": a.status, **counts}
+
+
+@app.post("/applications/{app_id}/reinstate")
+def reinstate_app(app_id: int, db: Session = Depends(get_db), user: User = Depends(require(*ACCEPTERS))):
+    a = db.get(Application, app_id)
+    if not a:
+        raise HTTPException(404)
+    if a.status == "active":
+        raise HTTPException(409, "not decommissioned")
+    lifecycle.reinstate(a)
+    audit(db, user, "application.reinstate", f"application:{a.id}", {"name": a.name})
+    db.commit()
+    return app_out(a)
+
+
 @app.post("/applications/{app_id}/sync/gitlab")
 def sync_gitlab(app_id: int, db: Session = Depends(get_db), user: User = Depends(require(*WRITERS))):
     a = db.get(Application, app_id)
     if not a:
         raise HTTPException(404)
+    if a.status != "active":
+        raise HTTPException(409, "this application is decommissioned")
     if not a.repositories:
         raise HTTPException(422, "application has no GitLab paths configured")
     steps = autosync.sync_steps(db, a, user)  # inventory, GitLab findings, OSV refresh: one button, three steps
@@ -168,7 +203,7 @@ def sync_gitlab(app_id: int, db: Session = Depends(get_db), user: User = Depends
 # ---- composition inventory ----
 @app.get("/inventory")
 def inventory(q: str = "", product: str = "", application_id: int | None = None, ecosystem: str = "", db: Session = Depends(get_db), _: User = Depends(current_user)):
-    stmt = select(Observation, Application.name).join(Application).order_by(Observation.name, Observation.version)
+    stmt = select(Observation, Application.name).join(Application).where(Application.status == "active").order_by(Observation.name, Observation.version)
     if q.strip():
         stmt = stmt.where(Observation.name.ilike(f"%{q.strip()}%"))
     if product:
@@ -212,7 +247,7 @@ def cve_impact(cve_id: str, db: Session = Depends(get_db), user: User = Depends(
     has_inventory = {r for (r,) in db.execute(select(Observation.application_id).distinct())}
 
     results = []
-    for a in db.query(Application).order_by(Application.name):
+    for a in db.query(Application).filter(Application.status == "active").order_by(Application.name):
         m = matched.get(a.id)
         if not m:
             m = {"outcome": "unknown", "evidence": [],

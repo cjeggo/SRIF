@@ -205,7 +205,12 @@ function Applications({ me, onOpenApp }: { me: Me; onOpenApp: (id: number) => vo
   const [sup, setSup] = useState("");  // supporting repositories as typed: one per line, "group/repo | what is in it"
   useEffect(() => setSup((editing?.supporting_repos ?? []).map((s) => (s.note ? `${s.path} | ${s.note}` : s.path)).join("\n")), [editing === null, editing?.id]);
   const [syncMsg, setSyncMsg] = useState<Record<number, string>>({});
+  const [decom, setDecom] = useState<{ a: Application; reason: string } | null>(null);  // decommissioning: asks why first
   const load = () => api<Application[]>("/applications").then(setApps);
+  const decommission = async () => {
+    try { await api(`/applications/${decom!.a.id}/decommission`, "POST", { reason: decom!.reason }); setDecom(null); setErr(""); load(); }
+    catch (x) { setErr((x as Error).message); }
+  };
   useEffect(() => { load(); }, []);
 
   const sync = async (a: Application) => {
@@ -239,6 +244,15 @@ function Applications({ me, onOpenApp }: { me: Me; onOpenApp: (id: number) => vo
         <h2>Applications</h2>
         {me.can_write && <button className="primary" onClick={() => setEditing({ ...blank })}>New application</button>}
       </div>
+      {decom && (
+        <div className="card">
+          <h3>Decommission {decom.a.name}?</h3>
+          <p className="small">It drops out of every list and view, and syncs, scans and automatic evidence stop. Nothing is deleted: its findings, risks, decisions and evidence are kept for audit, and an admin can reinstate it (Admin &gt; Decommissioned).</p>
+          <label>Why (or the ticket reference)<input autoFocus value={decom.reason} onChange={(e) => setDecom({ ...decom, reason: e.target.value })} /></label>
+          {err && <p className="error">{err}</p>}
+          <div className="row"><button className="primary" disabled={decom.reason.trim().length < 5} onClick={decommission}>Decommission</button><button onClick={() => { setDecom(null); setErr(""); }}>Cancel</button></div>
+        </div>
+      )}
       {editing && (
         <form className="card grid" onSubmit={save}>
           <div className="wide two">
@@ -311,6 +325,7 @@ function Applications({ me, onOpenApp }: { me: Me; onOpenApp: (id: number) => vo
               <td>
                 {me.can_write && <button onClick={() => setEditing(a)}>Edit</button>}{" "}
                 {me.can_write && a.repositories.length > 0 && <button title="Reads the repositories, imports GitLab's own vulnerabilities, then matches components against OSV and KEV" onClick={() => sync(a)}>Sync from GitLab</button>}
+                {me.can_decide && <>{" "}<button title="Soft delete: hidden everywhere, everything kept for audit" onClick={() => { setErr(""); setDecom({ a, reason: "" }); }}>Decommission</button></>}
                 {syncMsg[a.id] && <div className="muted small">{syncMsg[a.id]}</div>}
               </td>
             </tr>

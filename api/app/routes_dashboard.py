@@ -129,7 +129,7 @@ def summary(db: Session, apps: list[Application]) -> dict:
 
 @router.get("/dashboard")
 def portfolio(product: str = "", db: Session = Depends(get_db), _: User = Depends(current_user)):
-    apps = [a for a in db.query(Application).order_by(Application.name) if not product or a.product.lower() == product.lower()]
+    apps = [a for a in db.query(Application).filter(Application.status == "active").order_by(Application.name) if not product or a.product.lower() == product.lower()]
     out = summary(db, apps)
     rows = []
     for a in apps:

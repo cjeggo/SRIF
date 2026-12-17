@@ -45,6 +45,10 @@ class Application(Base):
     exposure: Mapped[str] = mapped_column(String(16), default="unknown")  # internet | internal | unknown
     data_sensitivity: Mapped[str] = mapped_column(String(16), default="unknown")  # high | medium | low | unknown
     pci_scope: Mapped[bool] = mapped_column(Boolean, default=False)  # in PCI scope: selects the PCI remediation timeframes
+    status: Mapped[str] = mapped_column(String(16), default="active")  # active | decommissioned: a soft delete. Everything is kept for audit; lists, scans and syncs skip it.
+    decommissioned_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    decommissioned_by: Mapped[str] = mapped_column(String(64), default="")
+    decommission_reason: Mapped[str] = mapped_column(Text, default="")
     supporting_repos: Mapped[list] = mapped_column(JSON, default=list)  # [{"path": "group/repo", "note": "what is in it"}]: DB scripts etc. handed to Sandbox DAST builds; never scanned, never findings
     environments: Mapped[list["Environment"]] = relationship(cascade="all, delete-orphan", lazy="selectin")
     repositories: Mapped[list["Repository"]] = relationship(cascade="all, delete-orphan", lazy="selectin")

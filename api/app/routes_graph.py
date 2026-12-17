@@ -31,7 +31,7 @@ def tree(view: str = "path", product: str = "", application_id: int | None = Non
         repos[path] = {"colour": repo_colour(s, path in observed), "counts": {**counts, "kev": kev.get(path, 0)}}
 
     app_risk: dict[str, str] = {}
-    for a in db.scalars(select(Application)):
+    for a in db.scalars(select(Application).where(Application.status == "active")):
         if (product and a.product.lower() != product.lower()) or (application_id and a.id != application_id):
             continue
         cols = [LEVEL_COLOUR.get((r.residual or "").lower(), "grey")
@@ -45,7 +45,7 @@ def tree(view: str = "path", product: str = "", application_id: int | None = Non
     if product or application_id:  # only repos that belong to an application of this product; colours then roll up from just those
         repos = {p: i for p, i in repos.items() if i.get("application")}
     if view == "product":  # my-org > product > application > repository, from the Product field on each application
-        by_path = sorted(((r.gitlab_path, a) for a in db.scalars(select(Application)) for r in a.repositories), key=lambda x: -len(x[0]))
+        by_path = sorted(((r.gitlab_path, a) for a in db.scalars(select(Application).where(Application.status == "active")) for r in a.repositories), key=lambda x: -len(x[0]))
         regrouped, risk = {}, {}
         for path, info in repos.items():
             a = next((a for p, a in by_path if path == p or path.startswith(p.rstrip("/") + "/")), None)

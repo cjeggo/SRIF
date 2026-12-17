@@ -6,7 +6,7 @@ const ROLES = ["admin", "security", "cto_ciso", "product_owner", "eng_manager"];
 
 const ALLOW_LISTS = "Registry allow-lists";
 const MODELS = "Models";
-type Tab = "users" | "registries" | "models" | "audit";
+type Tab = "users" | "registries" | "models" | "decommissioned" | "audit";
 
 const STRIX = ["Strix tests (Intelligent SAST, Targeted)", "External DAST (Strix)", "External DAST budgets (Strix)"];  // every Strix limit is shown together, on the Models tab
 
@@ -15,12 +15,13 @@ export default function Admin({ meName }: { meName: string }) {
   return (
     <>
       <nav className="sub">
-        {([["users", "Users and settings"], ["registries", "Registries"], ["models", "Models"], ["audit", "Audit"]] as [Tab, string][]).map(([t, l]) =>
+        {([["users", "Users and settings"], ["registries", "Registries"], ["models", "Models"], ["decommissioned", "Decommissioned"], ["audit", "Audit"]] as [Tab, string][]).map(([t, l]) =>
           <button key={t} className={tab === t ? "active" : ""} onClick={() => setTab(t)}>{l}</button>)}
       </nav>
       {tab === "users" && <><Users meName={meName} /><Settings hide={[ALLOW_LISTS, MODELS, ...STRIX]} /></>}
       {tab === "registries" && <Registries />}
       {tab === "models" && <><Models /><h2>Strix limits</h2><Settings only={STRIX} /></>}
+      {tab === "decommissioned" && <Decommissioned />}
       {tab === "audit" && <Audit />}
     </>
   );
@@ -258,6 +259,40 @@ function Settings({ hide = [], only }: { hide?: string[]; only?: string[] }) {
           ))}
         </div>
       ))}
+    </>
+  );
+}
+
+type Decom = { id: number; name: string; product: string; decommissioned_at: string; decommissioned_by: string; reason: string; findings: number; open_findings: number };
+
+function Decommissioned() {
+  const [rows, setRows] = useState<Decom[] | null>(null);
+  const [err, setErr] = useState("");
+  const load = () => api<Decom[]>("/admin/decommissioned-applications").then(setRows);
+  useEffect(() => { load(); }, []);
+  const reinstate = async (r: Decom) => {
+    try { await api(`/applications/${r.id}/reinstate`, "POST"); setErr(""); load(); } catch (x) { setErr((x as Error).message); }
+  };
+  return (
+    <>
+      <h2>Decommissioned applications</h2>
+      <p className="muted small">Hidden from every list and view; nothing is deleted. Reinstate brings one back exactly as it was. Deleting for good will be here too, once evidence retention is decided.</p>
+      {err && <p className="error">{err}</p>}
+      {rows && rows.length === 0 && <p className="muted">No application has been decommissioned.</p>}
+      {rows && rows.length > 0 && (
+        <table>
+          <thead><tr><th>Product</th><th>Application</th><th>Decommissioned</th><th>By</th><th>Why</th><th>Findings kept</th><th></th></tr></thead>
+          <tbody>
+            {rows.map((r) => (
+              <tr key={r.id}>
+                <td>{r.product}</td><td>{r.name}</td><td>{new Date(r.decommissioned_at).toLocaleString()}</td><td>{r.decommissioned_by}</td><td>{r.reason}</td>
+                <td>{r.findings} ({r.open_findings} were open)</td>
+                <td><button onClick={() => reinstate(r)}>Reinstate</button></td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
     </>
   );
 }

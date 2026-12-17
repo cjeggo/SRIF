@@ -169,7 +169,7 @@ def _find(db: Session, offset: int = 0, limit: int = 2000, hide_duplicates: bool
           source: str = "", severity: str = "", state: str = "", kev: bool = False, q: str = "", repositories: str = "", risk_state: str = "", due: str = "", tested: str = "") -> tuple[int, list[dict]]:
     """(total matching, the rows from offset). Filtering and ordering use only the light columns over every match; the heavy work (clocks, JSON) is done for the page alone,
     except when filtering by deadline, which needs the clock of every match."""
-    st = db.query(Finding, Application.name).join(Application)
+    st = db.query(Finding, Application.name).join(Application).filter(Application.status == "active")
     if not due:
         st = st.options(*LIGHT)
     if application_id:
@@ -279,7 +279,7 @@ FRESH = {"gitlab.sync": "inventory_sync", "findings.import_gitlab": "gitlab_impo
 @router.get("/findings/freshness")
 def findings_freshness(application_id: int | None = None, product: str = "", db: Session = Depends(get_db), _: User = Depends(current_user)):
     """When each application in the selection last had its GitLab inventory synced, its GitLab findings imported and its findings refreshed (from the audit log). None = never."""
-    q = db.query(Application)
+    q = db.query(Application).filter(Application.status == "active")
     if application_id:
         q = q.filter(Application.id == application_id)
     if product:
@@ -458,6 +458,8 @@ def refresh_findings(app_id: int, db: Session = Depends(get_db), user: User = De
     app = db.get(Application, app_id)
     if not app:
         raise HTTPException(404)
+    if app.status != "active":
+        raise HTTPException(409, "this application is decommissioned")
     try:
         summary = fnd.refresh(db, app)
     except Exception as e:
@@ -474,6 +476,8 @@ def import_gitlab_findings(app_id: int, db: Session = Depends(get_db), user: Use
     app = db.get(Application, app_id)
     if not app:
         raise HTTPException(404)
+    if app.status != "active":
+        raise HTTPException(409, "this application is decommissioned")
     if not app.repositories:
         raise HTTPException(422, "application has no GitLab paths configured")
     try:
@@ -575,7 +579,7 @@ class RiskIn(BaseModel):
 
 @router.get("/risks")
 def list_risks(application_id: int | None = None, db: Session = Depends(get_db), _: User = Depends(current_user)):
-    st = db.query(Risk, Application.name, Application.product).join(Application)
+    st = db.query(Risk, Application.name, Application.product).join(Application).filter(Application.status == "active")
     if application_id:
         st = st.filter(Risk.application_id == application_id)
     order = {"Critical": 0, "High": 1, "Medium": 2, "Low": 3, "Informational": 4}

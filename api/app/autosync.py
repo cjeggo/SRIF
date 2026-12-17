@@ -98,7 +98,7 @@ def tick():
         return
     start, window = int(float(config.get("sync.start_hour_utc"))), timedelta(hours=float(config.get("sync.window_hours")))
     with SessionLocal() as db:
-        ids = [a.id for a in db.query(Application).filter(Application.repositories.any())]
+        ids = [a.id for a in db.query(Application).filter(Application.repositories.any(), Application.status == "active")]
         ok, bad = _last(db, "sync.auto"), _last(db, "sync.auto_failed")
         last_any = max([*ok.values(), *bad.values()], default=None)
         i = pick(ids, ok, bad, last_any, now(), start, window)
