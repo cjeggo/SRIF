@@ -5,7 +5,7 @@ export const verdictPill = (r: Rung) => r.verdict === "confirmed" ? "lvl-Critica
 export const measureWords = (r: Rung) => r.rung === 1 ? `confidence ${r.confidence}` : `evidence ${r.strength}`;
 export const verdictWords = (r: Rung) => ({ confirmed: "exploit path found", possible: "possible attack path", not_confirmed: "no attack path found", unable: "could not conclude" }[r.verdict]);
 
-const TITLES: Record<number, string> = { 1: "SAST result: the source as it is now", 2: "Sandbox: an earlier run attacked a disposable build", 3: "External DAST: a pentest of the deployed system" };
+const TITLES: Record<number, string> = { 1: "SAST result: the source as it is now", 2: "Sandbox: Sandbox DAST attacked a disposable build of the application", 3: "External DAST: a pentest of the deployed system" };
 
 /** The evidence ladder of one finding: what each rung has said, the verdict with the most evidence as the headline, and what to try next. */
 export default function Ladder({ ladder, claimedBy }: { ladder: { rungs: Rung[]; headline: Rung | null; sufficient: boolean; next: number }; claimedBy: string }) {
@@ -16,13 +16,13 @@ export default function Ladder({ ladder, claimedBy }: { ladder: { rungs: Rung[];
       <h4>Evidence ladder</h4>
       <table className="kv"><tbody>
         <tr><td>Claimed</td><td className="small">reported by {claimedBy}</td></tr>
-        {[1, 2, 3].filter((n) => n !== 2 || by[2]).map((n) => {  // the sandbox rung is parked: shown only where an earlier run produced it
+        {[1, 2, 3].map((n) => {
           const r = by[n];
           return (
             <tr key={n}>
               <td>{TITLES[n].split(":")[0]}</td>
               <td className="small">{r ? <><span className={`pill ${verdictPill(r)}`}>{verdictWords(r)}</span> {measureWords(r)}{r.run ? <span className="muted"> · run #{r.run}</span> : null}{r.standins ? <span className="muted"> · {r.standins} stand-in{r.standins > 1 ? "s" : ""}</span> : null}</>
-                : <span className="muted">{n === 3 ? "not available yet (External DAST)" : "not run yet: press Run Targeted Intelligent SAST below"}</span>}
+                : <span className="muted">{n === 3 ? "not available yet (External DAST)" : n === 2 ? "not run yet: Testing > Sandbox DAST tries this finding along with everything else" : "not run yet: press Run Targeted Intelligent SAST below"}</span>}
                 <br /><span className="muted">{TITLES[n].split(": ")[1]}</span></td>
             </tr>
           );

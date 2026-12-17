@@ -169,3 +169,37 @@ def test_sandbox_issue_keeps_the_whole_strix_report_and_a_rerun_refreshes_the_fi
         it["severity_label"], it["detail"] = "CRITICAL", {**d, "impact": "Everything."}
         ps.store_sandbox(db, asm, "p", [it], svc)
         assert db.query(Finding).count() == 1 and db.query(Finding).one().severity_label == "CRITICAL" and db.query(Finding).one().detail["impact"] == "Everything."
+
+
+def test_sandbox_claims_become_rung_2_and_proof_issues_are_not_new_findings(monkeypatch):
+    """A sandbox run tries existing findings: the verdict lands on the finding as rung 2 (a positive with proof is strong; a negative in a build with stand-ins stays weak),
+    and the issue that proved a claim is not also reported as a new issue."""
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from app import pentest_store as ps
+    from app.db import Base
+    from app.models import Application, Assessment, Finding
+    from app.routes_risk import _test_summary
+    eng = create_engine("sqlite://")
+    Base.metadata.create_all(eng)
+    with sessionmaker(eng)() as db:
+        ap = Application(name="A", product="p")
+        db.add(ap)
+        db.flush()
+        for i in (1, 2):
+            db.add(Finding(id=i, application_id=ap.id, source="semgrep", kind="code", source_id=f"R{i}", ecosystem="code", component="c", version="", repository="r", title=f"t{i}"))
+        asm = Assessment(target="r", profile="quick", kind="sandbox-dast", product="p", application_id=ap.id, config={"standins": [{"a": 1}]})
+        db.add(asm)
+        db.flush()
+        claims = [{"n": 1, "finding_id": 1, "title": "t1", "component": "c", "location": "", "ref": "R1"}, {"n": 2, "finding_id": 2, "title": "t2", "component": "c", "location": "", "ref": "R2"}]
+        items = [{"title": "Reflected XSS", "detail": {"endpoint": "/s", "proof_of_concept": "script came back unescaped in the response body"}}, {"title": "Other", "detail": {"endpoint": "/o"}}]
+        said = {1: {"state": "exploited", "said": "x"}, 2: {"state": "attempted", "said": "sent 40 payloads to /x and every one was rejected with a 400"}}
+        rec = {"claims": [{"n": 1, "verdict": "found", "item": 0, "confidence": "high", "quote": "script came back unescaped"}, {"n": 2, "verdict": "not_found", "item": None, "confidence": "high", "quote": ""}], "items": []}
+        monkeypatch.setattr(ps, "rerate", lambda db, ids: None)
+        c, rest = ps.store_sandbox_claims(db, asm, claims, said, items, rec, "m")
+        assert c["found"] == 1 and c["not_found"] == 1 and [i["title"] for i in rest] == ["Other"]  # the proof of claim 1 is not a new issue
+        runs = _test_summary(db)
+        assert runs[1]["runs"][0]["kind"] == "sandbox-dast" and runs[2]["runs"][0]["standins"] == 1
+        l1, l2 = build("semgrep", runs[1]["runs"]), build("semgrep", runs[2]["runs"])
+        assert l1["headline"]["rung"] == 2 and l1["headline"]["strength"] == "strong" and risk_state(l1["headline"]) == "exploitable"
+        assert l2["headline"]["rung"] == 2 and l2["headline"]["strength"] == "weak" and risk_state(l2["headline"]) is None  # a negative against a stand-in build never calls a finding safe

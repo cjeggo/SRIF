@@ -954,7 +954,19 @@ def strix_app(db, a: Assessment, entry, ex: compute.Executor, env_id: str, p: di
             raise Stop("Nothing in this application listens on a port (it is a batch job or worker), so there is nothing for Strix to attack over the network.", "requires_intervention")
         standins = a.config.get("standins") or []
         acc_text, held = identities.HELD.pop(a.id, ("", []))
-        brief = exploit.app_brief(db.get(Application, a.application_id).name, targets, scope.standins_text(standins), acc_text)
+        own = db.get(Application, a.application_id)
+        ids = [i for (i,) in db.query(Application.id).filter_by(product=own.product)] if own and own.product else [a.application_id]
+        services = {"app": {"repository": a.target, "application_id": a.application_id}}
+        for sb in p.get("siblings", []):
+            services[sb["name"]] = {"repository": sb["repository"], "application_id": pentest_store.app_for_repo(db, sb["repository"], ids)}
+        claims = []
+        if a.kind == "sandbox-dast":  # rung 2 of the evidence ladder: the open findings of the applications built here are tried too, and only what the run says it tried can become evidence
+            fs = [dict(id=f.id, kind=f.kind, title=f.title, component=f.component, location=f.location, source_id=f.source_id, cvss_score=f.cvss_score, kev=f.kev)
+                  for f in db.query(Finding).filter(Finding.application_id.in_(sorted({v["application_id"] for v in services.values() if v["application_id"]}) or [0]), Finding.state == "open")]
+            claims = extdast.pick_claims(fs)
+            a.config = {**a.config, "claims": claims}
+            db.commit()
+        brief = exploit.app_brief(db.get(Application, a.application_id).name, targets, scope.standins_text(standins), acc_text) + (("\n" + extdast.claims_text(claims)) if claims else "")
         keep(db, a, "exploit/brief.txt", identities.mask(brief, held))
         log(db, a, f"Black-box brief written from the sandbox layout (no model call, no source). Targets: {', '.join(u for _, u, _ in targets)}.")
         stage(db, a, "assessing")
@@ -988,15 +1000,25 @@ def strix_app(db, a: Assessment, entry, ex: compute.Executor, env_id: str, p: di
         items = exploit.app_items(rep.get("files") or {})
         if a.kind == "sandbox-dast":  # product-level issues of this run, linked by code to the application that owns the attacked service (Decision 41 rules), promoted to Findings
             keep(db, a, "exploit/reported-issues.json", json.dumps([{"title": i["title"], "severity": i.get("severity_label"), "location": i["location"]} for i in items], indent=1))
-            own = db.get(Application, a.application_id)
-            ids = [i for (i,) in db.query(Application.id).filter_by(product=own.product)] if own and own.product else [a.application_id]
-            services = {"app": {"repository": a.target, "application_id": a.application_id}}
-            for sb in p.get("siblings", []):
-                services[sb["name"]] = {"repository": sb["repository"], "application_id": pentest_store.app_for_repo(db, sb["repository"], ids)}
-            sr = pentest_store.store_sandbox(db, a, own.product if own and own.product else a.target, items, services)
+            said, cc, tried = extdast.parse_claim_lines(list((rep.get("files") or {}).values()) + [json.dumps(rep["report"] or {})]), "", items
+            rentry = gateway.entry_for(db, "srif_standard", "findings")
+            if claims and rentry:
+                stage(db, a, "reconciling")
+                rec_raw = gateway.complete(db, rentry, extdast.RECONCILE_SYSTEM, extdast.reconcile_user(own.product if own else "", claims, said, items, []), "sandbox_reconcile", a.id, 6000)
+                keep(db, a, "exploit/reconcile-raw.txt", rec_raw.get("text") or f"(no text; outcome {rec_raw['outcome']})")
+                rec = extdast.parse_reconcile(rec_raw["text"]) if rec_raw["outcome"] == "ok" else None
+                if rec is None:
+                    cc = f"; the reconcile step ({rentry.name}) gave no usable answer, so no existing finding was updated"
+                else:
+                    n, tried = pentest_store.store_sandbox_claims(db, a, claims, said, items, rec, rentry.name)
+                    cc = f"; of {len(claims)} existing finding(s) tried: {n['found']} exploited, {n['possible']} possible, {n['not_found']} attempted and not exploited, {n['not_tested']} not tested"
+            elif claims:
+                cc = "; no model is set for 'SRIF build plans', so the existing findings tried were not updated"
+            a.config = {**a.config, "said": {str(k): v for k, v in said.items()}}
+            sr = pentest_store.store_sandbox(db, a, own.product if own and own.product else a.target, tried, services)
             r = {"total": sr["total"], "created": sr["new"], "updated": sr["total"] - sr["new"], "no_longer_detected": 0}
             db.refresh(a)
-            a.summary = (f"{sr['total']} found by Strix in the sandbox ({sr['linked']} linked to applications, {sr['total'] - sr['linked']} left for a person to link)" if sr["total"] else "nothing reported by Strix against the sandbox")
+            a.summary = (f"{sr['total']} found by Strix in the sandbox ({sr['linked']} linked to applications, {sr['total'] - sr['linked']} left for a person to link)" if sr["total"] else "nothing new reported by Strix against the sandbox") + cc
         else:
             r = scans.ingest(db, a.application_id, scans.KINDS["app-test"]["source"], a.target, sha, items)
             db.refresh(a)
