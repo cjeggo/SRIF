@@ -33,7 +33,7 @@ def classify(a: Assessment) -> tuple[str, str]:
         return "buildable", "built and started; its checks passed"
     log = a.log or ""
     why = next((ln.split("Why:", 1)[1].strip() for ln in log.splitlines() if "Why:" in ln), "")[:300]
-    if evidence.capacity_problem(log, []):
+    if evidence.capacity_problem(log, [why]):  # the planner call itself refused (credits, quota, rate limit) is also the provider, not the application
         return "", "the model provider refused or limited the run"
     if a.cancel_requested or a.status == "cancelled":
         return "", "cancelled"
@@ -70,6 +70,8 @@ def finish(db):
         if a and a.status in ACTIVE:
             continue
         app.build_state, app.build_note = classify(a) if a else ("", "the run is gone")
+        if not app.build_state and "model provider" in app.build_note:
+            evidence.pause(db)  # the same back-off as automatic evidence: no new cycle (or automatic run) until it ends
         app.build_checked_at = now()
 
 

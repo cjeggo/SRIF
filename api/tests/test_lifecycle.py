@@ -58,6 +58,8 @@ def test_build_cycle_outcome_is_read_from_what_the_run_did(db):
     assert onboard.probes_ok(ok404) and not onboard.probes_ok(ok404.replace("-> 404", "-> 0")) and not onboard.probes_ok(ok404.replace("-> 404", "-> 503"))
     run3.log = ok404
     assert onboard.classify(run3)[0] == "buildable"  # the server answered; only the guessed path is missing
+    run4 = Assessment(application_id=a.id, target="g/mp", environment="repository", profile="s", kind="sandbox-dast", status="requires_intervention", log='Stage: building\nWhy: The model could not prepare a plan: GLM: {"error":{"message":"This request would exceed your available credits","code":402}}')
+    assert onboard.classify(run4)[0] == ""  # a provider limit is not a failed build
     assert onboard.classify(run2) == ("failed", "no Dockerfile")
     run2.status, run2.log = "completed", "Sandbox checks: 2 of 2 probes passed."
     assert onboard.classify(run2)[0] == "buildable"
