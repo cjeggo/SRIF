@@ -14,6 +14,18 @@ ATTEMPTS = 10
 ACTIVE = ("queued", "running")
 
 
+def credential_walls(text: str) -> set[str]:
+    """The registries that answered 401 Unauthorised in a failed build step: it exists and wants a login SRIF does not hold (a 404 would mean it is not there). Keyed by host and
+    the start of the path, so the same registry is the same key on every attempt."""
+    out = set()
+    for i, ln in enumerate(lines := text.splitlines()):
+        if re.search(r"(?<!\d)401(?!\d)", ln) and re.search(r"(?i)status code|unauthori[sz]ed|E401|\b401\b.*(?:http|registry)|(?:http|registry).*\b401\b", ln):
+            m = re.search(r"https?://([^\s/'\"]+)((?:/[^\s/'\"?]+){0,4})", ln) or (re.search(r"https?://([^\s/'\"]+)((?:/[^\s/'\"?]+){0,4})", lines[i - 1]) if i else None)
+            if m:
+                out.add(m.group(1) + re.sub(r"/(?:packages|-|v2|virtual_registries).*$", "", m.group(2)) if "/packages/" not in m.group(2) else m.group(1) + m.group(2).split("/packages")[0])
+    return out
+
+
 def probes_ok(log: str) -> bool:
     """Did the sandbox checks pass? A check that got an HTTP 4xx answer counts: the application is up and answering, only the path the model guessed (a home page) is not there (HostedPage, runs 144 and 146).
     No checks recorded, a check that got no answer (status 0 or 5xx) and a failed process check do not count."""

@@ -119,3 +119,11 @@ def test_false_positive_on_a_finding_carries_to_its_sandbox_issue_and_back(db):
     assert p.state == "false_positive" and p.severity_label == "" and p.cvss_score is None and p.detail["false_positive"]["by"] == "sam"
     pentest_store.fp_clear(db, p, "sam")  # cleared from the tab: the finding follows
     assert f.state == "open" and f.severity_label == "Critical" and p.state == "open" and p.cvss_score == 9.8
+
+
+def test_credential_walls_names_the_registry_that_said_401():
+    from app import onboard
+    gradle = "Could not GET 'https://gitlab.com/api/v4/projects/77117738/packages/maven/io/aviso/common-build-1.0.3.pom'. Received status code 401 from server: Unauthorized"
+    assert onboard.credential_walls(gradle) == {"gitlab.com/api/v4/projects/77117738"}
+    assert onboard.credential_walls("Could not GET 'https://repo.example.com/x/y.pom'. Received status code 404") == set()
+    assert onboard.credential_walls("exit 1 after 4010 ms") == set()

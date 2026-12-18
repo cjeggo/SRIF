@@ -1023,6 +1023,7 @@ def run_dynamic(db, a: Assessment):
                     raise StrixStop(f"The executor refused or lost the Strix run: {e}", "failed")
             carry["hook"] = hook
         used = 1
+        prev_walls: set[str] = set()
         try:
             for n in range(1, attempts + 1):
                 used = n
@@ -1038,6 +1039,11 @@ def run_dynamic(db, a: Assessment):
                         if not entry and retryable(s):
                             log(db, a, f"The plan was not revised. {why_plan}")
                         raise
+                    walls = onboard.credential_walls(str(s) + "\n" + carry["logs"])
+                    if walls & prev_walls:  # the same registry said 401 two attempts running: the planner cannot fix a missing login, a person must add it
+                        raise Stop("Needs a credential: " + ", ".join(sorted(walls & prev_walls)) + " answered 401 Unauthorised twice running, so the registry is there but SRIF holds no login that it accepts. "
+                                   "Add a registry connection for it in Admin > Registries (a deploy token with the read_package_registry scope), then continue the build.", "requires_intervention")
+                    prev_walls = walls
                     log(db, a, f"Attempt {n} failed. Asking {entry.name} to revise the plan (attempt {n + 1} of {attempts}).")
                     p = revise(db, a, entry, src, p, str(s), carry["logs"], n + 1, analysis, siblings, sibling_ctx=sib_ctx)
         finally:  # every way out of the attempts: the sandbox they shared is destroyed (or held)
