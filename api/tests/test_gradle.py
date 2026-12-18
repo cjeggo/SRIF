@@ -111,3 +111,8 @@ def test_public_libraries_through_the_gitlab_maven_proxy():
 if __name__ == "__main__":
     test_comment_naming_gradle_is_not_a_gradle_build(); test_generated_for_spring_boot_gradle_project(); test_multi_project_is_left_alone()
     test_inject_into_gradle_stages_only(); test_properties(); test_credentials_stay_out_of_the_running_image(); test_credential_choice_and_image_login(); test_dependency_proxy_routing(); test_public_libraries_through_the_gitlab_maven_proxy(); print("ok")
+
+
+def test_init_gives_project_declared_gitlab_repo_its_own_token():
+    init = gradle_init("https://gitlab.com/api/v4/virtual_registries/packages/maven/1/", "m", [("https://gitlab.com/api/v4/projects/77117738/packages/maven/", "own")])
+    assert "['https://gitlab.com/api/v4/projects/77117738/packages/maven/', 'own']" in init and "own[1]" in init
