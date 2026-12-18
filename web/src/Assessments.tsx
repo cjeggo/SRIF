@@ -86,7 +86,7 @@ export default function Assessments({ me, fixedKind }: { me: Me; fixedKind: stri
         <tbody>
           {rows.slice(pg * PAGE_SIZE, (pg + 1) * PAGE_SIZE).map((a) => (
             <tr key={a.id} className="click" onClick={() => api<Assessment>(`/assessments/${a.id}`).then(setOpen)}>
-              <td>{a.id}</td>
+              <td title={`run id ${a.id}`}>{a.n ?? a.id}</td>
               <td><b>{a.application}</b><br /><span className="muted small">{a.environment}: {a.target}</span></td>
               
               <td><span className={`pill st-${a.status}`}>{a.status.replace("_", " ")}{a.cancel_requested && a.status === "running" ? " (cancelling)" : ""}</span>{a.status === "running" && a.stage && <><br /><span className="muted small">{a.stage.replace("_", " ")}</span></>}{a.runner === "stub" && <span className="pill stale"> stub</span>}</td>
@@ -101,7 +101,7 @@ export default function Assessments({ me, fixedKind }: { me: Me; fixedKind: stri
       {rows.length === 0 && <p className="muted">None yet.</p>}
       {open && (
         <div className="card">
-          <div className="row"><h3>Scan #{open.id}</h3><button onClick={() => setOpen(null)}>Close</button></div>
+          <div className="row"><h3>Scan #{open.n ?? open.id} <span className="muted small">run id {open.id}</span></h3><button onClick={() => setOpen(null)}>Close</button></div>
           {open.cost && <p className="small">Cost <b>{money(open.cost.total)}</b> <span className="muted">(scan {money(open.cost.scan)}, SRIF's own model calls {money(open.cost.srif)})</span></p>}
           {open.justification && <p className="small">Justification: {open.justification}</p>}
           {open.kind === "code-review" && <p className="small muted">{open.finding ?? ""} Source only: the application was never built or run. The finding card shows the conclusion; the brief, log and evidence stay here.</p>}
