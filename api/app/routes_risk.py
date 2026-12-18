@@ -360,9 +360,7 @@ def mark_false_positive(finding_id: int, b: FpIn, db: Session = Depends(get_db),
         raise HTTPException(409, "Already marked as a false positive")
     if not b.reason.strip():
         raise HTTPException(422, "A reason is required")
-    f.detail = {**(f.detail or {}), "false_positive": {"by": user.username, "at": now().isoformat(), "reason": b.reason.strip()[:300], "was_state": f.state,
-                                                      "was_severity": f.severity_label, "was_cvss": f.cvss_score}}
-    f.state, f.severity_label, f.cvss_score = "false_positive", "", None
+    pentest_store.fp_mark(db, f, user.username, b.reason.strip()[:300])
     audit(db, user, "finding.false_positive", f"finding:{f.id}", {"reason": b.reason.strip()[:300]})
     db.commit()
     pentest_store.rerate(db, [f.id])
@@ -376,8 +374,7 @@ def clear_false_positive(finding_id: int, db: Session = Depends(get_db), user: U
     fp = (f.detail or {}).get("false_positive") if f else None
     if not f or f.state != "false_positive" or not fp:
         raise HTTPException(404, "This finding is not marked as a false positive")
-    f.state, f.severity_label, f.cvss_score = fp.get("was_state") or "open", fp.get("was_severity") or "", fp.get("was_cvss")
-    f.detail = {**f.detail, "false_positive": None, "false_positive_cleared": {"by": user.username, "at": now().isoformat(), "was": fp}}
+    pentest_store.fp_clear(db, f, user.username)
     audit(db, user, "finding.false_positive_cleared", f"finding:{f.id}", {})
     db.commit()
     pentest_store.rerate(db, [f.id])

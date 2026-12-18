@@ -101,3 +101,21 @@ def test_false_positive_is_marked_unrated_sorts_last_and_a_scan_never_reopens_it
     assert f.state == "false_positive" and f.severity_label == ""
     routes_risk.clear_false_positive(f.id, db, SimpleNamespace(username="sam"))
     assert f.state == "open" and f.severity_label == "High"
+
+
+def test_false_positive_on_a_finding_carries_to_its_sandbox_issue_and_back(db):
+    from app import pentest_store
+    from app.models import ProductFinding
+    a = Application(name="Y", product="y")
+    db.add(a)
+    db.flush()
+    f = Finding(application_id=a.id, source="strix-app", kind="exploit", source_id="SBDAST-1", ecosystem="exploit", component="/t", version="", repository="g/r", title="t", severity_label="Critical")
+    db.add(f)
+    db.flush()
+    p = ProductFinding(product="y", source_id="SBDAST-1", title="t", severity_label="Critical", cvss_score=9.8, finding_id=f.id, origin="sandbox-dast")
+    db.add(p)
+    db.flush()
+    pentest_store.fp_mark(db, f, "sam", "sandbox scaffolding")
+    assert p.state == "false_positive" and p.severity_label == "" and p.cvss_score is None and p.detail["false_positive"]["by"] == "sam"
+    pentest_store.fp_clear(db, p, "sam")  # cleared from the tab: the finding follows
+    assert f.state == "open" and f.severity_label == "Critical" and p.state == "open" and p.cvss_score == 9.8

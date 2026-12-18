@@ -11,7 +11,7 @@ from pydantic import BaseModel
 from sqlalchemy import func, or_, select, text
 from sqlalchemy.orm import Session
 
-from . import config, jira, scans
+from . import config, jira, pentest_store, scans
 from .auth import ACCEPTERS, SECURITY, WRITERS, audit, current_user, require
 from .db import get_db
 from .models import Application, Assessment, AssessmentFinding, Decision, ProductFinding, EvidenceArtifact, Finding, ModelCall, Observation, Remediation, Risk, RiskFinding, User, Verification, now
@@ -391,7 +391,7 @@ def launch_pentest(b: PentestIn, db: Session = Depends(get_db), user: User = Dep
 def pf_out(p: ProductFinding, apps: dict) -> dict:
     return {"id": p.id, "product": p.product, "title": p.title, "endpoint": p.endpoint, "severity": p.severity_label, "state": p.state, "assessment_id": p.assessment_id,
             "first_seen": p.first_seen, "last_seen": p.last_seen, "application_id": p.application_id, "application": apps.get(p.application_id, ""), "finding_id": p.finding_id,
-            "linked_by": p.linked_by, "link_reason": p.link_reason, "detail": p.detail, "origin": p.origin, "cvss": p.cvss_score}
+            "linked_by": p.linked_by, "link_reason": p.link_reason, "detail": p.detail, "false_positive": (p.detail or {}).get("false_positive"), "origin": p.origin, "cvss": p.cvss_score}
 
 
 @router.get("/product-findings")
@@ -410,6 +410,39 @@ def product_findings(product: str = "", assessment_id: int = 0, origin: str = ""
 
 class LinkIn(BaseModel):
     application_id: int
+
+
+class FpIn(BaseModel):
+    reason: str
+
+
+@router.post("/product-findings/{pf_id}/false-positive")
+def pf_false_positive(pf_id: int, b: FpIn, db: Session = Depends(get_db), user: User = Depends(require(*SECURITY))):
+    """The same judgement as on a finding, made from the test tab; the finding it is linked to follows."""
+    p = db.get(ProductFinding, pf_id)
+    if not p or p.state == "false_positive":
+        raise HTTPException(404, "Issue not found, or already a false positive")
+    if not b.reason.strip():
+        raise HTTPException(422, "A reason is required")
+    pentest_store.fp_mark(db, p, user.username, b.reason.strip()[:300])
+    audit(db, user, "product_finding.false_positive", f"product_finding:{p.id}", {"reason": b.reason.strip()[:300]})
+    db.commit()
+    if p.finding_id:
+        pentest_store.rerate(db, [p.finding_id])
+    return {"ok": True}
+
+
+@router.delete("/product-findings/{pf_id}/false-positive")
+def pf_clear_false_positive(pf_id: int, db: Session = Depends(get_db), user: User = Depends(require(*SECURITY))):
+    p = db.get(ProductFinding, pf_id)
+    if not p or p.state != "false_positive":
+        raise HTTPException(404, "This issue is not marked as a false positive")
+    pentest_store.fp_clear(db, p, user.username)
+    audit(db, user, "product_finding.false_positive_cleared", f"product_finding:{p.id}", {})
+    db.commit()
+    if p.finding_id:
+        pentest_store.rerate(db, [p.finding_id])
+    return {"ok": True}
 
 
 @router.post("/product-findings/{pf_id}/link")

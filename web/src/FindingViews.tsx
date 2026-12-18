@@ -58,7 +58,7 @@ export function Remediation() {
   );
 }
 
-type ProductFinding = { id: number; product: string; title: string; endpoint: string; severity: string; state: string; application_id: number | null; application: string; linked_by: string; link_reason: string; assessment_id: number | null; origin: string; cvss: number | null; finding_id: number | null; first_seen: string; detail?: StrixBits & { description?: string; fix?: string; cwe?: string[]; confidence?: string } };
+type ProductFinding = { id: number; product: string; title: string; endpoint: string; severity: string; state: string; false_positive?: { by: string; at: string; reason: string } | null; application_id: number | null; application: string; linked_by: string; link_reason: string; assessment_id: number | null; origin: string; cvss: number | null; finding_id: number | null; first_seen: string; detail?: StrixBits & { description?: string; fix?: string; cwe?: string[]; confidence?: string } };
 
 const SEVPILL: Record<string, string> = { critical: "lvl-Critical", high: "lvl-High", medium: "lvl-Medium", low: "lvl-Low" };
 const SevPill = ({ s, cvss }: { s?: string; cvss?: number | null }) => s ? <span className={`pill ${SEVPILL[s.toLowerCase()] ?? "lvl-Informational"}`} title={cvss ? `CVSS ${cvss}` : "Severity reported by Strix"}>{s.charAt(0).toUpperCase() + s.slice(1).toLowerCase()}</span> : <>-</>;
@@ -93,7 +93,7 @@ export function ProductFindings({ apps, me, assessmentId, origin }: { apps: Appl
   const act = async (url: string, body?: object) => { setErr(""); try { await api(url, "POST", body); load(); } catch (x) { setErr((x as Error).message); } };
   const unlinked = rows.filter((r) => !r.application_id && r.state === "open").length;
   const RANK: Record<string, number> = { critical: 0, high: 1, medium: 2, low: 3 };
-  const sorted = [...rows].sort((a, b) => (RANK[a.severity.toLowerCase()] ?? 4) - (RANK[b.severity.toLowerCase()] ?? 4) || (b.cvss ?? 0) - (a.cvss ?? 0) || b.id - a.id);  // worst first, then the higher score, then newest
+  const sorted = [...rows].sort((a, b) => Number(a.state === "false_positive") - Number(b.state === "false_positive") || (RANK[a.severity.toLowerCase()] ?? 4) - (RANK[b.severity.toLowerCase()] ?? 4) || (b.cvss ?? 0) - (a.cvss ?? 0) || b.id - a.id);  // worst first, then the higher score, then newest
   const sandbox = origin === "sandbox-dast" || !!assessmentId;
   return (
     <div className="card">
@@ -102,7 +102,7 @@ export function ProductFindings({ apps, me, assessmentId, origin }: { apps: Appl
       {err && <p className="error">{err}</p>}
       <table><thead><tr><th>Issue</th><th>Severity</th><th>Application</th><th>First seen</th></tr></thead><tbody>
         {sorted.flatMap((r) => [
-          <tr key={r.id} className="click" onClick={() => setOpen(open === r.id ? null : r.id)}><td>{r.title}{r.detail?.standin && <> <span className="pill stale" title={`The attacked service (${r.detail.service}) is a supporting service started from the team's local setup, not the application's own code. It may not match the real system: check before treating it as a defect of an application.`}>stand-in service</span></>}<br /><span className="muted small brk">{r.product}: {r.detail?.target ?? ""} {r.endpoint}</span></td><td className="nw"><SevPill s={r.severity} cvss={r.cvss} /></td>
+          <tr key={r.id} className={`click ${r.state === "false_positive" ? "dim fp" : ""}`} onClick={() => setOpen(open === r.id ? null : r.id)}><td>{r.title}{r.detail?.standin && <> <span className="pill stale" title={`The attacked service (${r.detail.service}) is a supporting service started from the team's local setup, not the application's own code. It may not match the real system: check before treating it as a defect of an application.`}>stand-in service</span></>}<br /><span className="muted small brk">{r.product}: {r.detail?.target ?? ""} {r.endpoint}</span></td><td className="nw"><SevPill s={r.severity} cvss={r.cvss} /></td>
             <td onClick={(e) => e.stopPropagation()}>{me.can_cve ? (
               <>
                 <select value={r.application_id ?? ""} onChange={(e) => e.target.value ? act(`/product-findings/${r.id}/link`, { application_id: Number(e.target.value) }) : act(`/product-findings/${r.id}/unlink`)}>
@@ -112,6 +112,10 @@ export function ProductFindings({ apps, me, assessmentId, origin }: { apps: Appl
               </>) : (r.application || "Not linked")}</td>
             <td className="small">{new Date(r.first_seen).toLocaleDateString()}</td></tr>,
           open === r.id && <tr key={`${r.id}d`}><td colSpan={4}><StrixDetail d={r.detail ?? {}} cvss={r.cvss} severity={r.severity} />
+            {r.state === "false_positive" && r.false_positive && <p className="small">False positive: marked by {r.false_positive.by} on {new Date(r.false_positive.at).toLocaleString()}. "{r.false_positive.reason}"</p>}
+            {me.can_cve && (r.state === "false_positive"
+              ? <button onClick={() => { setErr(""); api(`/product-findings/${r.id}/false-positive`, "DELETE").then(load).catch((x) => setErr((x as Error).message)); }}>Not a false positive</button>
+              : <button onClick={() => { const reason = window.prompt("Why is this a false positive? (kept with your name and the time)"); if (reason?.trim()) act(`/product-findings/${r.id}/false-positive`, { reason }); }}>Mark false positive</button>)}
             {r.finding_id && <p className="small muted">This is also a finding of {r.application}; open it from the Findings list (filter Evidence: Sandbox DAST).</p>}</td></tr>,
         ])}
       </tbody></table>
