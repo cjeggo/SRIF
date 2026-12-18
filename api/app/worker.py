@@ -1117,8 +1117,8 @@ def strix_app(db, a: Assessment, entry, ex: compute.Executor, env_id: str, p: di
     run_id = ""
     try:
         stage(db, a, "briefing")
-        targets = ([("app", f"http://app:{p['app']['port']}", "the application's main service")] if p["app"].get("http", True) else []) + \
-                  [(sb["name"], f"http://{sb['name']}:{sb['port']}", f"built from {sb['repository']}") for sb in p.get("siblings", []) if sb.get("http", True) and sb.get("port")]
+        targets = ([("app", f"http://app:{p['app']['port']}", "the application's main service")] if p["app"].get("http", True) and p["app"].get("exposed", True) else []) + \
+                  [(sb["name"], f"http://{sb['name']}:{sb['port']}", f"built from {sb['repository']}") for sb in p.get("siblings", []) if sb.get("http", True) and sb.get("port") and sb.get("exposed", True)]
         if not targets:
             raise Stop("Nothing in this application listens on a port (it is a batch job or worker), so there is nothing for Strix to attack over the network.", "requires_intervention")
         standins = a.config.get("standins") or []

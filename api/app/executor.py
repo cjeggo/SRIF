@@ -873,7 +873,8 @@ def step_test(env: Env, t: int):
             env.results.append({"name": tc["name"], "type": "process", "method": "PROCESS", "path": "", "expect_status": None, "status": 0, "passed": ok, "body_excerpt": f"state {state}, exit code {code}"})
             env.say(f"Test '{tc['name']}': application is {state} {'PASS' if ok else 'FAIL'}")
             continue
-        status, body = _probe(env, tc["method"], tc["path"])
+        svc = tc.get("service", "app")
+        status, body = _probe(env, tc["method"], tc["path"], svc, next((x.get("port") for x in env.plan.get("siblings", []) if x["name"] == svc), None))
         ok = status != "000" and (int(status) == tc["expect_status"] if tc["expect_status"] else int(status) < 500)
         if tc.get("body_contains") is not None:
             ok = ok and tc["body_contains"] in body

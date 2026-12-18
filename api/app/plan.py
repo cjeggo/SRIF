@@ -7,7 +7,8 @@ Resource limits and timeouts are policy, set by the executor, and never read fro
 
 Plan shape:
   {"app": {"build": {"dockerfile": "Dockerfile"} | "image": "...", "port": 8080, "env": {...}, "health_path": "/", "depends_on": ["db"],
-           "http": true | false (false for a batch job or worker with no web server: port and health_path are ignored), "stay_seconds": 20},
+           "http": true | false (false for a batch job or worker with no web server: port and health_path are ignored), "stay_seconds": 20,
+           "exposed": true | false (reachable from outside in production; default true. An internal-only service is false: it runs but is not attacked or probed on its own)},
    "services": [{"name": "db", "image": "postgres:16", "env": {...}, "command": ["postgres", "-c", "fsync=off"], "healthcheck": ["pg_isready", "-U", "app"], "depends_on": ["other-service"],
                  "entrypoint": ["/bin/sh", "/init/start.sh"], "user": "root" | "1000" | "app:app",
                  "files": [{"from": "support-repo/init-scripts/postgres", "to": "/docker-entrypoint-initdb.d"}]}],
@@ -140,6 +141,10 @@ def _app_spec(app: dict, names: set, w: str, errs: list, sibling: bool = False, 
     if not isinstance(http, bool):
         errs.append(f"{w}.http must be true or false")
         http = True
+    exposed = app.get("exposed", True)
+    if not isinstance(exposed, bool):
+        errs.append(f"{w}.exposed must be true or false")
+        exposed = True
     stay = app.get("stay_seconds", 20)
     if not isinstance(stay, int) or isinstance(stay, bool) or not 5 <= stay <= 120:
         errs.append(f"{w}.stay_seconds must be a number from 5 to 120")
@@ -157,7 +162,7 @@ def _app_spec(app: dict, names: set, w: str, errs: list, sibling: bool = False, 
     if not isinstance(deps, list) or any(d not in names for d in deps):
         errs.append(f"{w}.depends_on may only name supporting services{' or siblings' if not sibling else ''} in this plan")
         deps = []
-    a.update(port=port, health_path=hp, depends_on=list(deps), env=_env(app.get("env"), f"{w}.env", errs), http=http, stay_seconds=stay)
+    a.update(port=port, health_path=hp, depends_on=list(deps), env=_env(app.get("env"), f"{w}.env", errs), http=http, stay_seconds=stay, exposed=exposed)
     return a
 
 
@@ -215,7 +220,7 @@ def validate(plan, allowed_images=DEFAULT_ALLOWED_IMAGES, repositories=None, par
     sib_names: set = set()
     for i, sb in enumerate(sibs):
         w = f"siblings[{i}]"
-        if not _keys(sb, {"name", "repository", "build", "port", "env", "health_path", "depends_on", "http", "stay_seconds"}, w, errs):
+        if not _keys(sb, {"name", "repository", "build", "port", "env", "health_path", "depends_on", "http", "stay_seconds", "exposed"}, w, errs):
             continue
         n, repo = sb.get("name", ""), sb.get("repository", "")
         if not isinstance(n, str) or not NAME.match(n) or n in RESERVED or n in names or n in sib_names:
@@ -229,7 +234,7 @@ def validate(plan, allowed_images=DEFAULT_ALLOWED_IMAGES, repositories=None, par
         sib_names.add(n)
 
     app = plan.get("app")
-    if _keys(app, {"build", "image", "port", "env", "health_path", "depends_on", "http", "stay_seconds"}, "app", errs):
+    if _keys(app, {"build", "image", "port", "env", "health_path", "depends_on", "http", "stay_seconds", "exposed"}, "app", errs):
         out["app"] = _app_spec(app, names | sib_names, "app", errs)
 
     for key, limit in (("setup", LIMITS["setup"]), ("tests", LIMITS["tests"]), ("unknowns", LIMITS["unknowns"])):
@@ -247,7 +252,7 @@ def validate(plan, allowed_images=DEFAULT_ALLOWED_IMAGES, repositories=None, par
             if _keys(t, {"name", "type"}, w, errs):
                 out["tests"].append({"name": str(t.get("name") or "Process stays running")[:100], "type": "process"})
             continue
-        if _keys(t, {"name", "method", "path", "expect_status", "body_contains"}, w, errs):
+        if _keys(t, {"name", "method", "path", "expect_status", "body_contains", "service"}, w, errs):
             m, p, es = str(t.get("method", "GET")).upper(), t.get("path", ""), t.get("expect_status")
             if m not in METHODS:
                 errs.append(f"{w}.method must be one of {', '.join(sorted(METHODS))}")
@@ -258,7 +263,15 @@ def validate(plan, allowed_images=DEFAULT_ALLOWED_IMAGES, repositories=None, par
             bc = t.get("body_contains")
             if bc is not None and (not isinstance(bc, str) or len(bc) > 200):
                 errs.append(f"{w}.body_contains must be text of at most 200 characters")
-            out["tests"].append({"name": str(t.get("name") or f"{m} {p}")[:100], "method": m, "path": p, "expect_status": es, "body_contains": bc})
+            sv = t.get("service", "app")
+            if sv != "app" and sv not in sib_names:
+                errs.append(f"{w}.service must be app or a sibling of this plan")
+                sv = "app"
+            out["tests"].append({"name": str(t.get("name") or f"{m} {p}")[:100], "method": m, "path": p, "expect_status": es, "body_contains": bc, "service": sv})
+    probed = {t.get("service", "app") for t in out["tests"] if t.get("type") != "process"}
+    for sb in out["siblings"]:  # every exposed HTTP service is an entry point: it must answer, not only the app
+        if sb.get("exposed", True) and sb.get("http", True) and sb.get("port") and sb["name"] not in probed and not partial:
+            out["tests"].append({"name": f"{sb['name']} answers", "method": "GET", "path": sb.get("health_path", "/"), "expect_status": None, "body_contains": None, "service": sb["name"]})
     if out.get("app") and not out["app"].get("http", True) and not out["tests"]:
         out["tests"] = [{"name": "Process stays running", "type": "process"}]
     out["unknowns"] = [str(u)[:300] for u in (plan.get("unknowns") or []) if isinstance(plan.get("unknowns"), list)]

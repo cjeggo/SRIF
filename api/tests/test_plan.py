@@ -351,3 +351,15 @@ def test_setup_is_repeated_when_the_services_container_was_recreated(monkeypatch
     assert len([c for c in calls if "exec" in c]) == n  # same container: not repeated
     x.step_deploy(env, 600)
     assert len([c for c in calls if "exec" in c]) == n + 1  # recreated container: the step runs again
+
+
+def test_exposed_siblings_get_a_probe_and_internal_ones_do_not():
+    from app import plan
+    base = {"app": {"build": {"dockerfile": "Dockerfile"}, "port": 8080}, "services": [], "tests": [{"name": "home", "method": "GET", "path": "/"}],
+            "siblings": [{"name": "api", "repository": "g/api", "build": {"dockerfile": "Dockerfile"}, "port": 8081, "health_path": "/health"},
+                         {"name": "inner", "repository": "g/inner", "build": {"dockerfile": "Dockerfile"}, "port": 8082, "exposed": False}]}
+    out, errs = plan.validate(base)
+    assert not errs, errs
+    probes = {t["service"]: t for t in out["tests"]}
+    assert probes["api"]["path"] == "/health" and "inner" not in probes and probes["app"]["name"] == "home"
+    assert plan.validate({**base, "tests": [{"name": "x", "method": "GET", "path": "/", "service": "ghost"}]})[1]
