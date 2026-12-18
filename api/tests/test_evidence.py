@@ -12,7 +12,7 @@ def run(rung_kind, outcome="likely_exploitable", conf="medium", standins=0):
 def test_escalation_reads_first_builds_only_if_weak_and_only_suggests_external_dast():
     quoted = dict(run("code-review", "confirmed_exploitable", "high"), quoted=True)
     assert ev.next_step("semgrep", [], [], True) == (1, "") and ev.next_step("semgrep", [], [], False) == (1, "")  # always read first, build or no build
-    assert ev.next_step("semgrep", [quoted], [1], True) == (None, ev.CODE_PROVED)  # the code shows it: no build
+    assert ev.next_step("semgrep", [quoted], [1], True) == (None, "strong evidence")  # a quoted path is strong evidence (user, 2026-12-18): no build
     assert ev.next_step("semgrep", [dict(quoted, quoted=False)], [1], True) == (2, "")  # a read opinion without the quoted path is not enough to skip the build
     assert ev.next_step("semgrep", [run("code-review", "not_currently_exploitable")], [1], True) == (2, "")  # a read that found no path is weak: try the sandbox
     assert ev.next_step("semgrep", [], [1], True) == (2, "")  # a read that examined nothing: same

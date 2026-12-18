@@ -21,7 +21,6 @@ SUGGEST = "evidence is still weak after reading and the sandbox: External DAST i
 LOG_MARKS = ("The model provider refused Strix's request", "The model provider rate-limited Strix")  # the wording of exploit.strix_failure
 NOTE = re.compile(r"\b(401|402|403|429)\b|insufficient|payment required|credit|quota|rate.?limit|too many requests|key limit", re.I)  # an error from a model call
 BACKOFF_FIRST_H, BACKOFF_MAX_H = 1, 24
-CODE_PROVED = "confirmed from the code: the exploit path is quoted from the source"
 
 
 def capacity_problem(log: str, notes: list[str]) -> bool:
@@ -58,8 +57,6 @@ def next_step(source: str, runs: list[dict], tried: list[int], has_sandbox: bool
     got, head = {r["rung"] for r in lad["rungs"]}, lad["headline"]
     if head and (head["strength"] == "strong" or lad["sufficient"]):
         return None, "strong evidence"
-    if any(r["kind"] == "code-review" and r["outcome"] == "confirmed_exploitable" and r.get("quoted") for r in runs):
-        return None, CODE_PROVED  # the ladder still calls a read moderate and a read never moves a rating; for deciding whether to build, a quoted path is enough
     if 1 not in got and 1 not in tried:
         return 1, ""
     if 2 not in got and 2 not in tried:

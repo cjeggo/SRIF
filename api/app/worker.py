@@ -441,14 +441,22 @@ def analyse_repo(db, a: Assessment, entry, src: str, siblings: list, starting: d
 
 def revise(db, a: Assessment, entry, src: str, prev: dict | None, failure: str, logs: str, n: int, *args, **kw) -> dict:
     """_revise, but a plan the execution controller refuses goes back to the model with the exact refusals (twice at most) instead of ending the run."""
-    for k in range(3):
+    tries = 3
+    k = 0
+    while True:
         try:
             return _revise(db, a, entry, src, prev, failure, logs, n, *args, **kw)
         except Stop as s:
-            if k == 2 or "refused by the execution controller" not in str(s):
+            if "refused by the execution controller" not in str(s):
                 raise
-            log(db, a, f"The controller refused the plan ({' '.join(str(s).split())[:300]}). Sending the refusals back to the model (try {k + 2} of 3).")
-            failure = (failure + "\n\n" if failure else "") + "Your last plan was REFUSED by the execution controller. Fix exactly these and return the whole plan again:\n" + str(s)
+            if re.search(r"identical to the plan|nothing about", str(s)):
+                tries = 5  # a revision that changed nothing is not a reason to end the run: it is told so more firmly, and given two more asks
+            if k + 1 >= tries:
+                raise
+            log(db, a, f"The controller refused the plan ({' '.join(str(s).split())[:300]}). Sending the refusals back to the model (try {k + 2} of {tries}).")
+            failure = (failure + "\n\n" if failure else "") + "Your last plan was REFUSED by the execution controller. Fix exactly these and return the whole plan again:\n" + str(s) + (
+                "\nYour last two plans did not change what the failure is about. Make ONE concrete change to the service or Dockerfile the diagnosis names (its fix, or the first of next_likely); do not resend the same plan." if tries == 5 else "")
+            k += 1
 
 
 def _revise(db, a: Assessment, entry, src: str, prev: dict | None, failure: str, logs: str, n: int, analysis: dict | None = None, siblings: list | None = None, first: bool = False, sibling_ctx: dict | None = None) -> dict:

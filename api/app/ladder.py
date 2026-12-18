@@ -30,6 +30,8 @@ def strength(rung: int, v: str, confidence: str, standins: int, proof: bool = Fa
         return "strong" if confidence != "low" or proof else "moderate"
     if v in ("confirmed", "possible"):
         return "weak" if confidence == "low" else "moderate"
+    if rung == 1 and proof:  # a read that quotes the code showing the attack path is blocked (a guard, dead code): checked against the source, not an opinion
+        return "moderate" if confidence == "high" else "weak"
     if rung == 3:
         return "strong" if confidence == "high" else "moderate"
     if rung == 2:
@@ -46,14 +48,14 @@ def result(rung: int, run_id: int | None, source: str, outcome: str, confidence:
 
 def risk_state(headline: dict | None) -> str | None:
     """What the risk methodology may use from a finding's headline (design: SRIF - DSARI Results in Findings and Risk, made rung-aware). Deliberately narrow:
-    exploitable = a positive with stored proof or a sandbox/live confirmation (strong); safe = a prevented attack shown in an equivalent build with no stand-ins, or
-    a strong negative from the live rung. A read (rung 1) opinion and a weak negative never move a rating; an unfinished or inconclusive run has no headline."""
+    exploitable = a positive with stored proof, a sandbox/live confirmation, or a read that quotes the code path (strong); safe = a prevented attack shown in an equivalent build with no stand-ins,
+    a strong negative from the live rung, or a read that quotes the code showing it blocked (user decision 2026-12-18). A read that quotes nothing and a weak negative never move a rating; an unfinished or inconclusive run has no headline."""
     if not headline:
         return None
     if headline["verdict"] == "confirmed" and headline["strength"] == "strong":
         return "exploitable"
     if headline["verdict"] == "not_confirmed" and ((headline["rung"] == 3 and headline["strength"] == "strong") or
-                                                  (headline["rung"] == 2 and headline["outcome"] == "demonstrated_prevented" and headline["strength"] in ("moderate", "strong"))):
+                                                  (headline["rung"] in (1, 2) and headline["outcome"] == "demonstrated_prevented" and headline["strength"] in ("moderate", "strong"))):
         return "safe"
     return None
 
@@ -70,7 +72,7 @@ def build(source: str, runs: list[dict]) -> dict:
         got[3] = result(3, None, source, "confirmed_exploitable", "high", proof=True, text="External DAST exploited it on the deployed system and kept the proof (see Detail).")
     for r in runs:  # a later run replaces an earlier one on the same rung
         rung = 1 if r["kind"] == "code-review" else 3 if r["kind"] == "pentest" else 2
-        got[rung] = result(rung, r["id"], r["kind"], r["outcome"], r["confidence"], r.get("standins", 0))
+        got[rung] = result(rung, r["id"], r["kind"], r["outcome"], r["confidence"], r.get("standins", 0), proof=bool(r.get("quoted")) and rung == 1, text="The AI review quoted the code path from the source." if r.get("quoted") and rung == 1 else "")
     rungs = [got[k] for k in sorted(got)]
     head = max(rungs, key=lambda r: (RANK[r["strength"]], r["rung"]), default=None)
     if head and head["strength"] == "none":
@@ -93,7 +95,10 @@ def demo():
     pv = build("osv", [{"id": 5, "kind": "exploit", "outcome": "demonstrated_prevented", "confidence": "high", "standins": 0}])["headline"]
     assert risk_state(pv) == "safe" and risk_state(build("strix-app", [])["headline"]) == "exploitable"
     assert risk_state(build("osv", [{"id": 6, "kind": "exploit", "outcome": "not_currently_exploitable", "confidence": "high", "standins": 0}])["headline"]) is None  # Strix found nothing: not proof
-    assert risk_state(build("osv", [{"id": 7, "kind": "code-review", "outcome": "demonstrated_prevented", "confidence": "high"}])["headline"]) is None  # a read never lowers a rating
+    assert risk_state(build("osv", [{"id": 7, "kind": "code-review", "outcome": "demonstrated_prevented", "confidence": "high"}])["headline"]) is None  # a read that quotes nothing never lowers a rating
+    assert risk_state(build("osv", [{"id": 7, "kind": "code-review", "outcome": "demonstrated_prevented", "confidence": "high", "quoted": True}])["headline"]) == "safe"
+    assert risk_state(build("osv", [{"id": 8, "kind": "code-review", "outcome": "confirmed_exploitable", "confidence": "medium", "quoted": True}])["headline"]) == "exploitable"
+    assert risk_state(build("osv", [{"id": 8, "kind": "code-review", "outcome": "confirmed_exploitable", "confidence": "medium"}])["headline"]) is None
     assert risk_state(build("strix-sast", [])["headline"]) is None  # an AI reading's positive is an opinion
     return "ok"
 
