@@ -281,3 +281,6 @@ def test_a_continued_build_cycle_starts_from_the_last_plan_of_the_run_that_stopp
         assert worker.retained_plan(db, "g/mp") is None  # nothing passed: normal runs still analyse
         hit = worker.retained_plan(db, "g/mp", r.id)
         assert hit[0] == {"v": 3} and hit[4] == {"de": "FROM y"}
+        db.add(EvidenceArtifact(assessment_id=r.id, name="attempt2/model.Dockerfile", content="FROM z", sha256="x"))  # attempt 3 changed nothing, so it stored no Dockerfile
+        db.flush()
+        assert worker.retained_plan(db, "g/mp", r.id)[2] == {".srif/model.Dockerfile": "FROM z"}

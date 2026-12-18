@@ -469,14 +469,14 @@ def _revise(db, a: Assessment, entry, src: str, prev: dict | None, failure: str,
                 pass
             failure = failure + "\n\nDiagnosis from a reader of the failure and the repositories. Apply its fix (and each of next_likely) in this revision, unless a file in the repository contradicts it; if you choose a different fix, say why in unknowns. Do not keep an earlier workaround that the diagnosis shows is failing:\n" + diag
     try:
-        for k in range(2):  # one more ask if the reply is not valid JSON (a model sometimes breaks a long reply)
+        for k in range(3):  # two more asks if the reply is not valid JSON (a model sometimes breaks a long reply); the error is shown to it
             agent = agent_link.make(db, entry, a, lambda nm, tx: keep(db, a, f"attempt{n}/{nm}" if n > 1 else nm, tx)) if a.kind == "sandbox-dast" and agent_link.enabled(a) else None
             reply = modelprep.propose(db, entry, ctx, prev, failure, logs, a.id, analysis, siblings, sibling_ctx, a.kind in APP_KINDS, agent=agent)
             if agent:
                 log(db, a, f"{reply.get('note')}.")
             record["outcome"], record["cost_usd"] = reply["outcome"], reply["cost_usd"]
             if reply["outcome"] != "ok":
-                if k == 0:  # an empty answer (no refusal text) happens now and then; one more ask before giving up
+                if k < 2:  # an empty answer (no refusal text) happens now and then; more asks before giving up
                     log(db, a, f"{entry.name} returned no plan ({reply['outcome']}{': ' + reply['note'] if reply.get('note') else ''}). Asking again.")
                     continue
                 raise Stop(f"{entry.name} did not return a plan ({reply['outcome']}{": " + reply["note"] if reply.get("note") else ""}). Recorded as insufficient evidence, not as safe.", "requires_intervention")
@@ -485,9 +485,11 @@ def _revise(db, a: Assessment, entry, src: str, prev: dict | None, failure: str,
                 proposed = modelprep.parse_plan(reply["text"])
                 break
             except ValueError as e:
-                if k == 1:
+                if k == 2:
                     raise
                 log(db, a, f"The reply was not valid JSON ({e}). Asking again.")
+                if failure:
+                    failure = failure.split("\n\nYour previous reply was not valid JSON")[0] + f"\n\nYour previous reply was not valid JSON ({e}). Return ONE complete, valid JSON object only: double-quoted keys, no comments, no trailing commas, no text outside it."
     except gateway.GatewayError as e:
         keep(db, a, f"model-plan-attempt{n}.json", json.dumps({**record, "error": str(e)}, indent=1))
         raise Stop(f"The model could not prepare a plan: {e}", "requires_intervention")
@@ -869,10 +871,13 @@ def retained_plan(db, target: str, resume: int = 0) -> tuple[dict, int, dict, li
                 except ValueError:
                     pass
         if plan:
-            pre = "" if best == 1 else f"attempt{best}/"
-            files = {f".srif/{n}": ev[pre + n] for n in ("model.Dockerfile", "model-substituted.Dockerfile") if pre + n in ev}  # a Dockerfile the model wrote for the plan that worked
+            def latest(n):  # an attempt stores a recipe only when it changed: take the newest one at or before the attempt whose plan is replayed
+                for k in range(best, 0, -1):
+                    if (pre := "" if k == 1 else f"attempt{k}/") + n in ev:
+                        return ev[pre + n]
+            files = {f".srif/{n}": t for n in ("model.Dockerfile", "model-substituted.Dockerfile") if (t := latest(n))}  # a Dockerfile the model wrote for the plan that worked
             try:
-                standins = json.loads(ev.get(pre + "standins.json", "[]"))
+                standins = json.loads(latest("standins.json") or "[]")
             except ValueError:
                 standins = []
             return plan, r.id, files, standins, (r.config or {}).get("sibling_dockerfiles") or {}  # a whole-application plan also needs its siblings' model-written Dockerfiles
