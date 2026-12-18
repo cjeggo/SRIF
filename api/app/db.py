@@ -2,6 +2,7 @@ import os
 import re
 
 from sqlalchemy import create_engine, text
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
 
 engine = create_engine(os.environ["DATABASE_URL"], pool_pre_ping=True)
@@ -66,10 +67,18 @@ def _has_column(c, m: str) -> bool:
 
 
 def migrate():
-    with engine.begin() as c:
-        for m in MIGRATIONS:
-            if not _has_column(c, m):
+    """Every statement is idempotent. One that cannot get its table lock in 3 seconds (the worker holds a transaction open during a run) is skipped and retried at the next boot,
+    so the API always starts."""
+    for m in MIGRATIONS:
+        try:
+            with engine.begin() as c:
+                if _has_column(c, m):
+                    continue
+                if engine.dialect.name == "postgresql":
+                    c.execute(text("SET LOCAL lock_timeout = '3s'"))
                 c.execute(text(m))
+        except OperationalError as e:
+            print(f"migration skipped (table busy), will retry at next start: {m[:90]} ({str(e.orig)[:60]})", flush=True)
 
 
 def get_db():
