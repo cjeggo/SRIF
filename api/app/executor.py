@@ -1376,6 +1376,9 @@ def strix_create(body: dict):
     if blackbox and not live_host and (not env_id or not urls or not all(re.fullmatch(r"http://[a-z0-9][a-z0-9_.-]*:\d{1,5}", u) for u in urls)):
         raise HTTPException(422, "a black-box run needs environment_id and target_urls like http://<service>:<port>")
     with LOCK:
+        live_now = any(r.live_host and not r.destroyed and r.state == "running" for r in STRIX_RUNS.values())
+        if live_now or (live_host and any(not r.destroyed and r.state == "running" for r in STRIX_RUNS.values())):  # a live pentest's firewall rule is given to every Strix container that appears (_fw_watch): it runs alone
+            raise HTTPException(429, "a live pentest runs alone: no other Strix run may be active with it")
         if sum(1 for r in STRIX_RUNS.values() if not r.destroyed and r.state == "running") >= POLICY["strix_max_runs"]:
             raise HTTPException(429, f"executor is at its limit of {POLICY['strix_max_runs']} concurrent Strix run(s)")
         run = StrixRun(id=uuid.uuid4().hex[:12], label=str(body.get("label", ""))[:80], llm_env=llm_env, scan_mode=scan_mode, max_budget=max_budget,
@@ -1597,9 +1600,10 @@ def strix_delete(run_id: str):
     # Strix manages its own container; it cleans up after itself on a normal exit. Best effort for a killed run: remove any
     # container still using Strix's own pinned image. The filter needs the full reference with its tag: the bare repository name matches nothing
     # (found 2026-12-15: a killed run's sandbox kept running after the run was deleted). Known gap: a run that used a different image tag.
-    out = subprocess.run(["docker", "ps", "-aq", "--filter", f"ancestor={POLICY['strix_image']}"], capture_output=True, text=True).stdout
-    for cid in out.split():
-        subprocess.run(["docker", "rm", "-f", cid], capture_output=True)
+    if not any(r.state == "running" and not r.destroyed for r in STRIX_RUNS.values()):  # the sweep is by image, so it would also remove the sandbox of a run still going (parallel reads, 2026-12-18)
+        out = subprocess.run(["docker", "ps", "-aq", "--filter", f"ancestor={POLICY['strix_image']}"], capture_output=True, text=True).stdout
+        for cid in out.split():
+            subprocess.run(["docker", "rm", "-f", cid], capture_output=True)
     return {"destroyed": run.id}
 
 
