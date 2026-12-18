@@ -127,3 +127,14 @@ def test_credential_walls_names_the_registry_that_said_401():
     assert onboard.credential_walls(gradle) == {"gitlab.com/api/v4/projects/77117738"}
     assert onboard.credential_walls("Could not GET 'https://repo.example.com/x/y.pom'. Received status code 404") == set()
     assert onboard.credential_walls("exit 1 after 4010 ms") == set()
+
+
+def test_hard_stops_and_repeated_failures():
+    from app import onboard
+    h = onboard.hard_stops("java.net.UnknownHostException: nexus-delivery-platform.example.com\nbuild step exceeded 20 minute limit")
+    assert "unreachable nexus-delivery-platform.example.com" in h and "limit" in h
+    assert onboard.hard_stops("BUILD FAILED: test x failed") == {}
+    a = "ERROR: could not find mvn at 12\nCannot start app on port 8080"
+    b = "ERROR: could not find mvn at 99\nCannot start app on port 9090"
+    assert onboard.failure_signature(a) == onboard.failure_signature(b) != ""
+    assert onboard.failure_signature("one error only") == ""

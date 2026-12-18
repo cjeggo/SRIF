@@ -26,6 +26,23 @@ def credential_walls(text: str) -> set[str]:
     return out
 
 
+def hard_stops(text: str) -> dict[str, str]:
+    """Things a revised plan cannot fix, found in a failed build attempt: key -> what a person must do. The key is the same on every attempt, so a stop that appears twice running ends the run."""
+    out = {f"401 {k}": f"{k} answered 401 Unauthorised, so the registry is there but SRIF holds no login it accepts. Add a registry connection for it in Admin > Registries (a deploy token with the read_package_registry scope)" for k in credential_walls(text)}
+    for m in re.finditer(r"(?i)(?:UnknownHostException|Could not resolve host|Name or service not known|Temporary failure in name resolution)\W+([\w-]+(?:\.[\w-]+)+)|[Cc]onnect to ([\w-]+(?:\.[\w-]+)+)(?::\d+)?[^\n]{0,80}(?:timed out|refused)", text):
+        h = m.group(1) or m.group(2)
+        out[f"unreachable {h}"] = f"{h} cannot be reached from the sandbox (no answer or no such host). It needs network access (a person's decision: the egress list is not changed automatically) or is an internal system the build depends on"
+    if m := re.search(r"exceeded (\d+) minute limit", text):
+        out["limit"] = f"a build step ran past the executor's {m.group(1)}-minute limit. Raise it in Admin > Settings > Dynamic assessment, or treat the application as too heavy to build here"
+    return out
+
+
+def failure_signature(text: str) -> str:
+    """The error lines of an attempt with numbers and ids removed: the same signature three attempts running means the revisions are changing nothing that matters."""
+    lines = sorted({re.sub(r"[0-9a-f]{7,}|\d+", "#", ln.strip())[:160] for ln in text.splitlines() if re.search(r"(?i)\berror\b|could not|cannot|not found|failed to", ln)})
+    return "\n".join(lines) if len(lines) >= 2 else ""
+
+
 def probes_ok(log: str) -> bool:
     """Did the sandbox checks pass? A check that got an HTTP 4xx answer counts: the application is up and answering, only the path the model guessed (a home page) is not there (HostedPage, runs 144 and 146).
     No checks recorded, a check that got no answer (status 0 or 5xx) and a failed process check do not count."""
