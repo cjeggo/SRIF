@@ -8,7 +8,7 @@ from datetime import date
 from sqlalchemy import func, select
 
 from . import config, evidence
-from .models import Application, Assessment, Observation, now
+from .models import Application, Assessment, EvidenceRequest, Observation, now
 
 ATTEMPTS = 10
 ACTIVE = ("queued", "running")
@@ -77,6 +77,8 @@ def tick(db):
     """Idle worker: settle finished cycles; with dsari.build_cycle on, start one for the next untried application (one at a time)."""
     finish(db)
     if config.get("dsari.build_cycle").lower() != "on" or evidence.paused():
+        return
+    if db.query(EvidenceRequest.id).filter(EvidenceRequest.state == "queued").first():  # reading the source for findings (SAST) never waits on a build, and a build never holds it up: evidence first
         return
     for app in db.query(Application).filter(Application.status == "active", Application.build_state == "").order_by(Application.id):
         if start(db, app, evidence.SYSTEM):

@@ -61,3 +61,21 @@ def test_build_cycle_outcome_is_read_from_what_the_run_did(db):
     assert onboard.classify(run2) == ("failed", "no Dockerfile")
     run2.status, run2.log = "completed", "Sandbox checks: 2 of 2 probes passed."
     assert onboard.classify(run2)[0] == "buildable"
+
+
+def test_a_build_cycle_never_starts_while_evidence_requests_wait_and_a_failed_build_does_not_stop_reading(db, monkeypatch):
+    from app import config, onboard
+    from app.models import EvidenceRequest, Observation, now
+    a = Application(name="X", product="p", build_state="failed")  # the build failed: reading the source is unaffected (next_step needs no sandbox for rung 1)
+    db.add(a)
+    db.flush()
+    db.add(Observation(application_id=a.id, repository="g/x", ecosystem="e", name="n", version="1", manifest_path="m", source="gitlab", collected_at=now()))
+    b = Application(name="Y", product="p")
+    db.add(b)
+    db.flush()
+    db.add(Observation(application_id=b.id, repository="g/y", ecosystem="e", name="n", version="1", manifest_path="m", source="gitlab", collected_at=now()))
+    db.add(EvidenceRequest(finding_id=1, application_id=a.id, origin="auto", state="queued"))
+    db.flush()
+    monkeypatch.setattr(config, "get", lambda k, _g=config.get: "on" if k == "dsari.build_cycle" else _g(k))
+    onboard.tick(db)
+    assert b.build_state == ""  # nothing started: a read is waiting
