@@ -5,7 +5,7 @@ a person says continue (another cycle) or give up. 'failed' = it never got past 
 import re
 from datetime import date
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from . import config, evidence
 from .models import Application, Assessment, Observation, now
@@ -47,7 +47,7 @@ def start(db, app: Application, who: str, target: str = "") -> Assessment | None
     repos = sorted(db.scalars(select(Observation.repository).where(Observation.application_id == app.id).distinct()))
     if not repos or db.query(Assessment).filter(Assessment.status.in_(ACTIVE)).first():
         return None
-    done = {r: db.query(Assessment.id).filter(Assessment.kind.in_(("dynamic", "exploit")), Assessment.target == r, Assessment.status == "completed").scalar() or 0 for r in repos}
+    done = {r: db.query(func.max(Assessment.id)).filter(Assessment.kind.in_(("dynamic", "exploit", "sandbox-dast")), Assessment.target == r, Assessment.status == "completed").scalar() or 0 for r in repos}  # the repository whose run last completed (a Strix run reached the application through it)
     prev = db.get(Assessment, app.build_run_id) if app.build_state in ("close", "failed") and app.build_run_id else None
     if target not in repos:  # asked for, else a continued cycle stays on its repository, else the one that last built, else the first
         target = prev.target if prev and prev.target in repos else sorted(repos, key=lambda r: -done[r])[0]
