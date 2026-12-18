@@ -71,6 +71,8 @@ REGISTRY = {
                                               hint="1 hour after the first refusal, doubling at each further one (up to 24), back to 0 after a run completes. SRIF never works around a limit; it waits."),
     "dsari.auto_evidence_settle_minutes": dict(group="Strix tests (Intelligent SAST, Targeted)", label="Automatic evidence: wait after a new finding appears (minutes)", secret=False, default="30", number=True,
                                                hint="Lets the findings of one sync or scan arrive before a run starts, so they go into the same run."),
+    "dsari.read_slots": dict(group="Strix tests (Intelligent SAST, Targeted)", label="Source reads that may run at the same time", secret=False, default="3", number=True,
+                             hint="Reads are cheap and need no build, so they run in parallel beside the one sandbox build. Must not exceed the read workers in docker-compose (worker-read1..3) or the executor's EXEC_STRIX_MAX_RUNS."),
     "dsari.fetch_cache_minutes": dict(group="Strix tests (Intelligent SAST, Targeted)", label="Keep a downloaded repository for reuse (minutes)", secret=False, default="120", number=True,
                                       hint="Runs close together reuse the archive of the same commit instead of downloading it again (fewer pulls from GitLab). The source code stays on the worker's disk for this long and no longer. 0 = never kept."),
     "models.uses": dict(group="Models", label="Which model does what", secret=False, default="", hint="JSON of task to model entry id. Set in Admin > Models."),
