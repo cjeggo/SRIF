@@ -19,6 +19,7 @@ NO_SANDBOX = "the read was not conclusive and this application has no working sa
 SUGGEST = "evidence is still weak after reading and the sandbox: External DAST is suggested (it needs a person to authorise a target; SRIF never starts it)"
 # The model provider says no (credit, quota, too many requests, key): SRIF does not work around it and does not keep trying. It waits, 1 hour first, doubling each time (up to 24).
 LOG_MARKS = ("The model provider refused Strix's request", "The model provider rate-limited Strix")  # the wording of exploit.strix_failure
+INFRA = re.compile(r"executor (refused|lost|unreachable)|Executor unreachable|Worker restarted|Connection refused|No such container|could not reach its model provider", re.I)  # lost to the infrastructure, not to the finding
 NOTE = re.compile(r"\b(401|402|403|429)\b|insufficient|payment required|credit|quota|rate.?limit|too many requests|key limit", re.I)  # an error from a model call
 BACKOFF_FIRST_H, BACKOFF_MAX_H = 1, 24
 
@@ -130,6 +131,9 @@ def settle(db):
                 pause(db)
             r.state, r.assessment_id, r.tried = "queued", None, (r.tried or [])[:-1]
             r.stop_reason = "waiting: the model provider refused or limited the last run (credit, quota or rate limit); automatic evidence retries after its pause"
+        elif a and a.status == "failed" and INFRA.search(a.log or "") and not str(r.stop_reason).startswith("retried"):
+            r.state, r.assessment_id, r.tried = "queued", None, (r.tried or [])[:-1]  # the run was lost to the executor or a restart, not to the finding: once more
+            r.stop_reason = "retried once: the run was lost to an infrastructure problem"
         elif not a or a.status != "completed":
             r.state, r.stop_reason = "stopped", f"the run did not finish ({a.status if a else 'gone'}); a person can ask again"
         else:
@@ -208,7 +212,7 @@ def dispatch(db, auto_ok: bool):
         db.add(a)
         db.flush()
         for x in group:
-            x.state, x.assessment_id, x.tried, x.stop_reason, x.updated_at = "running", a.id, [*(x.tried or []), rung], "", now()
+            x.state, x.assessment_id, x.tried, x.stop_reason, x.updated_at = "running", a.id, [*(x.tried or []), rung], x.stop_reason if str(x.stop_reason).startswith("retried") else "", now()
         db.commit()
         reads, builds = reads + (rung == 1), builds + (rung == 2)
 

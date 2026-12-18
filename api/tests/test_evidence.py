@@ -208,3 +208,21 @@ def test_a_provider_refusal_pauses_with_exponential_back_off_and_is_retried_not_
     assert store["dsari.auto_evidence_backoff_hours"] == "0"  # a run got through: back to normal
     store["dsari.auto_evidence_paused_until"] = "2020-01-01T00:00:00+00:00"
     assert not ev.paused()  # the pause is over
+
+
+def test_a_run_lost_to_the_executor_is_retried_once_not_stopped(db, monkeypatch):
+    from app.models import Assessment
+    monkeypatch.setattr(ev.config, "get", lambda k: {"dsari.auto_evidence_settle_minutes": "0"}.get(k, ""))
+    ap, f = mk(db)
+    r = ev.request(db, f, "manual")
+    ev.dispatch(db, auto_ok=True)
+    a = db.query(Assessment).one()
+    a.status, a.log = "failed", "The executor refused or lost the Strix run: Executor unreachable: [Errno 111] Connection refused"
+    ev.settle(db)
+    assert r.state == "queued" and r.tried == [] and r.stop_reason.startswith("retried once")
+    ev.dispatch(db, auto_ok=True)
+    assert r.state == "running" and r.stop_reason.startswith("retried once")  # the marker survives, so a second loss stops it
+    db.query(Assessment).filter_by(status="queued").one().status = "failed"
+    db.query(Assessment).filter(Assessment.status == "failed", Assessment.id != a.id).one().log = "Executor unreachable: Connection refused"
+    ev.settle(db)
+    assert r.state == "stopped"
