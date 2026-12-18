@@ -121,7 +121,7 @@ function Panels({ s, onOpenRisk, onOpenApp, scoped }: { s: Summary; onOpenRisk: 
           <h3>False positives <span className="muted small">({s.false_positives.total})</span></h3>
           {s.false_positives.total === 0 ? <p className="muted small">No finding has been marked a false positive yet.</p> : (
             <table><thead><tr><th>Source</th><th>False</th><th>Raised</th><th>Rate</th></tr></thead><tbody>
-              {s.false_positives.by_source.map((r) => <tr key={r.source}><td>{r.source}</td><td>{r.false_positive}</td><td>{r.raised}</td><td>{(r.rate * 100).toFixed(1)}%</td></tr>)}
+              {s.false_positives.by_source.map((r) => <tr key={r.source}><td>{SOURCE[r.source] ?? r.source}</td><td>{r.false_positive}</td><td>{r.raised}</td><td>{(r.rate * 100).toFixed(1)}%</td></tr>)}
             </tbody></table>
           )}
           <p className="muted small">Findings a person judged wrong, against everything that source raised. They stay in the list, struck through and unrated.</p>
