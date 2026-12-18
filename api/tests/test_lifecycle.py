@@ -54,6 +54,10 @@ def test_build_cycle_outcome_is_read_from_what_the_run_did(db):
     run2 = Assessment(application_id=a.id, target="g/mp", environment="repository", profile="s", kind="sandbox-dast", status="failed", log="Stage: building\nWhy: no Dockerfile")
     run3 = Assessment(application_id=a.id, target="g/mp", environment="repository", profile="s", kind="sandbox-dast", status="completed", log="Sandbox checks: 1 of 2 probes passed.")
     assert onboard.classify(run3)[0] == "close"  # started, but not every check passed
+    ok404 = "[10:30:55] PASS actuator: GET /x -> 200\n[10:30:55] FAIL home answers: GET /hpp/ -> 404\n[10:30:55] Sandbox checks: 1 of 2 probes passed."
+    assert onboard.probes_ok(ok404) and not onboard.probes_ok(ok404.replace("-> 404", "-> 0")) and not onboard.probes_ok(ok404.replace("-> 404", "-> 503"))
+    run3.log = ok404
+    assert onboard.classify(run3)[0] == "buildable"  # the server answered; only the guessed path is missing
     assert onboard.classify(run2) == ("failed", "no Dockerfile")
-    run2.status = "completed"
+    run2.status, run2.log = "completed", "Sandbox checks: 2 of 2 probes passed."
     assert onboard.classify(run2)[0] == "buildable"

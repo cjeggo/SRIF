@@ -14,12 +14,22 @@ ATTEMPTS = 10
 ACTIVE = ("queued", "running")
 
 
+def probes_ok(log: str) -> bool:
+    """Did the sandbox checks pass? A check that got an HTTP 4xx answer counts: the application is up and answering, only the path the model guessed (a home page) is not there (HostedPage, runs 144 and 146).
+    No checks recorded, a check that got no answer (status 0 or 5xx) and a failed process check do not count."""
+    m = re.findall(r"(\d+) of (\d+) probes passed", log)
+    if not m:
+        return False
+    fails = [ln for ln in log.splitlines() if re.match(r"\[[\d:]+\] FAIL ", ln)]
+    return len(fails) >= int(m[-1][1]) - int(m[-1][0]) and all(re.search(r"-> 4\d\d\s*$", ln) for ln in fails)
+
+
 def classify(a: Assessment) -> tuple[str, str]:
     """(state, note) of a finished cycle run, from what it did."""
     if a.status == "completed":
-        m = re.findall(r"(\d+) of (\d+) probes passed", a.log or "")
-        if m and m[-1][0] != m[-1][1]:  # it started, but a check failed: not replayable (retained_plan wants every probe passed), so a person decides (run 143: a client library was the entry repository)
-            return "close", f"it built and started, but only {m[-1][0]} of {m[-1][1]} checks passed"
+        if not probes_ok(a.log or ""):  # it started, but a check failed outright: a person decides
+            m = re.findall(r"(\d+) of (\d+) probes passed", a.log or "")
+            return "close", "it built and started, but " + (f"only {m[-1][0]} of {m[-1][1]} checks passed" if m else "its checks did not pass")
         return "buildable", "built and started; its checks passed"
     log = a.log or ""
     why = next((ln.split("Why:", 1)[1].strip() for ln in log.splitlines() if "Why:" in ln), "")[:300]

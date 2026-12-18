@@ -19,7 +19,7 @@ import httpx
 
 from . import autosync, composeseed, config, evidence, exploit, extdast, gateway, identities, lessons, modelprep, pentest, pentest_store, scope
 from .db import SessionLocal
-from . import agent_link, compute, plan as planlib, prepare, reviewer, scans
+from . import agent_link, compute, onboard, plan as planlib, prepare, reviewer, scans
 from .models import Application, Assessment, EvidenceArtifact, Finding, ImageSubstitution, Observation, RegistryConnection, now
 
 POLL_SECONDS = 2
@@ -859,7 +859,7 @@ def retained_plan(db, target: str, resume: int = 0) -> tuple[dict, int, dict, li
         if not r:
             continue
         m = re.search(r"(\d+) of (\d+) probes passed", (r.summary if r.kind == "dynamic" else r.log) or "")
-        if not resume and (not m or m.group(1) != m.group(2) or m.group(1) == "0"):
+        if not resume and (not m or m.group(1) == "0" or (m.group(1) != m.group(2) if r.kind == "dynamic" else not onboard.probes_ok(r.log or ""))):  # every check passed, or the only failures are 4xx answers (the application is up)
             continue
         best, plan = -1, None
         ev = {e.name: e.content for e in db.query(EvidenceArtifact).filter(EvidenceArtifact.assessment_id == r.id)}
