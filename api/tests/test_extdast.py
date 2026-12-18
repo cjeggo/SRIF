@@ -242,3 +242,11 @@ def test_a_report_that_answers_claims_in_prose_counts_as_the_run_saying_what_it_
     said = x.parse_claim_lines([rep])
     assert said[1]["state"] == "attempted" and "no Python file imports it" in said[1]["said"]  # a negative the run itself stated, so it can stand
     assert said[2]["state"] == "not_attempted" and said[3]["state"] == "exploited"  # an exact CLAIM line still wins over the prose
+
+
+def test_adopt_prose_takes_only_a_quote_that_is_really_in_the_report():
+    rep = "Both weaknesses in spring-webmvc were traced through the source and neither is reachable in this codebase because no XSLT view exists."
+    good = {"claims": [{"n": 1, "verdict": "not_found", "quote": "neither is reachable in this codebase because no XSLT view exists."}, {"n": 2, "verdict": "not_found", "quote": "an invented sentence that the report never contains at all"}]}
+    said = x.adopt_prose({}, good, rep)
+    assert 1 in said and said[1]["state"] == "attempted" and 2 not in said
+    assert x.adopt_prose({1: {"state": "exploited", "said": "x"}}, good, rep)[1]["state"] == "exploited"  # the run's own statement is never replaced

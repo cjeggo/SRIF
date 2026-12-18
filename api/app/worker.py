@@ -755,11 +755,13 @@ def run_review_batch(db, a: Assessment):
         said = extdast.parse_claim_lines(list((rep.get("files") or {}).values()) + [json.dumps(rep["report"] or {})])
         stage(db, a, "reconciling")
         product = (db.get(Application, a.application_id).product or "")
-        rec_raw = gateway.complete(db, rentry, extdast.RECONCILE_SYSTEM, extdast.reconcile_user(product, claims, said, items, []), "read_reconcile", a.id, 6000)
+        narrative = "\n".join((rep.get("files") or {}).values())
+        rec_raw = gateway.complete(db, rentry, extdast.RECONCILE_SYSTEM, extdast.reconcile_user(product, claims, said, items, [], narrative), "read_reconcile", a.id, 6000)
         keep(db, a, "reconcile-raw.txt", rec_raw.get("text") or f"(no text; outcome {rec_raw['outcome']})")
         rec = extdast.parse_reconcile(rec_raw["text"]) if rec_raw["outcome"] == "ok" else None
         if rec is None:
             raise StrixStop(f"The reconcile step ({rentry.name}) gave no usable answer, so no finding was updated.", "failed")
+        said = extdast.adopt_prose(said, rec, narrative)
         n = pentest_store.counts(pentest_store.write_verdicts(db, a, claims, said, items, rec, rentry.name))  # a read never moves a rating (ladder.risk_state), so no rerate
         a.summary = f"of {len(claims)} finding(s) read: {n['found']} confirmed from the code, {n['possible']} possible, {n['not_found']} followed and not exploitable, {n['not_tested']} not examined"
         a.config = {**a.config, "scope": f"Strix ({scan_mode} scan) read the source of {a.target} at commit {sha[:12]}. The application was not built or run: a negative here says only that the code reading found no path."}

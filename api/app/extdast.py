@@ -76,16 +76,28 @@ RECONCILE_SYSTEM = (
     '{"claims":[{"n":1,"verdict":"found|not_found|not_tested","item":null,"confidence":"low|medium|high","quote":""}],'
     '"items":[{"index":0,"claim":null,"app":null,"app_confidence":"low|medium|high","tie":""}]}\n'
     "Rules: 'found' only if a reported issue (give its index in 'item') is the same weakness as the claim; 'not_found' only if the test's own statement says it attempted that claim and it failed; "
-    "otherwise 'not_tested'. 'quote' is an exact short quote copied from the evidence given that supports your verdict. For each reported issue say which claim it matches (or null) and, if it matches none, "
+    "otherwise 'not_tested'. When a claim has no statement of its own but the report text says in prose that the weakness was traced and is not reachable or not exploitable, answer 'not_found' and make 'quote' one whole sentence copied exactly from that report text. 'quote' is an exact short quote copied from the evidence given that supports your verdict. For each reported issue say which claim it matches (or null) and, if it matches none, "
     "which application owns the affected code or system ('app' is one of the application names given, or null if you cannot tell) with a 'tie': an exact string copied from the issue "
     "(a host, path, repository or component) that also appears in that application's identifiers. Never guess: null is better than a doubtful answer.")
 
 
-def reconcile_user(product: str, claims: list[dict], said: dict[int, dict], items: list[dict], apps: list[dict]) -> str:
+def adopt_prose(said: dict, rec: dict, narrative: str) -> dict:
+    """A read's report often says in prose, not in the CLAIM lines it was asked for, that it traced a weakness and found it unreachable (run 167: both claims came back 'not examined').
+    The model may point at that sentence, but only a quote that really is in the report counts, so what it says still comes from the run's own text, never from the model."""
+    low = (narrative or "").lower()
+    for r in rec.get("claims", []):
+        q = str(r.get("quote") or "").strip() if isinstance(r, dict) else ""
+        if isinstance(r, dict) and isinstance(r.get("n"), int) and r["n"] not in said and r.get("verdict") == "not_found" and len(q) >= 40 and q.lower() in low:
+            said[r["n"]] = {"state": "attempted", "said": q}
+    return said
+
+
+def reconcile_user(product: str, claims: list[dict], said: dict[int, dict], items: list[dict], apps: list[dict], narrative: str = "") -> str:
     cl = "\n".join(f"{c['n']}. {c['title']} ({c['ref']}; {c['component']} {c['location']}) | test said: {said.get(c['n'], {}).get('state', 'nothing')}: {said.get(c['n'], {}).get('said', '')[:600]}" for c in claims)
     its = "\n".join(f"[{i}] {item_text(it)[:1200]}" for i, it in enumerate(items))
     ap = "\n".join(f"- {a['name']}: identifiers {', '.join(a['ids'])}" for a in apps)
-    return f"Product: {product}\n\nClaims:\n{cl or '(none)'}\n\nReported issues:\n{its or '(none)'}\n\nApplications:\n{ap or '(none)'}\n"
+    return (f"Product: {product}\n\nClaims:\n{cl or '(none)'}\n\nReported issues:\n{its or '(none)'}\n\nApplications:\n{ap or '(none)'}\n"
+            + (f"\nThe test's report text (for a claim with no statement of its own):\n{narrative[:8000]}\n" if narrative else ""))
 
 
 def parse_reconcile(text: str) -> dict | None:
