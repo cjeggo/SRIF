@@ -17,6 +17,16 @@ from .routes_risk import _also, _is_duplicate, _overlaps, bucket, clocks
 router = APIRouter()
 LEVELS = ("critical", "high", "medium", "low")
 RANK = {"critical": 0, "high": 1, "medium": 2, "low": 3, "": 4}
+def _false_positives(db, ids):
+    """How often each source is wrong: findings a person judged false, against every finding that source has raised (the open ones, the fixed ones and these)."""
+    rows = db.query(Finding.source, Finding.state, func.count()).filter(Finding.application_id.in_(ids or [0])).group_by(Finding.source, Finding.state).all()
+    by: dict[str, list[int]] = {}
+    for src, st, n in rows:
+        v = by.setdefault(src, [0, 0])
+        v[1] += n
+        v[0] += n if st == "false_positive" else 0
+    return {"total": sum(v[0] for v in by.values()), "by_source": sorted(({"source": k, "false_positive": v[0], "raised": v[1], "rate": round(v[0] / v[1], 3)} for k, v in by.items() if v[0]), key=lambda x: -x["rate"])}
+
 OPEN_REM = ("open", "in_progress", "awaiting_verification")
 
 
@@ -111,6 +121,7 @@ def summary(db: Session, apps: list[Application]) -> dict:
         "acceptances": accepted,
         "unknowns": unknowns,
         "clock": {scope: {k: c.get(k, 0) for k in STAGES} for scope, c in clock.items()},
+        "false_positives": _false_positives(db, ids),
         "not_in_risk": {"total": len(loose), "by_severity": dict(Counter(bucket(f) for f in loose)), "kev": sum(1 for f in loose if f.kev)},
         "unlinked_pentest_findings": {"count": db.query(ProductFinding).filter(ProductFinding.state == "open", ProductFinding.origin == "external-dast", ProductFinding.application_id.is_(None)).count(),
                                       "oldest": db.query(func.min(ProductFinding.first_seen)).filter(ProductFinding.state == "open", ProductFinding.origin == "external-dast", ProductFinding.application_id.is_(None)).scalar()},

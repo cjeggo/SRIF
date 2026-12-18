@@ -117,7 +117,7 @@ function FindingsList({ me, onOpenRisk }: { me: Me; onOpenRisk: (id: number) => 
           <option value="">All sources</option>{Object.entries(SOURCE).map(([k, v]) => <option key={k} value={k}>{v[0]}</option>)}
         </select>
         <select value={state} onChange={(e) => setState(e.target.value)}>
-          <option value="open">Open</option><option value="no_longer_detected">No longer detected</option><option value="">Any state</option>
+          <option value="open">Open</option><option value="no_longer_detected">No longer detected</option><option value="false_positive">False positive</option><option value="">Any state</option>
         </select>
         <select value={riskState} onChange={(e) => setRiskState(e.target.value)} title="Where the finding stands in the risk register">
           <option value="">Any risk status</option><option value="none">Not yet in a risk</option><option value="any">In a risk</option><option value="accepted">Risk accepted</option>
@@ -159,7 +159,7 @@ function FindingsList({ me, onOpenRisk }: { me: Me; onOpenRisk: (id: number) => 
         <thead><tr><th>Finding</th><th>Type</th><th>Where</th><th>Source</th><th title="Critical (9.0+), High (7.0+), Medium (4.0+), Low, from the CVSS score where there is one, otherwise the scanner's own label. The score is in the tooltip and on the finding.">Severity</th><th title="Listed by CISA as exploited in the wild">Exploited</th><th title="The result with the most evidence: External DAST, an earlier sandbox run, or a code review. Hover for detail. A code review alone (source only) shows in grey and is an opinion, not a test.">Tested</th><th title="Where this finding stands in the risk register">Risk</th><th title="Remediation deadline, counted from the earliest date the fix could be installed. Open a finding for the detail.">Due</th><th>Fixed in</th><th>Application / repo</th><th>Seen</th></tr></thead>
         <tbody>
           {shown.map((f) => (
-            <tr key={f.id} className={`click ${f.state !== "open" ? "dim" : ""}`} onClick={() => setOpenId(f.id)}>
+            <tr key={f.id} className={`click ${f.state !== "open" ? "dim" : ""} ${f.state === "false_positive" ? "fp" : ""}`} onClick={() => setOpenId(f.id)}>
               <td className="brk"><b title={f.source_id}>{PKG(f.kind) ? f.source_id : f.source_id.split(".").slice(-1)[0]}</b><br /><span className="muted small clamp" title="Click the row for the full details">{f.title}</span></td>
               <td className="nw">{TYPE[f.kind] ?? f.kind}</td>
               <td className="brk">{PKG(f.kind)
@@ -178,7 +178,7 @@ function FindingsList({ me, onOpenRisk }: { me: Me; onOpenRisk: (id: number) => 
               <td className="nw small"><ClockPill c={f.clock} /></td>
               <td className="nw">{PKG(f.kind) ? (f.fixed_version || <span className="muted small">unknown</span>) : <span className="muted small">n/a</span>}</td>
               <td className="brk">{f.application}<br /><span className="muted small">{f.repository.split("/").slice(-1)[0]} · {f.manifest_paths.join(", ")}{f.commit_sha ? ` @${f.commit_sha.slice(0, 8)}` : ""}</span></td>
-              <td className="nw small">{new Date(f.first_seen).toLocaleDateString()}<br />{f.state === "open" ? "" : <span className="pill stale">{f.state.replace(/_/g, " ")}</span>}</td>
+              <td className="nw small">{new Date(f.first_seen).toLocaleDateString()}<br />{f.state === "open" ? "" : <span className="pill stale" title={f.false_positive ? `Marked by ${f.false_positive.by} on ${new Date(f.false_positive.at).toLocaleString()}: ${f.false_positive.reason}` : undefined}>{f.state.replace(/_/g, " ")}</span>}</td>
             </tr>
           ))}
         </tbody>

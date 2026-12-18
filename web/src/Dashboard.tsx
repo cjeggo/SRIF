@@ -13,6 +13,7 @@ type Summary = {
   acceptances: { id: number; title: string; application: string; owner: string; expires_on: string; days_left: number }[];
   unknowns: { id: number; name: string; issues: string[] }[];
   clock: { pci: Record<string, number>; other: Record<string, number> };
+  false_positives: { total: number; by_source: { source: string; false_positive: number; raised: number; rate: number }[] };
   not_in_risk: { total: number; by_severity: Record<string, number>; kev: number };
   unlinked_pentest_findings?: { count: number; oldest: string | null };
   known_exploited: { cve: string; findings: number; components: string[]; apps: string[] }[];
@@ -114,6 +115,16 @@ function Panels({ s, onOpenRisk, onOpenApp, scoped }: { s: Summary; onOpenRisk: 
             Due dates are not tracked yet, so nothing is reported as overdue.
             {r.jira_stub && " Jira is in stub mode: these are local records, not real Jira issues."}
           </p>
+        </section>
+
+        <section className="card">
+          <h3>False positives <span className="muted small">({s.false_positives.total})</span></h3>
+          {s.false_positives.total === 0 ? <p className="muted small">No finding has been marked a false positive yet.</p> : (
+            <table><thead><tr><th>Source</th><th>False</th><th>Raised</th><th>Rate</th></tr></thead><tbody>
+              {s.false_positives.by_source.map((r) => <tr key={r.source}><td>{r.source}</td><td>{r.false_positive}</td><td>{r.raised}</td><td>{(r.rate * 100).toFixed(1)}%</td></tr>)}
+            </tbody></table>
+          )}
+          <p className="muted small">Findings a person judged wrong, against everything that source raised. They stay in the list, struck through and unrated.</p>
         </section>
 
         <section className="card">

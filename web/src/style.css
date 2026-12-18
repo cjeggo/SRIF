@@ -55,7 +55,7 @@ button.danger { color: var(--red); border-color: var(--red); }
 .pill.src-default, .pill.src-unset { color: var(--grey); }
 pre.log { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 10px; font-size: 12px; overflow: auto; max-height: 280px; white-space: pre-wrap; }
 .setting { display: flex; gap: 12px; align-items: flex-end; margin-bottom: 10px; flex-wrap: wrap; } .setting label { flex: 1; min-width: 280px; }
-tr.dim td { opacity: .55; } h3 { margin: 0 0 8px; font-size: 15px; }
+tr.dim td { opacity: .55; } tr.fp td { text-decoration: line-through; } h3 { margin: 0 0 8px; font-size: 15px; }
 textarea { font: inherit; color: var(--fg); background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px; width: 100%; }
 @media (max-width: 800px) { .grid, .tiles { grid-template-columns: 1fr 1fr; } header { flex-wrap: wrap; } }
 th { white-space: nowrap; } td.nw { white-space: nowrap; } td.brk { overflow-wrap: anywhere; min-width: 220px; }

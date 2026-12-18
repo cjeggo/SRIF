@@ -150,6 +150,8 @@ export default function FindingCard({ id, onClose, onOpenRisk, typeLabel, source
               {f.evidence_request?.state === "running" && <><span className="pill lvl-Medium">Gathering evidence</span> {f.evidence_request.assessment_id ? `Run #${f.evidence_request.assessment_id} is working on it.` : ""}</>}
               {f.evidence_request?.state === "stopped" && <>Stopped: {f.evidence_request.stop_reason}. It is not run again by itself; ask to run it again.</>}
             </p>
+            {canWrite && f.state === "false_positive" && <p className="small">False positive: marked by {f.false_positive?.by} on {f.false_positive ? new Date(f.false_positive.at).toLocaleString() : ""}. "{f.false_positive?.reason}" <button onClick={async () => { try { await api(`/findings/${id}/false-positive`, "DELETE"); await reload(); } catch (x) { setTestErr([(x as Error).message, ""]); } }}>Not a false positive</button></p>}
+            {canWrite && f.state === "open" && <button onClick={async () => { const reason = window.prompt("Why is this a false positive? (kept with your name and the time)"); if (!reason?.trim()) return; try { await api(`/findings/${id}/false-positive`, "POST", { reason }); await reload(); } catch (x) { setTestErr([(x as Error).message, ""]); } }}>Mark false positive</button>}
             {canWrite && f.state === "open" && f.evidence_request?.state !== "running" && !(f.evidence_request?.state === "queued" && f.evidence_request.origin === "manual") && (
               <button onClick={() => launch("evidence-request", 0)}>{f.evidence_request?.state === "queued" ? "Put first" : f.evidence_request ? "Gather evidence again" : "Gather evidence now"}</button>
             )}

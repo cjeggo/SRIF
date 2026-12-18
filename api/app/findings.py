@@ -108,6 +108,9 @@ def refresh(db: Session, app: Application) -> dict:
             for key, v in vulns.items():
                 k = (key, *comp, repo)
                 f = existing.get(k)
+                if f and f.state == "false_positive":  # a person judged it: a scan never reopens it or gives it a rating again
+                    seen.add(k)
+                    continue
                 if not f:
                     f = Finding(application_id=app.id, source=SOURCE, source_id=key, ecosystem=comp[0], component=comp[1],
                                 version=comp[2], repository=repo, first_seen=t)

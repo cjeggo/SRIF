@@ -86,6 +86,8 @@ def ingest(db, application_id: int, source: str, repo: str, sha: str, items: lis
             continue
         seen.add(key)
         f = existing.get(key)
+        if f is not None and f.state == "false_positive":  # a person judged it: a scan never reopens it or gives it a rating again
+            continue
         if f is None:
             db.add(Finding(application_id=application_id, source=source, repository=repo, commit_sha=sha, manifest_paths=it.get("manifest_paths") or [it["component"]],
                            first_seen=t, last_seen=t, observed_at=t, **{k: it[k] for k in ("source_id", "kind", "ecosystem", "component", "version", "title", "severity_label", "location")},

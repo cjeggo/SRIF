@@ -6,7 +6,7 @@ from pydantic import BaseModel
 from sqlalchemy import func
 from sqlalchemy.orm import Session, defer
 
-from . import config, cve, cvss, deadline, enrich, fixdate, gitlab, gitlab_vulns, jira, ladder
+from . import config, cve, cvss, deadline, enrich, fixdate, gitlab, gitlab_vulns, jira, ladder, pentest_store
 from . import findings as fnd
 from . import risk as meth
 from .auth import ACCEPTERS, SECURITY, WRITERS, audit, current_user, require
@@ -25,7 +25,7 @@ def finding_out(f: Finding, app_name: str) -> dict:
         "cve_id": f.cve_id, "vuln_ids": f.vuln_ids, "title": f.title, "ecosystem": f.ecosystem, "component": f.component,
         "version": f.version, "fixed_version": deadline.fix_version(f), "repository": f.repository, "manifest_paths": f.manifest_paths,
         "commit_sha": f.commit_sha, "kind": f.kind, "location": f.location, "cvss_score": f.cvss_score, "severity_label": f.severity_label, "kev": f.kev,
-        "kev_date_added": f.kev_date_added, "kev_detail": f.kev_detail or {}, "state": f.state, "first_seen": f.first_seen, "last_seen": f.last_seen,
+        "kev_date_added": f.kev_date_added, "kev_detail": f.kev_detail or {}, "state": f.state, "false_positive": (f.detail or {}).get("false_positive"), "first_seen": f.first_seen, "last_seen": f.last_seen,
         "observed_at": f.observed_at, "rem_state": f.rem_state, "rem_channel": f.rem_channel, "rem_evidence": f.rem_evidence or [], "rem_by": f.rem_by, "severity": bucket(f),
     }
 
@@ -194,7 +194,7 @@ def _find(db: Session, offset: int = 0, limit: int = 2000, hide_duplicates: bool
     runs = _test_summary(db)  # finding id -> latest DSARI test and latest AI code review, and every test's verdict (needed here: a proven exploit moves a finding up the list)
     def proven(f: Finding) -> bool:
         return (f.id in runs or f.source in ("strix-app", "strix-dast")) and ladder.risk_state(ladder.build(f.source, runs.get(f.id, {}).get("runs", []))["headline"]) == "exploitable"
-    rows = sorted(st, key=lambda r: (max(rank.get(bucket(r[0]), 5) - (1 if proven(r[0]) else 0), 0), not r[0].kev, -(r[0].cvss_score or 0), r[0].source_id, r[0].id))  # a finding shown exploitable counts one level higher, as in the risk method
+    rows = sorted(st, key=lambda r: (r[0].state == "false_positive", max(rank.get(bucket(r[0]), 5) - (1 if proven(r[0]) else 0), 0), not r[0].kev, -(r[0].cvss_score or 0), r[0].source_id, r[0].id))  # a finding shown exploitable counts one level higher, as in the risk method
     want = {s for s in severity.lower().split(",") if s}  # severity is derived, so it is filtered here, before paging
     if want:
         rows = [r for r in rows if bucket(r[0]) in want]
@@ -344,6 +344,44 @@ def evidence_request(finding_id: int, db: Session = Depends(get_db), user: User 
     audit(db, user, "findings.evidence_request", f"finding:{f.id}", {"state": r.state})
     db.commit()
     return _ev(r)
+
+
+class FpIn(BaseModel):
+    reason: str
+
+
+@router.post("/findings/{finding_id}/false-positive")
+def mark_false_positive(finding_id: int, b: FpIn, db: Session = Depends(get_db), user: User = Depends(require(*SECURITY))):
+    """A person judges the finding wrong. It stays, struck through and unrated, at the bottom of the list; who and when are kept, with the rating it had, so it can be undone."""
+    f = db.get(Finding, finding_id)
+    if not f:
+        raise HTTPException(404, "Finding not found")
+    if f.state == "false_positive":
+        raise HTTPException(409, "Already marked as a false positive")
+    if not b.reason.strip():
+        raise HTTPException(422, "A reason is required")
+    f.detail = {**(f.detail or {}), "false_positive": {"by": user.username, "at": now().isoformat(), "reason": b.reason.strip()[:300], "was_state": f.state,
+                                                      "was_severity": f.severity_label, "was_cvss": f.cvss_score}}
+    f.state, f.severity_label, f.cvss_score = "false_positive", "", None
+    audit(db, user, "finding.false_positive", f"finding:{f.id}", {"reason": b.reason.strip()[:300]})
+    db.commit()
+    pentest_store.rerate(db, [f.id])
+    return {"ok": True}
+
+
+@router.delete("/findings/{finding_id}/false-positive")
+def clear_false_positive(finding_id: int, db: Session = Depends(get_db), user: User = Depends(require(*SECURITY))):
+    """Not a false positive after all: the rating and the state it had come back."""
+    f = db.get(Finding, finding_id)
+    fp = (f.detail or {}).get("false_positive") if f else None
+    if not f or f.state != "false_positive" or not fp:
+        raise HTTPException(404, "This finding is not marked as a false positive")
+    f.state, f.severity_label, f.cvss_score = fp.get("was_state") or "open", fp.get("was_severity") or "", fp.get("was_cvss")
+    f.detail = {**f.detail, "false_positive": None, "false_positive_cleared": {"by": user.username, "at": now().isoformat(), "was": fp}}
+    audit(db, user, "finding.false_positive_cleared", f"finding:{f.id}", {})
+    db.commit()
+    pentest_store.rerate(db, [f.id])
+    return {"ok": True}
 
 
 @router.post("/findings/{finding_id}/test-exploitability", status_code=201)

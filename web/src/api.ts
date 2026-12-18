@@ -74,7 +74,7 @@ export type Finding = {
   id: number; application_id: number; application: string; source: string; source_id: string; cve_id: string | null;
   kind: string; location: string; vuln_ids: string[]; title: string; ecosystem: string; component: string; version: string; fixed_version: string;
   repository: string; manifest_paths: string[]; commit_sha: string; cvss_score: number | null; severity_label: string;
-  kev: boolean; kev_date_added: string; state: string; also_found_by?: string[]; duplicate?: boolean; tested?: { dsari?: TestBit; review?: TestBit; best?: Rung }; evidence?: EvidenceReq | null;
+  kev: boolean; kev_date_added: string; state: string; false_positive?: { by: string; at: string; reason: string } | null; also_found_by?: string[]; duplicate?: boolean; tested?: { dsari?: TestBit; review?: TestBit; best?: Rung }; evidence?: EvidenceReq | null;
   clock?: Clock;
   in_risks?: { id: number; title: string; status: string; expires_on: string | null; expired: boolean }[];
   kev_detail: { added?: string; due?: string; ransomware?: string; action?: string; name?: string }; first_seen: string; last_seen: string; observed_at: string; rem_state: string; rem_channel: string; rem_evidence: string[]; rem_by: string; severity: string;

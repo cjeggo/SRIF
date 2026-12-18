@@ -81,3 +81,23 @@ def test_a_build_cycle_never_starts_while_evidence_requests_wait_and_a_failed_bu
     monkeypatch.setattr(config, "get", lambda k, _g=config.get: "on" if k == "dsari.build_cycle" else _g(k))
     onboard.tick(db)
     assert b.build_state == ""  # nothing started: a read is waiting
+
+
+def test_false_positive_is_marked_unrated_sorts_last_and_a_scan_never_reopens_it(db):
+    from types import SimpleNamespace
+    from app import routes_risk, scans
+    a = Application(name="X", product="x")
+    db.add(a)
+    db.flush()
+    f = Finding(application_id=a.id, source="semgrep", kind="code", source_id="R1", ecosystem="code", component="c", version="", repository="g/r", title="t", severity_label="High", location="a.py:1")
+    g = Finding(application_id=a.id, source="semgrep", kind="code", source_id="R2", ecosystem="code", component="c", version="", repository="g/r", title="u", severity_label="Low", location="b.py:1")
+    db.add_all([f, g])
+    db.flush()
+    routes_risk.mark_false_positive(f.id, routes_risk.FpIn(reason="test file"), db, SimpleNamespace(username="sam"))
+    assert f.state == "false_positive" and f.severity_label == "" and f.detail["false_positive"]["by"] == "sam" and f.detail["false_positive"]["was_severity"] == "High"
+    total, rows = routes_risk._find(db, 0, 50, False, None, "", "", "", "", "", False, "", "", "", "", "")
+    assert [r["source_id"] for r in rows] == ["R2", "R1"]  # the false positive drops to the bottom
+    scans.ingest(db, a.id, "semgrep", "g/r", "abc", [{"source_id": "R1", "kind": "code", "ecosystem": "code", "component": "c", "version": "", "title": "t", "severity_label": "High", "location": "a.py:1"}])
+    assert f.state == "false_positive" and f.severity_label == ""
+    routes_risk.clear_false_positive(f.id, db, SimpleNamespace(username="sam"))
+    assert f.state == "open" and f.severity_label == "High"
