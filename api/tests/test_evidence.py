@@ -24,8 +24,9 @@ def test_escalation_reads_first_builds_only_if_weak_and_only_suggests_external_d
 
 
 def test_what_is_worth_testing_and_who_goes_first():
-    assert ev.wanted({"kind": "dependency", "kev": True}) and ev.wanted({"kind": "code", "kev": True})  # only a known exploit, for now
-    assert not ev.wanted({"kind": "code"}) and not ev.wanted({"kind": "dependency", "cvss_score": 9.8}) and not ev.wanted({"kind": "container", "cvss_score": 7.5})
+    assert ev.wanted({"kind": "dependency", "kev": True}) and ev.wanted({"kind": "code", "kev": True})  # a known exploit
+    assert ev.wanted({"kind": "dependency", "cvss_score": 9.8}) and ev.wanted({"kind": "code", "severity_label": "High"})  # and every critical and high one source can speak to (2026-12-18)
+    assert not ev.wanted({"kind": "code"}) and not ev.wanted({"kind": "dependency", "cvss_score": 6.9}) and not ev.wanted({"kind": "container", "cvss_score": 9.5})
     from types import SimpleNamespace as N
     q = [(N(id=1, origin="auto"), N(kev=True, cvss_score=9.0)), (N(id=2, origin="auto"), N(kev=False, cvss_score=9.8)), (N(id=3, origin="manual"), N(kev=False, cvss_score=3.0))]
     assert [r.id for r, f in sorted(q, key=lambda x: ev.order_key(*x))] == [3, 1, 2]  # a person's request, then known exploited, then the higher score
@@ -139,15 +140,35 @@ def test_a_read_is_one_run_per_repository_for_every_waiting_finding(db, monkeypa
     for f in (f1, f2, other):
         ev.request(db, f, "auto")
     ev.dispatch(db, auto_ok=True)
-    a = db.query(Assessment).one()
-    assert a.kind == "code-review" and a.target == "g/r" and a.config["claim_ids"] == [f1.id, f2.id]  # one pull of g/r for both; the other repository waits for its own run
+    runs = {x.target: x for x in db.query(Assessment)}
+    assert set(runs) == {"g/r", "g/other"} and all(x.kind == "code-review" for x in runs.values())
+    assert runs["g/r"].config["claim_ids"] == [f1.id, f2.id]  # one pull of g/r for both; the other repository reads at the same time in its own slot
 
 
-def test_backfill_queues_only_known_exploited_open_findings_once(db, monkeypatch):
+def test_reads_fill_the_read_slots_and_a_build_waits_until_the_applications_other_findings_are_read(db, monkeypatch):
+    from app.models import Assessment, Finding
+    monkeypatch.setattr(ev.config, "get", lambda k: {"dsari.read_slots": "2", "dsari.auto_evidence_settle_minutes": "0"}.get(k, ""))
+    ap, f1 = mk(db)
+    fs = [f1] + [Finding(application_id=ap.id, source="semgrep", kind="code", source_id=f"R{i}", ecosystem="code", component="c", version="", repository=f"g/r{i}", title="t", cvss_score=9.0) for i in range(3)]
+    db.add_all(fs[1:])
+    db.add(Assessment(application_id=ap.id, target="g/r", environment="repository", profile="scan", kind="sandbox-dast", status="completed", config={"kind": "sandbox-dast", "target": "g/r"}))
+    db.flush()
+    for f in fs:
+        ev.request(db, f, "manual")
+    ev.dispatch(db, auto_ok=True)
+    assert db.query(Assessment).filter_by(kind="code-review").count() == 2  # two read slots, the other two repositories wait
+    a = db.query(Assessment).filter_by(kind="code-review").all()
+    for x in a:
+        x.status = "completed"
+    ev.settle(db)
+    assert db.query(Assessment).filter_by(kind="sandbox-dast", status="queued").count() == 0  # nothing builds while findings of this application still wait to be read
+
+
+def test_backfill_queues_known_exploited_and_critical_or_high_findings_once(db, monkeypatch):
     from app.models import EvidenceRequest, Finding
     ap, f = mk(db)
     f.kev = True
-    db.add(Finding(application_id=ap.id, source="semgrep", kind="code", source_id="R9", ecosystem="code", component="c", version="", repository="g/r", title="no known exploit", cvss_score=9.9))
+    db.add(Finding(application_id=ap.id, source="semgrep", kind="code", source_id="R9", ecosystem="code", component="c", version="", repository="g/r", title="no known exploit", cvss_score=5.9))  # medium: waits for phase 4
     db.flush()
     monkeypatch.setattr("app.routes_risk._overlaps", lambda db: {})
     assert ev.discover(db) == 1 and ev.discover(db) == 0  # every open finding, not just new ones; and a second press queues nothing more

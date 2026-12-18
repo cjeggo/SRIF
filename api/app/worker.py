@@ -30,14 +30,18 @@ def log(db, a: Assessment, line: str):
     db.commit()
 
 
+LANE = os.environ.get("WORKER_LANE", "build")  # build: everything but reads (sandbox runs, pentests, builds) | read: targeted and AI SAST reads | tick: no jobs, only automatic evidence
+WID = os.environ.get("WORKER_ID", LANE)  # stable per service, so a restart only fails the runs this worker itself left behind
+
+
 def claim(db) -> Assessment | None:
-    limit = int(config.get("strix.max_concurrent") or 1)
-    if db.query(Assessment).filter_by(status="running").count() >= limit:
-        return None
-    a = db.query(Assessment).filter_by(status="queued").order_by(Assessment.id).with_for_update(skip_locked=True).first()
+    q = db.query(Assessment).filter_by(status="queued")
+    q = q.filter(Assessment.kind.in_(evidence.READ_KINDS)) if LANE == "read" else q.filter(~Assessment.kind.in_(evidence.READ_KINDS))
+    a = q.order_by(Assessment.id).with_for_update(skip_locked=True).first()
     if a:
         a.status, a.started_at, a.runner = "running", now(), "strix-dast" if a.kind == "strix" else scans.KINDS.get(a.kind, {}).get("source", a.kind)  # code-review has no scan-kind entry
-        log(db, a, f"Claimed by worker. Profile {a.profile}, target {a.target} ({a.environment}).")
+        a.config = {**(a.config or {}), "worker": WID}
+        log(db, a, f"Claimed by worker {WID}. Profile {a.profile}, target {a.target} ({a.environment}).")
     return a
 
 
@@ -1326,7 +1330,9 @@ def main():
     while True:
         try:
             with SessionLocal() as db:
-                for a in db.query(Assessment).filter_by(status="running"):  # left behind by a previous worker
+                for a in db.query(Assessment).filter_by(status="running"):  # left behind by a previous worker of this id (the others are still working)
+                    if (a.config or {}).get("worker", "build") != WID:
+                        continue
                     a.status, a.finished_at = "failed", now()
                     a.log += "Worker restarted while this job was running.\n"
                 db.commit()
@@ -1336,7 +1342,7 @@ def main():
     while True:
         try:
             with SessionLocal() as db:
-                a = claim(db)
+                a = claim(db) if LANE != "tick" else None
                 if a:
                     try:
                         {"strix": run_pentest, "dynamic": run_dynamic, "app-test": run_app_test, "sandbox-dast": run_app_test, "code-review": run_code_review, "ai-sast": run_ai_sast, "exploit": run_exploit_live}.get(a.kind, run_repo_scan)(db, a)
@@ -1353,11 +1359,13 @@ def main():
                     continue
         except Exception:
             traceback.print_exc()
-        try:
-            autosync.tick()  # idle: the daily sync of one application, if one is due
-        except Exception:
-            traceback.print_exc()
-        evidence.safe_tick()  # idle: automatic evidence, and requests people made by hand
+        if LANE == "build":
+            try:
+                autosync.tick()  # idle: the daily sync of one application, if one is due
+            except Exception:
+                traceback.print_exc()
+        if LANE == "tick":
+            evidence.safe_tick()  # automatic evidence and requests people made by hand: one process only, so a run is never started twice, and never held up by a long run
         time.sleep(POLL_SECONDS)
 
 

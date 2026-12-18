@@ -22,15 +22,34 @@ services:
     depends_on:
       db: {condition: service_healthy}
 
-  worker:
+  # Lanes (2026-12-18): one process runs one job, so slots are processes. worker = builds and sandbox runs, worker-read* = cheap source reads in parallel, worker-tick = automatic evidence only.
+  worker: &worker
     restart: unless-stopped
     build: {context: ./api, dockerfile: Dockerfile.worker}
-    environment:
+    environment: &workerenv
       DATABASE_URL: postgresql+psycopg://srif:${POSTGRES_PASSWORD}@db/srif
       SECRET_KEY: ${SECRET_KEY}
       DEMO_PASSWORD: ${DEMO_PASSWORD}
+      WORKER_LANE: build
+      WORKER_ID: build
     depends_on:
       db: {condition: service_healthy}
+
+  worker-tick:
+    <<: *worker
+    environment: {<<: *workerenv, WORKER_LANE: tick, WORKER_ID: tick}
+
+  worker-read1:
+    <<: *worker
+    environment: {<<: *workerenv, WORKER_LANE: read, WORKER_ID: read1}
+
+  worker-read2:
+    <<: *worker
+    environment: {<<: *workerenv, WORKER_LANE: read, WORKER_ID: read2}
+
+  worker-read3:
+    <<: *worker
+    environment: {<<: *workerenv, WORKER_LANE: read, WORKER_ID: read3}
 
   web:
     restart: unless-stopped

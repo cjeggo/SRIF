@@ -46,8 +46,13 @@ def pause(db) -> float:
 
 
 def wanted(f: dict) -> bool:
-    """Only vulnerabilities with a known exploit (the KEV list) for now (user, 2026-12-17). Code findings, and vulnerabilities with no known exploit or a novel exposure, wait for MVP phase 4."""
-    return bool(f.get("kev"))
+    """Known-exploited findings, and (user, 2026-12-18) every critical and high one that source code can speak to: a container image's OS packages cannot be read from the repository.
+    Medium and below, and a novel exposure with no finding, wait for MVP phase 4."""
+    if f.get("kev"):
+        return True
+    sev = f.get("cvss_score")
+    high = sev >= 7 if sev is not None else str(f.get("severity_label") or "").lower() in ("critical", "high")
+    return bool(high and f.get("kind") != "container")
 
 
 def next_step(source: str, runs: list[dict], tried: list[int], has_sandbox: bool) -> tuple[int | None, str]:
@@ -135,7 +140,7 @@ def settle(db):
         r.updated_at = now()
 
 
-def discover(db, since: datetime | None = None) -> int:
+def discover(db, since: datetime | None = None, apps: list[int] | None = None) -> int:
     """Findings of the deduplicated list that deserve evidence and have no request yet: the ones first seen since `since`, or every open one when it is None (the one-off
     backfill of what was onboarded before automatic evidence). Returns how many were queued."""
     from .routes_risk import _also, _is_duplicate, _overlaps
@@ -144,28 +149,48 @@ def discover(db, since: datetime | None = None) -> int:
     live = {i for (i,) in db.query(Application.id).filter(Application.status == "active")}
     n = 0
     for f in db.query(Finding).filter(Finding.state == "open", *([Finding.first_seen >= since] if since else [])):
-        if f.application_id not in live:
+        if f.application_id not in live or (apps and f.application_id not in apps):
             continue
         if f.id in have or _is_duplicate(f, _also(idx, f)) or not f.repository:
             continue
-        if wanted(dict(kind=f.kind, kev=f.kev, cvss_score=f.cvss_score)):
+        if wanted(dict(kind=f.kind, kev=f.kev, cvss_score=f.cvss_score, severity_label=f.severity_label)):
             request(db, f, "auto")
             n += 1
     return n
 
 
+READ_KINDS = ("code-review", "ai-sast")  # cheap, source only: their own lane, so a finding never waits for another's whole ladder
+
+
+def lanes(db) -> tuple[int, int]:
+    """(read runs, build runs) queued or running."""
+    kinds = [k for (k,) in db.query(Assessment.kind).filter(Assessment.status.in_(ACTIVE))]
+    reads = sum(1 for k in kinds if k in READ_KINDS)
+    return reads, len(kinds) - reads
+
+
 def dispatch(db, auto_ok: bool):
-    """Start the next request when nothing else is queued or running."""
-    if db.query(Assessment.id).filter(Assessment.status.in_(ACTIVE)).first():
-        return
+    """Start every request that has a free slot: reads (rung 1) go in parallel up to dsari.read_slots, one build (rung 2, the application) at a time. A build waits until the
+    application's other findings have been read too, so one sandbox run covers all of them instead of a mix of 'gathering' and 'pending'."""
+    reads, builds = lanes(db)
+    read_slots, build_slots = int(config.get("dsari.read_slots") or 3), 1
     rows = [(r, db.get(Finding, r.finding_id)) for r in db.query(EvidenceRequest).filter_by(state="queued")]
     for r, f in sorted(rows, key=lambda x: order_key(*x)):
+        if r.state != "queued":  # started in this pass, in another request's batch
+            continue
         if r.origin == "auto" and (not auto_ok or not settled(r)):
             continue
         rung, why = next_step(f.source, _runs(db, [f.id]).get(f.id, {}).get("runs", []), r.tried or [], _has_sandbox(db, r.application_id))
         if rung is None:
             r.state, r.stop_reason, r.updated_at = "stopped", why, now()
             continue
+        if rung == 1 and reads >= read_slots:
+            continue
+        if rung == 2:
+            reading = any(x.application_id == r.application_id and x is not r and ((x.state == "running" and (x.tried or [])[-1:] == [1]) or (x.state == "queued" and (x.origin != "auto" or settled(x))
+                          and next_step(fx.source, _runs(db, [fx.id]).get(fx.id, {}).get("runs", []), x.tried or [], True)[0] == 1)) for x, fx in rows + [(y, db.get(Finding, y.finding_id)) for y in db.query(EvidenceRequest).filter_by(state="running", application_id=r.application_id)])
+            if builds >= build_slots or reading:
+                continue
         ready = [(x, fx) for x, fx in rows if x.application_id == r.application_id and x.state == "queued" and settled(x) and (x is r or x.origin == "auto" or r.origin == "manual")
                  and (x is r or (next_step(fx.source, _runs(db, [fx.id]).get(fx.id, {}).get("runs", []), x.tried or [], True)[0] == rung and (rung == 2 or fx.repository == f.repository)))]
         batch = sorted(ready, key=lambda y: (tier(y[1]), *order_key(*y)))[:BATCH]  # one pull (rung 1: one repository) or one build (rung 2: the application) for everything ready, most severe first, up to what a run can try
@@ -185,7 +210,7 @@ def dispatch(db, auto_ok: bool):
         for x in group:
             x.state, x.assessment_id, x.tried, x.stop_reason, x.updated_at = "running", a.id, [*(x.tried or []), rung], "", now()
         db.commit()
-        return
+        reads, builds = reads + (rung == 1), builds + (rung == 2)
 
 
 def tick():

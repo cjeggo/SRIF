@@ -74,7 +74,7 @@ def classify(a: Assessment) -> tuple[str, str]:
 def start(db, app: Application, who: str, target: str = "") -> Assessment | None:
     """Queue one cycle for the application. None when it has no repository yet or a sandbox run is already active."""
     repos = sorted(db.scalars(select(Observation.repository).where(Observation.application_id == app.id).distinct()))
-    if not repos or db.query(Assessment).filter(Assessment.status.in_(ACTIVE)).first():
+    if not repos or evidence.lanes(db)[1]:  # a read in progress does not stop a build cycle (own lane)
         return None
     done = {r: db.query(func.max(Assessment.id)).filter(Assessment.kind.in_(("dynamic", "exploit", "sandbox-dast")), Assessment.target == r, Assessment.status == "completed").scalar() or 0 for r in repos}  # the repository whose run last completed (a Strix run reached the application through it)
     prev = db.get(Assessment, app.build_run_id) if app.build_state in ("close", "failed") and app.build_run_id else None

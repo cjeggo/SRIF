@@ -16,6 +16,7 @@ services:
       EXEC_CPUS: ${EXEC_CPUS:-2}
       EXEC_MEMORY: ${EXEC_MEMORY:-2g}
       EXEC_MAX_ENVS: ${EXEC_MAX_ENVS:-2}
+      EXEC_STRIX_MAX_RUNS: ${EXEC_STRIX_MAX_RUNS:-4}  # 3 parallel source reads + the Strix run of one sandbox (each is a ~400 MB container)
       EXEC_PROXY_HOST: ${EXEC_PROXY_HOST:-172.17.0.1}  # docker0 address, as seen from a build
       EXEC_REGISTRY_CEILING: ${EXEC_REGISTRY_CEILING:-}  # optional: hosts SRIF's allow-list may never exceed
       EXEC_STRIX_WORKDIR: /home/srif/strix-work
