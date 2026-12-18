@@ -710,7 +710,7 @@ def run_review_batch(db, a: Assessment):
     token, base = config.get("gitlab.token"), config.get("gitlab.url").rstrip("/")
     if not token:
         raise Stop("GitLab token is not configured (Admin > Settings).")
-    fs = [dict(id=f.id, kind=f.kind, title=f.title, component=f.component, location=f.location, source_id=f.source_id, cvss_score=f.cvss_score, kev=f.kev)
+    fs = [dict(id=f.id, kind=f.kind, title=f.title, component=f.component, location=f.location, source_id=f.source_id, cvss_score=f.cvss_score, kev=f.kev, severity_label=f.severity_label)
           for f in db.query(Finding).filter(Finding.id.in_(a.config["claim_ids"]), Finding.state == "open")]
     claims = extdast.pick_claims(fs)
     if not claims:
@@ -1141,7 +1141,7 @@ def strix_app(db, a: Assessment, entry, ex: compute.Executor, env_id: str, p: di
             services.setdefault(sv["name"], {"repository": "", "application_id": None, "standin": True})
         claims = []
         if a.kind == "sandbox-dast":  # rung 2 of the evidence ladder: the open findings of the applications built here are tried too, and only what the run says it tried can become evidence
-            fs = [dict(id=f.id, kind=f.kind, title=f.title, component=f.component, location=f.location, source_id=f.source_id, cvss_score=f.cvss_score, kev=f.kev)
+            fs = [dict(id=f.id, kind=f.kind, title=f.title, component=f.component, location=f.location, source_id=f.source_id, cvss_score=f.cvss_score, kev=f.kev, severity_label=f.severity_label)
                   for f in db.query(Finding).filter(Finding.application_id.in_(sorted({v["application_id"] for v in services.values() if v["application_id"]}) or [0]), Finding.state == "open")
                   if not a.config.get("claim_ids") or f.id in a.config["claim_ids"]]  # an automatic run is given its batch; a person's run tries the worst open findings
             claims = extdast.pick_claims(fs)
@@ -1264,7 +1264,7 @@ def run_pentest(db, a: Assessment):
         a.config = {**c, "model": entry.name}
         log(db, a, f"Strix run {run_id} provisioned, black box, live (scan mode {scan_mode}, max budget ${max_budget:.2f}, {timeout_min} min limit). Reach: {llm_host or 'no model host'} and {chk['host']} only.")
         apps = [x for x in db.query(Application) if x.product and x.product.lower() == (a.product or "").lower()]
-        fs = [dict(id=f.id, kind=f.kind, title=f.title, component=f.component, location=f.location, source_id=f.source_id, cvss_score=f.cvss_score, kev=f.kev)
+        fs = [dict(id=f.id, kind=f.kind, title=f.title, component=f.component, location=f.location, source_id=f.source_id, cvss_score=f.cvss_score, kev=f.kev, severity_label=f.severity_label)
               for f in db.query(Finding).filter(Finding.application_id.in_([x.id for x in apps] or [0]), Finding.state == "open")]
         claims = extdast.pick_claims(fs)  # claims are on by default: they are the only way a negative becomes evidence
         a.config = {**a.config, "claims": claims}

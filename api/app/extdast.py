@@ -21,7 +21,8 @@ def pick_claims(findings: list[dict]) -> list[dict]:
     """Which open findings a pentest should be asked to try: ones an outsider could plausibly reach (code findings, and dependencies that are known
     exploited or serious), worst first, capped. findings: dicts with id, kind, title, component, location, source_id, cvss_score, kev."""
     def reachable(f):
-        return f["kind"] == "code" or f.get("kev") or (f.get("cvss_score") or 0) >= 7
+        sc = f.get("cvss_score")  # a finding with no score is judged by its label, as evidence.wanted does, or the two disagree and a whole batch fails
+        return f["kind"] == "code" or f.get("kev") or (sc >= 7 if sc is not None else str(f.get("severity_label") or "").lower() in ("critical", "high"))
     lib = lambda f: f["kind"] != "code" and not f.get("kev")  # a plain dependency flaw: last, and only a few
     ranked, picked, deps = sorted((f for f in findings if reachable(f)), key=lambda f: (lib(f), not f.get("kev"), -(f.get("cvss_score") or 0), f["id"])), [], 0
     for f in ranked:

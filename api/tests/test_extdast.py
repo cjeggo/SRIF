@@ -250,3 +250,8 @@ def test_adopt_prose_takes_only_a_quote_that_is_really_in_the_report():
     said = x.adopt_prose({}, good, rep)
     assert 1 in said and said[1]["state"] == "attempted" and 2 not in said
     assert x.adopt_prose({1: {"state": "exploited", "said": "x"}}, good, rep)[1]["state"] == "exploited"  # the run's own statement is never replaced
+
+
+def test_unscored_critical_is_claimed():
+    f = dict(id=1, kind="dependency", title="t", component="c", location="", source_id="CVE-1", cvss_score=None, kev=False, severity_label="critical")
+    assert len(x.pick_claims([f])) == 1 and not x.pick_claims([{**f, "severity_label": "medium"}])
