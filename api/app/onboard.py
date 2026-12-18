@@ -2,6 +2,7 @@
 States (Application.build_state): '' untried | building | buildable | close | failed | given_up.
 A cycle is one Sandbox DAST run in build-only mode (no Strix) with up to ATTEMPTS plan revisions. 'close' = it got as far as deploying but the checks never passed:
 a person says continue (another cycle) or give up. 'failed' = it never got past building; it is retried only on request."""
+import re
 from datetime import date
 
 from sqlalchemy import select
@@ -16,6 +17,9 @@ ACTIVE = ("queued", "running")
 def classify(a: Assessment) -> tuple[str, str]:
     """(state, note) of a finished cycle run, from what it did."""
     if a.status == "completed":
+        m = re.findall(r"(\d+) of (\d+) probes passed", a.log or "")
+        if m and m[-1][0] != m[-1][1]:  # it started, but a check failed: not replayable (retained_plan wants every probe passed), so a person decides (run 143: a client library was the entry repository)
+            return "close", f"it built and started, but only {m[-1][0]} of {m[-1][1]} checks passed"
         return "buildable", "built and started; its checks passed"
     log = a.log or ""
     why = next((ln.split("Why:", 1)[1].strip() for ln in log.splitlines() if "Why:" in ln), "")[:300]
@@ -28,18 +32,20 @@ def classify(a: Assessment) -> tuple[str, str]:
     return "failed", why or "it never got past building"
 
 
-def start(db, app: Application, who: str) -> Assessment | None:
+def start(db, app: Application, who: str, target: str = "") -> Assessment | None:
     """Queue one cycle for the application. None when it has no repository yet or a sandbox run is already active."""
     repos = sorted(db.scalars(select(Observation.repository).where(Observation.application_id == app.id).distinct()))
     if not repos or db.query(Assessment).filter(Assessment.status.in_(ACTIVE)).first():
         return None
     done = {r: db.query(Assessment.id).filter(Assessment.kind.in_(("dynamic", "exploit")), Assessment.target == r, Assessment.status == "completed").scalar() or 0 for r in repos}
-    target = sorted(repos, key=lambda r: -done[r])[0]  # the entry repository: the one that last built, else the first
+    prev = db.get(Assessment, app.build_run_id) if app.build_state in ("close", "failed") and app.build_run_id else None
+    if target not in repos:  # asked for, else a continued cycle stays on its repository, else the one that last built, else the first
+        target = prev.target if prev and prev.target in repos else sorted(repos, key=lambda r: -done[r])[0]
     a = Assessment(application_id=app.id, target=target, environment="repository", profile="standard", kind="sandbox-dast", initiator=who,
                    justification="Post-onboarding build cycle: can this application be built and started in a sandbox?",
                    config={"kind": "sandbox-dast", "target": target, "application": app.name, "testing_policy": app.testing_policy, "build_only": True,
                            "max_attempts": ATTEMPTS, "max_minutes": 150, "authorised_by": who, "authorised_on": str(date.today())})
-    if app.build_state in ("close", "failed") and app.build_run_id:  # continue: start from the last plan of the run that stopped, not from the analysis
+    if prev and prev.target == target:  # continue: start from the last plan of the run that stopped, not from the analysis
         a.config = {**a.config, "resume_from": app.build_run_id}
     db.add(a)
     db.flush()

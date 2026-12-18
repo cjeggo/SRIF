@@ -52,6 +52,8 @@ def test_build_cycle_outcome_is_read_from_what_the_run_did(db):
     assert a.build_state == "close"
     assert onboard.start(db, a, "ciso").config["resume_from"] == run.id  # continue = from the last plan of the run that stopped
     run2 = Assessment(application_id=a.id, target="g/mp", environment="repository", profile="s", kind="sandbox-dast", status="failed", log="Stage: building\nWhy: no Dockerfile")
+    run3 = Assessment(application_id=a.id, target="g/mp", environment="repository", profile="s", kind="sandbox-dast", status="completed", log="Sandbox checks: 1 of 2 probes passed.")
+    assert onboard.classify(run3)[0] == "close"  # started, but not every check passed
     assert onboard.classify(run2) == ("failed", "no Dockerfile")
     run2.status = "completed"
     assert onboard.classify(run2)[0] == "buildable"
