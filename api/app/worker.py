@@ -944,6 +944,9 @@ def run_dynamic(db, a: Assessment):
                     os.makedirs(os.path.join(src, ".srif"), exist_ok=True)
                     with open(os.path.join(src, path), "w") as fh:
                         fh.write(text)
+                    keep(db, a, os.path.basename(path), text)  # stored again under this run, or a replay of a replay finds no recipe (HostedPage run 163)
+                if hit[3]:
+                    keep(db, a, "standins.json", json.dumps(hit[3]))
                 if not rerrs and (not df or os.path.isfile(os.path.join(src, df))):
                     retained, proposed, basis = hit[1], hit[0], f"the plan that worked in run id {hit[1]} (retained)"
                     a.config = {**a.config, "standins": hit[3], "sibling_dockerfiles": hit[4]}
