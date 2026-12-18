@@ -845,12 +845,19 @@ def run_ai_sast(db, a: Assessment):
         shutil.rmtree(work, ignore_errors=True)
 
 
-def retained_plan(db, target: str) -> tuple[dict, int, dict, list, dict] | None:
+def retained_plan(db, target: str, resume: int = 0) -> tuple[dict, int, dict, list, dict] | None:
     """The plan of the latest run of this repository that actually worked: a build check whose probes all passed, or a DSARI test whose sandbox checks all passed.
     Its plan is stored as evidence (the last attempt's, which is the one that passed). Saves the model's cost, and its non-determinism, on every later run."""
-    for r in db.query(Assessment).filter(Assessment.target == target, Assessment.kind.in_(("dynamic", "exploit", "sandbox-dast")), Assessment.status == "completed").order_by(Assessment.id.desc()).limit(15):
+    if resume:  # a build cycle that is continued starts from where the failed one stopped (its last plan), unless an earlier run of this repository passed
+        hit = retained_plan(db, target)
+        if hit:
+            return hit
+    runs = [db.get(Assessment, resume)] if resume else db.query(Assessment).filter(Assessment.target == target, Assessment.kind.in_(("dynamic", "exploit", "sandbox-dast")), Assessment.status == "completed").order_by(Assessment.id.desc()).limit(15)
+    for r in runs:
+        if not r:
+            continue
         m = re.search(r"(\d+) of (\d+) probes passed", (r.summary if r.kind == "dynamic" else r.log) or "")
-        if not m or m.group(1) != m.group(2) or m.group(1) == "0":
+        if not resume and (not m or m.group(1) != m.group(2) or m.group(1) == "0"):
             continue
         best, plan = -1, None
         ev = {e.name: e.content for e in db.query(EvidenceArtifact).filter(EvidenceArtifact.assessment_id == r.id)}
@@ -916,7 +923,7 @@ def run_dynamic(db, a: Assessment):
         proposed, basis = prepare.prepare(src, bases, subs)
         retained = None
         if not basis.startswith(".srif/plan.json"):  # a plan the team wrote in the repository is theirs; otherwise reuse the last one that worked (a full application test too: re-analysing gave a different set of siblings and a failed build, run 134)
-            hit = retained_plan(db, a.target)
+            hit = retained_plan(db, a.target, int(a.config.get("resume_from") or 0))
             if hit:
                 rp, rerrs = planlib.validate(hit[0], repositories={x.get("repository") for x in hit[0].get("siblings") or [] if isinstance(x, dict)})
                 df = ((rp.get("app") or {}).get("build") or {}).get("dockerfile")

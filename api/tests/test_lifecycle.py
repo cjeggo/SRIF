@@ -50,6 +50,7 @@ def test_build_cycle_outcome_is_read_from_what_the_run_did(db):
     run.status, run.log = "failed", "Stage: building\nStage: deploying\nAttempt 10 failed"
     onboard.finish(db)
     assert a.build_state == "close"
+    assert onboard.start(db, a, "ciso").config["resume_from"] == run.id  # continue = from the last plan of the run that stopped
     run2 = Assessment(application_id=a.id, target="g/mp", environment="repository", profile="s", kind="sandbox-dast", status="failed", log="Stage: building\nWhy: no Dockerfile")
     assert onboard.classify(run2) == ("failed", "no Dockerfile")
     run2.status = "completed"

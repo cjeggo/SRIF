@@ -39,6 +39,8 @@ def start(db, app: Application, who: str) -> Assessment | None:
                    justification="Post-onboarding build cycle: can this application be built and started in a sandbox?",
                    config={"kind": "sandbox-dast", "target": target, "application": app.name, "testing_policy": app.testing_policy, "build_only": True,
                            "max_attempts": ATTEMPTS, "max_minutes": 150, "authorised_by": who, "authorised_on": str(date.today())})
+    if app.build_state in ("close", "failed") and app.build_run_id:  # continue: start from the last plan of the run that stopped, not from the analysis
+        a.config = {**a.config, "resume_from": app.build_run_id}
     db.add(a)
     db.flush()
     app.build_state, app.build_run_id, app.build_note = "building", a.id, ""

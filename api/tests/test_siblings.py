@@ -256,3 +256,28 @@ def test_a_sandbox_dast_run_that_worked_is_the_plan_reused_with_its_sibling_dock
         db.flush()
         hit = worker.retained_plan(db, "g/mp")
         assert hit and hit[1] == r.id and hit[4] == {"de": "FROM x"}
+
+
+def test_a_continued_build_cycle_starts_from_the_last_plan_of_the_run_that_stopped():
+    import json
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from app import worker
+    from app.db import Base
+    from app.models import Application, Assessment, EvidenceArtifact
+    eng = create_engine("sqlite://")
+    Base.metadata.create_all(eng)
+    with sessionmaker(eng)() as db:
+        ap = Application(name="MP", product="p")
+        db.add(ap)
+        db.flush()
+        r = Assessment(application_id=ap.id, target="g/mp", environment="repository", profile="standard", kind="sandbox-dast", status="failed",
+                       log="Sandbox checks: 0 of 2 probes passed.", config={"sibling_dockerfiles": {"de": "FROM y"}})
+        db.add(r)
+        db.flush()
+        for n, v in (("plan.json", 1), ("attempt3/plan.json", 3), ("attempt2/plan.json", 2)):
+            db.add(EvidenceArtifact(assessment_id=r.id, name=n, content=json.dumps({"v": v}), sha256="x"))
+        db.flush()
+        assert worker.retained_plan(db, "g/mp") is None  # nothing passed: normal runs still analyse
+        hit = worker.retained_plan(db, "g/mp", r.id)
+        assert hit[0] == {"v": 3} and hit[4] == {"de": "FROM y"}
