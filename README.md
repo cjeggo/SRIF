@@ -58,6 +58,22 @@ Values live only in `.env` files (mode 600, never committed, never rsynced) and 
 
 SRIF adds zero data retention, no data collection and the allowed-hosts list to every OpenRouter request itself, and passes the same block to Strix as `LLM_EXTRA_BODY`. An entry must be approved (who signed it off, which data it may receive) before anything can use it; changing its model or hosts cancels the approval.
 
+### Which model for which task (suggested, kept up to date as runs accrue)
+
+Setting: Admin > Models, "which model does which task". Numbers are from SRIF's own call log (2026-12-18, `model_calls`; cost is what the provider charged, "not ok" = refused, empty or timed out). They measure cost, volume and reliability of the call, **not** the quality of the answer: quality is judged by whether the plan builds or the claim is confirmed, and no model has had enough runs for that yet. Update this table when a model is swapped or a run settles a question.
+
+| Task | Used now | Calls, cost, not ok | What we know | Suggestion |
+|---|---|---|---|---|
+| Sandbox plan (first plan and revisions) | GLM-5.3 (`srif_standard`) | GLM 228 calls $1.09, 3 not ok; Kimi 164 calls $6.70, 5 not ok; Claude 43 calls $3.19; Qwen 18 calls $0.09 | Kimi plan calls took 5 to 12 minutes and timed out, which is why GLM replaced it. Qwen's plans were very long (about 11k tokens out) and were not used after the early runs. GLM is about 1/8 of Kimi's cost per call. No model has yet produced a reliably building plan on its own: the layered failures (config, schema, ports) dominate | GLM-5.3. Retest Kimi only if plan quality, not speed, becomes the limit |
+| Diagnostician (reads a failed attempt and the repository) | GLM-5.3 | GLM 195 calls $0.22; Kimi 83 calls $1.36, 1 not ok each | Both find the next layer of failure; GLM is far cheaper and faster, so attempts stay near 1.5 minutes of model time | GLM-5.3 |
+| Analysis (can it start alone, what it needs) | GLM-5.3 (`srif_analyse`) | GLM 29 calls $0.06, 2 not ok; Kimi 17 calls $0.23, 4 not ok; Claude 22 calls $0.94; Qwen 9 calls $0.01 | Short JSON answer, any model can do it. Kimi refused or timed out most often. The answer differed between runs (run 134 vs 129): replaying the retained plan matters more than the model | GLM-5.3, or Qwen for cost |
+| Config scout (reads support repos) | GLM-5.3 | GLM 120 calls $0.16; Kimi 7 calls $0.15 | No difference seen | GLM-5.3 |
+| Attack and reasoning (Strix: quick, reason, review; External DAST; Sandbox DAST) | Qwen 4-35B | Strix cost is per run, not in the call log; runs record `config.model` since 2026-12-14 | Cheap, and fine for the code reviews so far (10 of 11 completed). Not yet compared against another model on the same target | Qwen. Try one run each with GLM and Kimi on a target with a known finding before changing |
+| Exploit brief and conclusion, remediation dates, claim reconcile | Qwen / GLM | Qwen 320 remediation-date calls $0.06; Qwen exploit brief 11 and conclusion 8; GLM reconcile 12 | Short, structured, low stakes (code validates the quotes) | Qwen: cheapest that works |
+| SRIF steps needing the strongest reading (reserve) | Claude Sonnet 5.5 | 67 calls $4.15 across plan, analyse | Highest cost per call; needs CISO cover for the data path on OpenRouter models, but Claude has its own approved route | Keep as the fallback when a provider limits or refuses |
+
+Rule of thumb so far: the structured, repeated steps (diagnose, scout, analyse, reconcile, dates) do not need an expensive model, since the controller and code checks catch mistakes; the places a stronger model might pay off are the plan and the attack, and those are the two still unmeasured. To compare fairly, change one task's model at a time and note the run ids here.
+
 ### GitLab tokens (four kinds)
 
 SRIF needs these from GitLab. Create each as described; all are read-only. Tokens go into SRIF's Admin screens (stored encrypted), never into `.env`, the repository or chat.
