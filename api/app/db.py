@@ -1,4 +1,5 @@
 import os
+import re
 
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
@@ -57,10 +58,18 @@ MIGRATIONS = [
 ]
 
 
+def _has_column(c, m: str) -> bool:
+    """True when an 'ALTER TABLE t ADD COLUMN IF NOT EXISTS col' has nothing to do. Even then the ALTER takes a table lock that waits behind the worker's open transaction
+    (a running sandbox run), which kept the API from starting (502, 2026-12-18): ask the catalogue first, take no lock."""
+    k = re.match(r"ALTER TABLE (\w+) ADD COLUMN IF NOT EXISTS (\w+)", m)
+    return bool(k and c.execute(text("select 1 from information_schema.columns where table_name=:t and column_name=:c"), {"t": k.group(1), "c": k.group(2)}).first())
+
+
 def migrate():
     with engine.begin() as c:
         for m in MIGRATIONS:
-            c.execute(text(m))
+            if not _has_column(c, m):
+                c.execute(text(m))
 
 
 def get_db():
