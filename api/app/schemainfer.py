@@ -128,22 +128,27 @@ def parse(src: str) -> list[dict]:
     return out
 
 
+def _n(v, default: int) -> int:
+    """An annotation number; a named constant (length = Foo.MAX_LEN) is not resolved, so the default stands."""
+    return int(v) if str(v).strip().isdigit() else default
+
+
 def _sql_type(f: dict) -> str:
     a, t = f["ann"], re.sub(r"<.*", "", f["type"]).strip().lower()
     col = a.get("Column", {})
     if "Enumerated" in a:
-        return "integer" if "ORDINAL" in a["Enumerated"].get("value", "") else f"varchar({col.get('length', 255)})"
+        return "integer" if "ORDINAL" in a["Enumerated"].get("value", "") else f"varchar({_n(col.get('length'), 255)})"
     if "Lob" in a:
         return "text" if t == "string" else "bytea"
     if "Type" in a or "Convert" in a:  # a custom Hibernate type: its storage is not in the annotations
-        return f"varchar({col.get('length', 255)})"
+        return f"varchar({_n(col.get('length'), 255)})"
     base = JAVA_SQL.get(t)
     if not base:
-        return f"varchar({col.get('length', 255)})"
+        return f"varchar({_n(col.get('length'), 255)})"
     if base == "varchar":
-        return f"varchar({col.get('length', 255)})"
+        return f"varchar({_n(col.get('length'), 255)})"
     if base == "numeric":
-        return f"numeric({col.get('precision', 19)},{col.get('scale', 2)})"
+        return f"numeric({_n(col.get('precision'), 19)},{_n(col.get('scale'), 2)})"
     return base
 
 
@@ -308,6 +313,7 @@ def demo():
     """
     m = build([java])
     t = m["tables"]
+    assert build(['@Entity public class A { @Id private Long id; @Column(name = "s", length = Foo.MAX) private String s; }'])["tables"]["A"]["cols"]["s"]["type"] == "varchar(255)"  # a named constant keeps the default
     assert set(t) == {"Account", "Owner", "Tag", "account_tag"} and t["Account"]["cols"]["email"] == {"type": "varchar(120)", "null": False}
     assert t["Account"]["cols"]["balance"]["type"] == "numeric(12,2)" and "cache" not in t["Account"]["cols"] and t["Account"]["pk"] == ["id"]
     assert ("owner_id", "Owner", "ownerId") in t["Account"]["fks"] and set(t["account_tag"]["cols"]) == {"account_id", "tag_id"}
