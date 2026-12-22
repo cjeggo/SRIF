@@ -44,7 +44,7 @@ def tree(view: str = "path", product: str = "", application_id: int | None = Non
                     repos[path]["application"] = a.name
     if product or application_id:  # only repos that belong to an application of this product; colours then roll up from just those
         repos = {p: i for p, i in repos.items() if i.get("application")}
-    if view == "product":  # my-org > product > application > repository, from the Product field on each application
+    if view == "product":  # all applications > product > application > repository, from the Product field on each application
         by_path = sorted(((r.gitlab_path, a) for a in db.scalars(select(Application).where(Application.status == "active")) for r in a.repositories), key=lambda x: -len(x[0]))
         regrouped, risk = {}, {}
         for path, info in repos.items():
@@ -56,5 +56,5 @@ def tree(view: str = "path", product: str = "", application_id: int | None = Non
             if a:
                 k = f"{a.product or 'No product set'}/{a.name}"
                 risk[k] = worse(risk.get(k, "green"), c)
-        return build_tree(regrouped, risk, "my-org", hoist=False)
-    return build_tree(repos, app_risk, "my-org")
+        return build_tree(regrouped, risk, "All applications", hoist=False)
+    return build_tree(repos, app_risk, "All applications")

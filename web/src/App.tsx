@@ -308,7 +308,7 @@ function Applications({ me, onOpenApp }: { me: Me; onOpenApp: (id: number) => vo
             <input value={editing.repositories.join(", ")} onChange={(e) => setEditing({ ...editing, repositories: e.target.value.split(",").map((s) => s.trim()) })} />
           </label>
           <label className="wide">Supporting repositories (database scripts and the like), one per line: group/repo | what is in it
-            <textarea rows={3} value={sup} onChange={(e) => setSup(e.target.value)} placeholder="my-org/product-b/migration-tools | sql/product-b/prd = schema, sql/product-b/dev = test data" />
+            <textarea rows={3} value={sup} onChange={(e) => setSup(e.target.value)} placeholder="my-org/product-a/migration-tools | sql/prd = schema, sql/dev = test data" />
             <span className="muted small">Given to the Sandbox DAST build as context. They are never scanned and never produce findings.</span>
           </label>
           <label className="wide">Environments (type=url, comma separated; type is dev/test/prod)

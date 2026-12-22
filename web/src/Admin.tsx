@@ -91,13 +91,13 @@ function Registries() {
           <form className="card" onSubmit={save}>
             <h3>{form.id ? "Edit registry" : "Add registry"}</h3>
             <div className="row">
-              <input placeholder="Name, e.g. GitLab Product-A packages" value={form.name} onChange={set("name")} required />
+              <input placeholder="Name, e.g. GitLab product packages" value={form.name} onChange={set("name")} required />
               <select value={form.kind} onChange={set("kind")}>{kinds.map((k) => <option key={k}>{k}</option>)}</select>
               <select value={form.product} onChange={set("product")}><option value="">Shared (all products)</option>{products.map((p) => <option key={p}>{p}</option>)}</select>
               <select value={form.purpose} onChange={set("purpose")}><option value="packages">packages</option><option value="images">images</option><option value="both">both</option></select>
             </div>
             <div className="row">
-              <input className="grow" placeholder="https:// URL, e.g. https://gitlab.com/api/v4/groups/my-org%2Frfx/-/packages/maven" value={form.url} onChange={set("url")} required />
+              <input className="grow" placeholder="https:// URL, e.g. https://gitlab.com/api/v4/groups/my-org%2Fproduct-a/-/packages/maven" value={form.url} onChange={set("url")} required />
             </div>
             <div className="row">
               <input placeholder="User name (if the registry needs one)" value={form.username} onChange={set("username")} autoComplete="off" />

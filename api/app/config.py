@@ -36,7 +36,7 @@ REGISTRY = {
     "policy.other_critical_days": dict(group="Remediation policy", label="Not PCI: Critical, days from fix release", secret=False, default="30"),
     "policy.other_high_days": dict(group="Remediation policy", label="Not PCI: High, days from fix release", secret=False, default="60"),
     "executor.url": dict(group="Dynamic assessment", label="Executor URL", secret=False, required=True,
-                         hint="The SRIF executor on the separate execution VM, e.g. http://10.0.0.1:8090. Never this VM."),
+                         hint="The SRIF executor on the separate execution VM, e.g. http://<execution-vm-ip>:8090. Never this VM."),
     "executor.token": dict(group="Dynamic assessment", label="Executor token", secret=True, required=True, hint="Same value as EXEC_TOKEN on the execution VM."),
     "dsari.registries": dict(group="Registry allow-lists", label="Allowed internet package registries", secret=False, default="",
                              hint="Builds use the GitLab package registry first (its host is always allowed). List any other registry builds may reach, "

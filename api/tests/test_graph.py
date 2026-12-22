@@ -18,10 +18,10 @@ def test_tree_rollup():
     }
     t = build_tree(repos, {})
     assert t["colour"] == "red" and t["counts"]["open"] == 3
-    my-org = t
-    assert my-org["name"] == "my-org" and [c["name"] for c in my-org["children"]] == ["other", "product-a"]
-    assert my-org["children"][0]["colour"] == "grey"
-    assert my-org["children"][1]["colour"] == "red"
+    org = t
+    assert org["name"] == "my-org" and [c["name"] for c in org["children"]] == ["other", "product-a"]
+    assert org["children"][0]["colour"] == "grey"
+    assert org["children"][1]["colour"] == "red"
 
 
 def test_app_risk_raises_node():

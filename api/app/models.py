@@ -284,7 +284,7 @@ class AuditEvent(Base):
 
 class RegistryConnection(Base):
     """A package or image registry builds may use (Admin > Registries). The token is encrypted like secret settings and never returned.
-    Scope is a product (e.g. Product-A) or empty for shared. Status is from the last check, made from the execution VM."""
+    Scope is a product (e.g. Product A) or empty for shared. Status is from the last check, made from the execution VM."""
 
     __tablename__ = "registry_connections"
     id: Mapped[int] = mapped_column(primary_key=True)

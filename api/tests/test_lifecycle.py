@@ -131,8 +131,8 @@ def test_credential_walls_names_the_registry_that_said_401():
 
 def test_hard_stops_and_repeated_failures():
     from app import onboard
-    h = onboard.hard_stops("java.net.UnknownHostException: nexus-delivery-platform.example.com\nbuild step exceeded 20 minute limit")
-    assert "unreachable nexus-delivery-platform.example.com" in h and "limit" in h
+    h = onboard.hard_stops("java.net.UnknownHostException: nexus.example.com\nbuild step exceeded 20 minute limit")
+    assert "unreachable nexus.example.com" in h and "limit" in h
     assert onboard.hard_stops("BUILD FAILED: test x failed") == {}
     a = "ERROR: could not find mvn at 12\nCannot start app on port 8080"
     b = "ERROR: could not find mvn at 99\nCannot start app on port 9090"

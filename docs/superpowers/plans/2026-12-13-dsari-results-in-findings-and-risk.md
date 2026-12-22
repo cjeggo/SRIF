@@ -8,7 +8,7 @@
 
 **Tech Stack:** FastAPI/SQLAlchemy (Python 3.13), idempotent `ALTER ... IF NOT EXISTS` migrations (no Alembic), React/TypeScript/Vite frontend, pytest-style stdlib tests run via `python -m tests.<name>` inside the `srif-api` container image.
 
-**Spec:** `SRIF - DSARI Results in Findings and Risk.md` (Obsidian vault, `my-org/CyberSec/SRIF`) — the plan argues from that design; read it first.
+**Spec:** the DSARI results design note (kept outside this repository) — the plan argues from that design; read it first.
 
 ## Global Constraints
 
