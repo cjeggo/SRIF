@@ -1,23 +1,107 @@
 # SRIF
 
-Security risk and findings platform. It pulls vulnerability data from GitLab, runs scanners (Trivy, Semgrep) and Strix assessments through a worker, tracks findings against remediation deadlines, and raises Jira tickets and risk-register entries.
+**Security Risk and Findings platform.** SRIF collects vulnerability findings for a company's applications, works out which ones matter, and gathers evidence on whether each one can actually be exploited, so people fix the right things first and can show why.
 
-## Stack
+> **Status: working prototype (MVP).** It runs end to end against real GitLab data and has been used on real applications, but it is not a hardened production service. See [Status and limits](#status-and-limits).
 
-- `api/`: FastAPI and SQLAlchemy on Postgres. Served under `/api`.
-- `api/Dockerfile.worker`: background worker image. Scanners (Trivy, Semgrep) live only here.
-- `web/`: React 18, TypeScript and Vite, served by nginx, which proxies `/api` to the API.
-- `docker-compose.yml`: `db`, `api`, `worker`, `web`. The web UI is on port 8080.
-- `docker-compose.executor.yml`: the executor, for a **separate execution VM only**. It mounts that VM's Docker socket and runs dynamic assessments in disposable sandboxes (`api/app/executor.py`).
+## What it does
 
-## Run
+1. **Collects findings** for each application from GitLab (inventory and its security findings), its own dependency check (OSV, with the CISA known-exploited list), and scanners it runs itself (Trivy for secrets and configuration, Semgrep for code). Duplicates across sources are tagged and can be hidden.
+2. **Tracks them against remediation deadlines.** Days to fix depend on severity and on whether the application is in PCI scope. SRIF also works out when a vendor fix was released and whether a fix exists for what you consume.
+3. **Groups them into a risk register**, with owners, decisions, controls and Jira tickets.
+4. **Gathers evidence of exploitability**, in steps of increasing cost and strength (the *evidence ladder*, below). The Findings page shows the strongest evidence each finding has, and says plainly when a result is only "read, not confirmed".
+5. **Keeps everything auditable**: who marked a false positive and why, which model said what, which run produced which evidence.
+
+## How it works
+
+### The evidence ladder
+
+A scanner claims a finding. SRIF then tries to back it up or knock it down, cheapest step first, and stops as soon as the evidence is strong:
+
+| Step | UI name | What happens | What it can say |
+|---|---|---|---|
+| 0 | the scanner | The claim | "A scanner reported this" |
+| 1 | **Intelligent SAST** (whole repository) and **Targeted Intelligent SAST** (aimed at one finding) | A model reads the source, with the finding in hand, and must quote the code path it relied on. No build | An attack path exists or does not, in the code as it is. Reading cannot prove safety |
+| 2 | **Sandbox DAST** | The application is built from source in a disposable sandbox with its supporting services, then attacked black box | The weakness behaves this way in an equivalent build |
+| 3 | **External DAST** | A penetration test of the deployed system. Always started by a person | It worked, or did not, against the real system |
+
+The headline for a finding is the result with the **most evidence**, not simply the highest step. A negative result is never shown as "safe". With *automatic evidence* switched on (Admin), new critical, high and known-exploited findings are queued and walked up the ladder on their own; step 3 is only ever suggested.
+
+### Models
+
+All model calls go through one gateway (`api/app/gateway.py`). Admins register model entries, approve each one for the kind of data it may see, choose which model does which task, and set per-assessment budgets (Admin > Models). Nothing is sent to a model that is not approved. See [Which model for which task](#which-model-for-which-task-suggested-kept-up-to-date-as-runs-accrue).
+
+### Dynamic tests run on a separate machine
+
+Building and attacking untrusted code never happens on the SRIF server. A separate **execution VM** runs an *executor* that builds the application in Docker, on a network with no route out, behind a proxy that only allows listed hosts. The SRIF side sends a plan (data, checked twice) and gets results and evidence back. Details are in [Dynamic assessment (DSARI)](#dynamic-assessment-dsari).
+
+## Architecture
+
+```
+ browser ──► web (nginx, React) ──/api──► api (FastAPI) ──► db (Postgres)
+                                           │
+                    ┌──────────────────────┴───────────────┐
+                    ▼                                      ▼
+   workers: build lane, read lanes (x3),        GitLab, Jira, model providers
+   tick (starts evidence runs; one process)     (via the gateway)
+                    │  plan + source tarball, token-protected
+                    ▼
+   execution VM: executor ──► disposable sandboxes (no way out) ──► evidence
+```
+
+## Quick start (local, without dynamic tests)
+
+You need Docker with Compose.
 
 ```sh
-cp .env.example .env     # set POSTGRES_PASSWORD, SECRET_KEY, DEMO_PASSWORD
+cp .env.example .env     # set POSTGRES_PASSWORD, SECRET_KEY, DEMO_PASSWORD (see "Keys and secrets")
 docker compose up -d --build
 ```
 
-Open http://localhost:8080. On an empty database, one demo user per role is seeded with `DEMO_PASSWORD`. Roles: `admin`, `security`, `cto_ciso`, `product_owner`, `eng_manager`.
+Open http://localhost:8080 and sign in as one of the seeded demo users. The username is the role name (`admin`, `security`, `cto_ciso`, `product_owner`, `eng_manager`) and the password is `DEMO_PASSWORD`.
+
+First steps, as `admin`:
+
+1. **Admin > Settings:** enter the GitLab URL and a read-only token (see [GitLab tokens](#gitlab-tokens-four-kinds)). Jira is optional.
+2. **Applications:** add a product and an application under it (name, criticality, exposure, data sensitivity) with its GitLab repository paths. SRIF reads the inventory and findings; a daily sync repeats this.
+3. **Findings:** browse, filter and open a finding. The card shows the evidence ladder. **Risk register:** group findings into risks.
+4. **Testing:** start Intelligent SAST, Sandbox DAST or External DAST runs by hand and read their logs and evidence. They need an approved model entry (Admin > Models), and Sandbox DAST and External DAST also need the execution VM below.
+
+The pages: *Dashboard* (counts, false-positive rate by source), *Applications*, *Relationships* (graph), *Inventory*, *CVE impact*, *Findings*, *Risk register*, *Testing* (runs by kind, with logs and evidence), *Admin* (settings, users, models, registries).
+
+## Deploying with the execution VM
+
+Dynamic tests need two machines: the SRIF VM (this stack) and a separate execution VM.
+
+- SRIF VM: `docker compose up -d --build`.
+- Execution VM: copy `api/` and `docker-compose.executor.yml`, set `EXEC_TOKEN` in its `.env`, then `docker compose -f docker-compose.executor.yml up -d --build`. The executor mounts that machine's Docker socket, so run it **only** on a machine dedicated to this. Never run it on the SRIF VM.
+- In Admin > Settings > Dynamic assessment, enter the executor's URL and the same `EXEC_TOKEN`.
+- Changes to `executor.py` or `plan.py` take effect only after the execution VM is redeployed. Do that when the executor reports no running environments (`curl localhost:8090/health`).
+
+Restarting the `worker` (build lane) kills runs it is executing; check Testing first.
+
+## Making an application testable
+
+Sandbox DAST works out how to build and start an application with a model, but it does much better with help. Add `.srif/plan.json` and a "Running locally" section to the repository, and list repositories that hold your local stack (compose files, database scripts) as supporting repositories on the application. If a repository has no database scripts, SRIF can generate a schema from JPA entities. See [docs/srif-plan-guide.md](docs/srif-plan-guide.md).
+
+## Status and limits
+
+- Builds are the weak point. Applications with private build dependencies, legacy toolchains or many services may not build in a sandbox, and evidence for them stops at reading the source.
+- Evidence coverage is partial: on the last count about one in five findings that SRIF wants evidence for had any.
+- Not built yet: remediation validation (testing a fix against a vulnerable baseline), GitLab merge-request integration, evidence export and retention policy, hard delete of applications (they are soft-deleted).
+- Secrets live in `.env` and encrypted Admin settings. Models see source code only through approved entries and the allowed-hosts list.
+
+## Repository layout
+
+| Path | What is there |
+|---|---|
+| `api/app/` | FastAPI and SQLAlchemy. `worker.py` (job runner and lanes), `evidence.py` (evidence queue and the ladder's steps), `ladder.py` (verdicts), `executor.py` (runs on the execution VM), `plan.py` (plan format and controller), `gateway.py` (models), `schemainfer.py` (schema from JPA entities) |
+| `api/srif_agent/` | Read-only agent loop used by planning helpers |
+| `api/tests/` | Tests |
+| `web/src/` | React 18, TypeScript, Vite |
+| `docker-compose.yml` | `db`, `api`, `web`, and the workers (build lane, three read lanes, tick) |
+| `docker-compose.executor.yml` | The executor, for the execution VM only |
+| `docs/` | Guides for application teams |
 
 ## Dynamic assessment (DSARI)
 
