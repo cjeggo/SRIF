@@ -10,5 +10,9 @@ def test_schema_scout_skips_when_sql_exists_and_generates_otherwise(monkeypatch)
         open(os.path.join(src, "E.java"), "w").write(ents)
         arc, txt = worker.schema_scout(None, None, w, src, "", "head")
         assert arc.endswith("support.tar.gz") and "srif-schema" in txt and os.path.isfile(os.path.join(w, "support", "srif-schema", "schema.postgres.sql"))
-        open(os.path.join(src, "x.sql"), "w").write("select 1")
+        open(os.path.join(src, "x.sql"), "w").write("alter table a add b int;")
+        import shutil; shutil.rmtree(os.path.join(w, "support"))  # the first call left generated files behind
+        assert worker.schema_scout(None, None, w, src, "", "head")[0]
+        shutil.rmtree(os.path.join(w, "support"))
+        open(os.path.join(src, "y.sql"), "w").write("create table a(i int);\n" * 5)
         assert worker.schema_scout(None, None, w, src, "old", "head") == ("old", "head")

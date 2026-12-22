@@ -205,7 +205,14 @@ def schema_scout(db, a: Assessment, work: str, src: str, archive: str, text: str
     """No SQL anywhere in the application or its supporting repositories: write the schema the JPA entities describe into the support tree, so the planner can load it into the
     database service (files + setup). Returns the (re)packed support archive and the planner text. Only the application's own repository is read; siblings are fetched later."""
     root = os.path.join(work, "support")
-    if any(f.endswith(".sql") for r in (src, root) for _, _, fs in os.walk(r) for f in fs):
+    creates = 0  # release deltas (ALTER, INSERT) are not a schema; only CREATE TABLE statements count as real DDL
+    for r in (src, root):
+        for dp, _, fs in os.walk(r):
+            for f in fs:
+                if f.endswith(".sql"):
+                    with open(os.path.join(dp, f), errors="ignore") as fh:
+                        creates += len(re.findall(r"\bcreate\s+table\b", fh.read(), re.I))
+    if creates >= 5:
         return archive, text
     try:
         res = schemainfer.generate(src, os.path.join(root, "srif-schema"))
