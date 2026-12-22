@@ -268,7 +268,7 @@ def ddl(model: dict, engine: str = "postgres") -> str:
 
 
 def generate(src_dir: str, out_dir: str) -> dict | None:
-    """Write schema.<engine>.sql for postgres, mysql and mssql into out_dir when the source at src_dir maps at least 5 persistent classes. Returns {tables, columns, foreign_keys, warnings, files}
+    """Write <engine>/schema.sql for postgres, mysql and mssql into out_dir when the source at src_dir maps at least 5 persistent classes. Returns {tables, columns, foreign_keys, warnings, files}
     or None. Only Java JPA/Hibernate annotations are read so far."""
     import os
     srcs = []
@@ -290,9 +290,10 @@ def generate(src_dir: str, out_dir: str) -> dict | None:
     os.makedirs(out_dir, exist_ok=True)
     files = []
     for e in ENGINES:
-        with open(os.path.join(out_dir, f"schema.{e}.sql"), "w") as fh:
+        os.makedirs(os.path.join(out_dir, e), exist_ok=True)  # one folder per engine: a database image's init directory runs every .sql in it, so the engines must not share one
+        with open(os.path.join(out_dir, e, "schema.sql"), "w") as fh:
             fh.write(ddl(m, e))
-        files.append(f"schema.{e}.sql")
+        files.append(f"{e}/schema.sql")
     return {"tables": len(m["tables"]), "columns": sum(len(t["cols"]) for t in m["tables"].values()), "foreign_keys": sum(len(t["fks"]) for t in m["tables"].values()),
             "warnings": m["warnings"], "files": files, "names": sorted(m["tables"])}
 

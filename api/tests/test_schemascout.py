@@ -9,7 +9,7 @@ def test_schema_scout_generates_unless_team_sql_covers_the_tables(monkeypatch):
         src = os.path.join(w, "src"); os.makedirs(src)
         open(os.path.join(src, "E.java"), "w").write(ents)
         arc, txt = worker.schema_scout(None, None, w, src, "", "head")  # no SQL at all
-        assert arc.endswith("support.tar.gz") and "srif-schema" in txt and os.path.isfile(os.path.join(w, "support", "srif-schema", "schema.postgres.sql"))
+        assert arc.endswith("support.tar.gz") and "srif-schema" in txt and os.path.isfile(os.path.join(w, "support", "srif-schema", "postgres", "schema.sql"))
         shutil.rmtree(os.path.join(w, "support"))
         open(os.path.join(src, "d.sql"), "w").write("alter table t0 add b int; create table t0(i int); create table t1(i int);")  # a partial script is not a schema
         assert worker.schema_scout(None, None, w, src, "", "head")[0]
