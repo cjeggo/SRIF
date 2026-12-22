@@ -294,7 +294,7 @@ def generate(src_dir: str, out_dir: str) -> dict | None:
             fh.write(ddl(m, e))
         files.append(f"schema.{e}.sql")
     return {"tables": len(m["tables"]), "columns": sum(len(t["cols"]) for t in m["tables"].values()), "foreign_keys": sum(len(t["fks"]) for t in m["tables"].values()),
-            "warnings": m["warnings"], "files": files}
+            "warnings": m["warnings"], "files": files, "names": sorted(m["tables"])}
 
 
 def demo():
