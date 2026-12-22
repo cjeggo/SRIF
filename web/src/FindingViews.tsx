@@ -61,16 +61,16 @@ export function Remediation() {
 type ProductFinding = { id: number; product: string; title: string; endpoint: string; severity: string; state: string; false_positive?: { by: string; at: string; reason: string } | null; application_id: number | null; application: string; linked_by: string; link_reason: string; assessment_id: number | null; origin: string; cvss: number | null; finding_id: number | null; first_seen: string; detail?: StrixBits & { description?: string; fix?: string; cwe?: string[]; confidence?: string; suggest_fp?: string } };
 
 const SEVPILL: Record<string, string> = { critical: "lvl-Critical", high: "lvl-High", medium: "lvl-Medium", low: "lvl-Low" };
-const SevPill = ({ s, cvss }: { s?: string; cvss?: number | null }) => s ? <span className={`pill ${SEVPILL[s.toLowerCase()] ?? "lvl-Informational"}`} title={cvss ? `CVSS ${cvss}` : "Severity reported by Strix"}>{s.charAt(0).toUpperCase() + s.slice(1).toLowerCase()}</span> : <>-</>;
+const SevPill = ({ s, cvss }: { s?: string; cvss?: number | null }) => s ? <span className={`pill ${SEVPILL[s.toLowerCase()] ?? "lvl-Informational"}`} title={cvss ? `CVSS ${cvss}` : "Severity reported by the test"}>{s.charAt(0).toUpperCase() + s.slice(1).toLowerCase()}</span> : <>-</>;
 
 const ORDER: [string, string][] = [["Evidence", "Evidence: what came back"], ["proof_of_concept", "Proof of concept: how to repeat it"], ["impact", "Impact"], ["counterevidence", "What did not work, and the limits of the proof"],
-  ["Confidence Rationale", "Why Strix is this confident"], ["What Would Change This Severity", "What would change the severity"], ["Technical Analysis", "Technical analysis"], ["Assumptions", "Assumptions"], ["fix", "How to fix"], ["Fix Verification", "How to check the fix"]];
+  ["Confidence Rationale", "Why the test is this confident"], ["What Would Change This Severity", "What would change the severity"], ["Technical Analysis", "Technical analysis"], ["Assumptions", "Assumptions"], ["fix", "How to fix"], ["Fix Verification", "How to check the fix"]];
 
-/** Everything Strix wrote about one issue it proved, in the order a reader needs it. Used on the issue lists and on the finding card (which already shows the description). */
+/** Everything the test wrote about one issue it proved, in the order a reader needs it. Used on the issue lists and on the finding card (which already shows the description). */
 export function StrixDetail({ d, cvss, severity, skipDescription }: { d: NonNullable<ProductFinding["detail"]>; cvss?: number | null; severity?: string; skipDescription?: boolean }) {
   const text = (k: string) => (d as Record<string, unknown>)[k] as string || d.sections?.[k] || "";
   const facts: [string, string][] = ([["Attacked", d.target ?? ""], ["Request", [d.method, d.endpoint].filter(Boolean).join(" ")], ["Weakness", (d.cwe ?? []).join(", ")],
-    ["Strix confidence", d.confidence ?? ""], ["Effort to fix", d.fix_effort ?? ""], ["Sandbox service", d.service ? `${d.service}${d.repository ? ` (${d.repository})` : ""}` : ""], ["Found", d.found_at ?? ""],
+    ["Confidence", d.confidence ?? ""], ["Effort to fix", d.fix_effort ?? ""], ["Sandbox service", d.service ? `${d.service}${d.repository ? ` (${d.repository})` : ""}` : ""], ["Found", d.found_at ?? ""],
     ["Run", d.run_id ? `#${d.run_n ?? d.run_id}: Testing > ${d.found_by?.startsWith("Sandbox") || d.found_by?.startsWith("Strix (Full") ? "Sandbox DAST" : "External DAST"}` : ""]] as [string, string][]).filter(([, v]) => v);
   return (
     <>
@@ -97,8 +97,8 @@ export function ProductFindings({ apps, me, assessmentId, origin }: { apps: Appl
   const sandbox = origin === "sandbox-dast" || !!assessmentId;
   return (
     <div className="card">
-      <h3>{assessmentId ? "Issues Strix found in this sandbox run" : sandbox ? "Sandbox DAST issues: proven in a disposable sandbox" : "External DAST issues: proven on the deployed system"} <span className="muted small">{unlinked} not linked to an application</span></h3>
-      {sandbox && <p className="small muted">Strix attacked a copy of the application built in a sandbox, black box. An issue is real code behaviour, but check what differs from the real deployment (stand-ins, dev configuration). Click an issue for everything Strix wrote.</p>}
+      <h3>{assessmentId ? "Issues found in this sandbox run" : sandbox ? "Sandbox DAST issues: proven in a disposable sandbox" : "External DAST issues: proven on the deployed system"} <span className="muted small">{unlinked} not linked to an application</span></h3>
+      {sandbox && <p className="small muted">The test attacked a copy of the application built in a sandbox, black box. An issue is real code behaviour, but check what differs from the real deployment (stand-ins, dev configuration). Click an issue for everything Strix wrote.</p>}
       {err && <p className="error">{err}</p>}
       <table><thead><tr><th>Issue</th><th>Severity</th><th>Application</th><th>First seen</th></tr></thead><tbody>
         {sorted.flatMap((r) => [

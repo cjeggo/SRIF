@@ -20,7 +20,7 @@ export default function Admin({ meName }: { meName: string }) {
       </nav>
       {tab === "users" && <><Users meName={meName} /><Settings hide={[ALLOW_LISTS, MODELS, ...STRIX]} /></>}
       {tab === "registries" && <Registries />}
-      {tab === "models" && <><Models /><h2>Strix limits</h2><Settings only={STRIX} /><EvidenceBackfill /></>}
+      {tab === "models" && <><Models /><h2>Test limits</h2><Settings only={STRIX} /><EvidenceBackfill /></>}
       {tab === "decommissioned" && <Decommissioned />}
       {tab === "audit" && <Audit />}
     </>

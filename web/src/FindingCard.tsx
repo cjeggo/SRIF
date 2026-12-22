@@ -139,7 +139,7 @@ export default function FindingCard({ id, onClose, onOpenRisk, typeLabel, source
               {f.source_url && <tr><td>Source</td><td><a href={f.source_url} target="_blank" rel="noreferrer">Open in GitLab</a></td></tr>}
             </tbody></table>
 
-            {(f.source === "strix-app" || f.source === "strix-dast") && <><h4>What Strix proved</h4><StrixDetail d={f.detail} cvss={f.cvss_score} severity={f.severity_label} skipDescription /></>}
+            {(f.source === "strix-app" || f.source === "strix-dast") && <><h4>What the test proved</h4><StrixDetail d={f.detail} cvss={f.cvss_score} severity={f.severity_label} skipDescription /></>}
 
             <Ladder ladder={f.ladder} claimedBy={sourceLabel} />
 

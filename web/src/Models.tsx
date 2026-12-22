@@ -168,7 +168,7 @@ export default function Models() {
                   </div>
                 ))}
                 <button type="button" onClick={() => setForm({ ...form, hosts: [...form.hosts, { slug: "", region: "EU" }] })}>Add host</button>
-                <p className="small muted">What SRIF will send: model <code>{form.model_id || "…"}</code>, restricted to the hosts above. Strix is started with <code>STRIX_LLM=openrouter/{form.model_id || "…"}</code> and <code>LLM_EXTRA_BODY={preview}</code> (SRIF adds zero data retention and no data collection itself).</p>
+                <p className="small muted">What SRIF will send: model <code>{form.model_id || "…"}</code>, restricted to the hosts above. The test tool is started with <code>STRIX_LLM=openrouter/{form.model_id || "…"}</code> and <code>LLM_EXTRA_BODY={preview}</code> (SRIF adds zero data retention and no data collection itself).</p>
               </>
             )}
 
@@ -238,7 +238,7 @@ export default function Models() {
 type Spent = { month: string; rows: { model: string; type: string; runs: number; tokens: number; cost: number }[]; total: number; previous: string; previous_total: number };
 const usd = (n: number) => `$${n.toFixed(n < 1 ? 4 : 2)}`;
 
-/** Spend by model and type for one calendar month: SRIF's own model calls plus the scans' own cost (Strix reports it). */
+/** Spend by model and type for one calendar month: SRIF's own model calls plus the scans' own cost (the test tool reports it). */
 function Spend() {
   const [month, setMonth] = useState(new Date().toISOString().slice(0, 7));
   const [s, setS] = useState<Spent | null>(null);
@@ -256,7 +256,7 @@ function Spend() {
       <div className="row"><h3>Spend by model and type</h3>
         <input type="month" value={month} onChange={(e) => e.target.value && setMonth(e.target.value)} />
         <button onClick={csv} disabled={!s?.rows.length}>Download CSV</button></div>
-      <p className="muted small">Calendar month. SRIF's own calls are priced from the tokens used and the price set above; scans show Strix's own reported cost (its tokens are not kept). Calls made before a price was set show $0.</p>
+      <p className="muted small">Calendar month. SRIF's own calls are priced from the tokens used and the price set above; scans show the test tool's own reported cost (its tokens are not kept). Calls made before a price was set show $0.</p>
       {s && (
         <table>
           <thead><tr><th>Model</th><th>Type</th><th>Calls / runs</th><th>Tokens</th><th>Cost</th></tr></thead>
