@@ -3,7 +3,7 @@ import { Rung } from "./api";
 export const verdictPill = (r: Rung) => r.verdict === "confirmed" ? "lvl-Critical" : r.verdict === "possible" ? "lvl-High" : r.verdict === "not_confirmed" && r.strength === "strong" ? "lvl-Low" : "stale";
 /** The one measure shown for a result: a targeted SAST run gives its own confidence, a sandbox or live test gives the derived evidence strength. Used by the ladder and the Tested column so they cannot disagree. */
 export const measureWords = (r: Rung) => r.rung === 1 ? `confidence ${r.confidence}` : `evidence ${r.strength}`;
-export const verdictWords = (r: Rung) => ({ confirmed: "exploit path found", possible: "possible attack path", not_confirmed: "no attack path found", unable: "could not conclude" }[r.verdict]);
+export const verdictWords = (r: Rung) => (r.verdict === "unable" || (r.verdict === "not_confirmed" && r.strength !== "strong")) && r.rung === 1 ? "read, not confirmed" : ({ confirmed: "exploit path found", possible: "possible attack path", not_confirmed: "no attack path found", unable: "could not conclude" }[r.verdict]);
 
 const TITLES: Record<number, string> = { 1: "SAST result: the source as it is now", 2: "Sandbox: Sandbox DAST attacked a disposable build of the application", 3: "External DAST: a pentest of the deployed system" };
 
